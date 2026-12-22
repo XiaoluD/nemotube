@@ -1,10 +1,21 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · components/Icon.tsx —— 内联 SVG 图标（不引图标库；24 网格 / 1.8 描边）
+// NemoTube · components/Icon.tsx —— 内联 SVG 图标（不引第三方图标库）
+//
+// 单一事实源 = 小丑鱼 `web/js/00-core.js` 的 `ICON_PATHS`（40 枚，24 网格 / 1.8 描边 / round /
+// currentColor），由 `tools/design/sync-icons.mjs` 生成到 `icon-paths.gen.ts`（勿手改）。
+// 本文件只留三样：
+//   1) LOCAL_ICONS —— 小丑鱼没有的 NemoTube 独有图标（24 枚，原样保留；新图标先查上游 40 枚）
+//   2) ALIASES     —— 一版过渡别名（旧名 → 上游名），阶段 3 清空
+//   3) Icon 组件   —— 消费生成物 + LOCAL_ICONS；新增 title（可访问名，与上游 icon(name,size,title) 同形）
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { ReactNode, SVGProps } from "react";
+import { ICON_PATHS } from "./icon-paths.gen";
 
-const P: Record<string, ReactNode> = {
+type GenIconName = keyof typeof ICON_PATHS;
+
+/* ── 1) NemoTube 独有图标（小丑鱼 ICON_PATHS 没有；规格同上游：24 网格 / 1.8 描边 / round / currentColor） ── */
+const LOCAL_ICONS = {
   /* 域 / 壳层 */
   tube: (
     <>
@@ -26,36 +37,16 @@ const P: Record<string, ReactNode> = {
       <circle cx="15" cy="8.2" r="1.05" fill="currentColor" stroke="none" />
     </>
   ),
-  sun: (
-    <>
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2.8v2.2M12 19v2.2M2.8 12H5M19 12h2.2M5.5 5.5l1.55 1.55M16.95 16.95l1.55 1.55M18.5 5.5l-1.55 1.55M7.05 16.95L5.5 18.5" />
-    </>
-  ),
-  moon: <path d="M20 14.6A8.6 8.6 0 1 1 9.4 4a6.8 6.8 0 0 0 10.6 10.6z" />,
   contrast: (
     <>
       <circle cx="12" cy="12" r="8.4" />
       <path d="M12 3.6a8.4 8.4 0 0 1 0 16.8z" fill="currentColor" stroke="none" />
     </>
   ),
-  settings: (
-    <>
-      <circle cx="12" cy="12" r="3.1" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z" />
-    </>
-  ),
+  /* 原 settings（齿轮）已并入上游 `gear`（见 ALIASES）；原 alert（三角警示）已并入上游 `warn`，不再本地重复。 */
 
   /* 通用操作 */
   plus: <path d="M12 5v14M5 12h14" />,
-  close: <path d="M6 6l12 12M18 6L6 18" />,
-  check: <path d="M5 12.6l4.6 4.6L19 7.4" />,
-  search: (
-    <>
-      <circle cx="11" cy="11" r="6.4" />
-      <path d="M15.8 15.8l4.4 4.4" />
-    </>
-  ),
   more: (
     <>
       <circle cx="5.2" cy="12" r="1.4" fill="currentColor" stroke="none" />
@@ -66,29 +57,10 @@ const P: Record<string, ReactNode> = {
   arrowLeft: <path d="M19 12H5.4M11.4 5.8L5.2 12l6.2 6.2" />,
   chevronRight: <path d="M9.5 6l6 6-6 6" />,
   chevronDown: <path d="M6 9.5l6 6 6-6" />,
-  refresh: (
-    <>
-      <path d="M20 12a8 8 0 0 1-13.9 5.4M4 12a8 8 0 0 1 13.9-5.4" />
-      <path d="M17.9 3.2v3.4h-3.4M6.1 20.8v-3.4h3.4" />
-    </>
-  ),
-  link: <path d="M10.2 13.8a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.3 1.3M13.8 10.2a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1.3-1.3" />,
   copy: (
     <>
       <rect x="9" y="9" width="11" height="11" rx="2.2" />
       <path d="M5 15V6.2A2.2 2.2 0 0 1 7.2 4h8.8" />
-    </>
-  ),
-  alert: (
-    <>
-      <path d="M12 4.2l8.8 15.2H3.2z" />
-      <path d="M12 10v4.2M12 16.8v.2" />
-    </>
-  ),
-  info: (
-    <>
-      <circle cx="12" cy="12" r="8.4" />
-      <path d="M12 11v5M12 7.8v.2" />
     </>
   ),
   dot: <circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" />,
@@ -100,32 +72,9 @@ const P: Record<string, ReactNode> = {
       <path d="M3.5 13.2h4.9l1.4 2.4h4.4l1.4-2.4h4.9" />
     </>
   ),
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="8.4" />
-      <path d="M12 7.4V12l3.1 1.9" />
-    </>
-  ),
-  star: <path d="M12 3.6l2.63 5.33 5.87.85-4.25 4.14 1 5.85L12 16.99l-5.25 2.78 1-5.85L3.5 9.78l5.87-.85z" />,
-  list: <path d="M8.2 6.2h11.3M8.2 12h11.3M8.2 17.8h11.3M4.3 6.2h.01M4.3 12h.01M4.3 17.8h.01" />,
-  grid: (
-    <>
-      <rect x="4" y="4" width="6.6" height="6.6" rx="1.6" />
-      <rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6" />
-      <rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6" />
-      <rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6" />
-    </>
-  ),
 
   /* 播放控制 */
-  play: <path d="M8 5.3v13.4a.6.6 0 0 0 .92.5l10.9-6.7a.6.6 0 0 0 0-1L8.92 4.8A.6.6 0 0 0 8 5.3z" fill="currentColor" stroke="none" />,
   playOutline: <path d="M8.6 5.6v12.8l10.4-6.4z" />,
-  pause: (
-    <>
-      <rect x="6.8" y="5" width="3.8" height="14" rx="1.3" fill="currentColor" stroke="none" />
-      <rect x="13.4" y="5" width="3.8" height="14" rx="1.3" fill="currentColor" stroke="none" />
-    </>
-  ),
   skip: (
     <>
       <path d="M5 5.6v12.8l9.2-6.4z" fill="currentColor" stroke="none" />
@@ -151,12 +100,10 @@ const P: Record<string, ReactNode> = {
       <path d="M16 9.8l4.4 4.4M20.4 9.8L16 14.2" />
     </>
   ),
-  fullscreen: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
   shrink: <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />,
 
   /* 账号 / 互动 */
   comment: <path d="M20 11.8a8 8 0 0 1-11.7 7.1L4 20l1.1-4.1A8 8 0 1 1 20 11.8z" />,
-  heart: <path d="M12 20s-7.4-4.6-7.4-9.9A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.4 2.8C19.4 15.4 12 20 12 20z" />,
   thumbsUp: <path d="M7.2 10.6v9H4.2v-9zM7.2 10.6l4-6.4a1.9 1.9 0 0 1 3.2 2l-1.3 4h4.7a1.9 1.9 0 0 1 1.85 2.4l-1.75 5.5a1.9 1.9 0 0 1-1.8 1.3H7.2" />,
   bookmark: <path d="M6 4.5h12v15.2l-6-3.8-6 3.8z" />,
   user: (
@@ -172,19 +119,43 @@ const P: Record<string, ReactNode> = {
       <path d="M8 4.5v15M16 4.5v15M3.5 9.5h4.5M16 9.5h4.5M3.5 14.5h4.5M16 14.5h4.5" />
     </>
   ),
-};
+} satisfies Record<string, ReactNode>;
 
-export type IconName = keyof typeof P;
+/* ── 2) 别名层（一版过渡；只增不减，阶段 3 / 合并抽包时清空） ──
+ * 口径（docs/reviews/align-architect.md §4.2）：NemoTube 旧名 → 上游键名，只有语义同一枚的两对。
+ *   alert    = 三角警示 → 上游 `warn`（同义图形；NemoTube 侧调用点零改动）
+ *   settings = 齿轮     → 上游 `gear`
+ * 其余上游没有的 NemoTube 名（chevronDown/plus/…）留在 LOCAL_ICONS，不造别名。
+ * 注：同名 16 枚（check/clock/close/fullscreen/grid/heart/info/link/list/moon/pause/play/refresh/
+ * search/star/sun）按「基准优先」直接用生成物图形，语义逐个核对仍成立（见同步汇报）。 */
+const ALIASES = {
+  alert: "warn",
+  settings: "gear",
+} as const satisfies Record<string, GenIconName>;
+
+export type LocalIconName = keyof typeof LOCAL_ICONS;
+export type AliasIconName = keyof typeof ALIASES;
+/** 可用图标名 = 上游生成物 ∪ NemoTube 独有 ∪ 过渡别名（别名输入同样合法） */
+export type IconName = GenIconName | LocalIconName | AliasIconName;
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name" | "children"> {
   name: IconName;
   size?: number;
+  /** 图标是唯一可访问名时传（如只有图标的 .iconbtn）：输出 aria-hidden="false" + role="img" + <title>；
+   *  不传保持 aria-hidden="true"（与上游 icon(name, size, title) 同形）。 */
+  title?: string;
 }
 
-export function Icon({ name, size = 20, className, ...rest }: IconProps) {
+function genKeyOf(name: IconName): GenIconName | null {
+  if (Object.prototype.hasOwnProperty.call(ALIASES, name)) return ALIASES[name as AliasIconName];
+  return Object.prototype.hasOwnProperty.call(ICON_PATHS, name) ? (name as GenIconName) : null;
+}
+
+export function Icon({ name, size = 20, title, className, ...rest }: IconProps) {
+  const genKey = genKeyOf(name);
   return (
     <svg
-      className={className ? `ic ${className}` : "ic"}
+      className={className ? `ico ${className}` : "ico"}
       width={size}
       height={size}
       viewBox="0 0 24 24"
@@ -193,11 +164,17 @@ export function Icon({ name, size = 20, className, ...rest }: IconProps) {
       strokeWidth={1.8}
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-hidden="true"
+      aria-hidden={title ? false : true}
+      role={title ? "img" : undefined}
       focusable="false"
       {...rest}
     >
-      {P[name]}
+      {title ? <title>{title}</title> : null}
+      {genKey ? (
+        <g dangerouslySetInnerHTML={{ __html: ICON_PATHS[genKey] }} />
+      ) : (
+        LOCAL_ICONS[name as LocalIconName]
+      )}
     </svg>
   );
 }

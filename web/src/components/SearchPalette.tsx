@@ -3,6 +3,7 @@
 //  • 粘贴的是频道 / 播放列表链接 → 首条「订阅这个频道 / 播放列表」（yt_add_source）
 //  • 普通关键词 → 本地订阅库命中（标「本地」）在上 + yt_search 结果（标「YouTube」）在下
 //  • yt_search 3 秒未回只把状态切成「搜索中…（慢）」，不取消请求；旧响应按 seq 丢弃
+//  • 外壳走统一弹层（.settings-scrim > .settings.palette），常驻挂载只翻 hidden；关闭只走 closeDrawer("palette")
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
@@ -28,6 +29,7 @@ interface PalItem {
 export function SearchPalette() {
   const { state, actions } = useStore();
   const catalog = state.catalog;
+  const open = state.ui.paletteOpen;
 
   const [q, setQ] = useState("");
   const [parsed, setParsed] = useState<ParsedUrl | null>(null);
@@ -40,6 +42,13 @@ export function SearchPalette() {
   const seqRef = useRef(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  // 每次打开：清空上次搜索词并聚焦输入框（外壳常驻挂载，不在关闭时卸载）
+  useEffect(() => {
+    if (!open) return;
+    setQ("");
+    inputRef.current?.focus();
+  }, [open]);
 
   const text = q.trim();
   const low = text.toLowerCase();
@@ -153,13 +162,13 @@ export function SearchPalette() {
     if (!it) return;
     if (it.kind === "play" && it.url) {
       const url = it.url;
-      actions.closePalette();
+      actions.closeDrawer("palette");
       void actions.playUrl(url);
       return;
     }
     if (it.kind === "sub" && it.url) {
       const url = it.url;
-      actions.closePalette();
+      actions.closeDrawer("palette");
       void (async () => {
         const r = await actions.addSource(url);
         if (!r.ok) actions.toast(r.text ?? "添加订阅源失败", { kind: "error", ttl: 5000 });
@@ -168,7 +177,7 @@ export function SearchPalette() {
     }
     if (it.kind === "video" && it.vid) {
       const t = { vid: it.vid, title: it.title, channel: it.channel, dur: it.dur };
-      actions.closePalette();
+      actions.closeDrawer("palette");
       void actions.playVideo(t);
     }
   };
@@ -191,7 +200,7 @@ export function SearchPalette() {
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      actions.closePalette();
+      actions.closeDrawer("palette");
     }
   };
 
@@ -222,12 +231,12 @@ export function SearchPalette() {
   );
 
   const onScrimDown = (e: ReactMouseEvent<HTMLDivElement>): void => {
-    if (e.target === e.currentTarget) actions.closePalette();
+    if (e.target === e.currentTarget) actions.closeDrawer("palette");
   };
 
   return (
-    <div className="scrim palette-scrim" onMouseDown={onScrimDown}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label="搜索或粘贴链接">
+    <div className="settings-scrim" hidden={!open} onMouseDown={onScrimDown}>
+      <div className="settings palette" role="dialog" aria-label="搜索或粘贴链接">
         <div className="pal-head">
           <Icon name="search" size={18} />
           <input
@@ -240,7 +249,6 @@ export function SearchPalette() {
             aria-label="搜索 YouTube，或粘贴视频链接"
             aria-controls="pal-list"
             aria-activedescendant={items[sel] ? `pal-opt-${sel}` : undefined}
-            autoFocus
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
@@ -253,7 +261,7 @@ export function SearchPalette() {
             q !== "" && (
               <button
                 type="button"
-                className="btn btn-icon btn-ghost btn-sm pal-clear"
+                className="iconbtn pal-clear"
                 onClick={() => {
                   setQ("");
                   inputRef.current?.focus();

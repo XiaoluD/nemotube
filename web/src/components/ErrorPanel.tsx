@@ -13,7 +13,7 @@ export function ErrorPanel() {
   // 错误出现时把焦点移到主按钮（键盘可直接 Enter 重试 / 返回）
   useEffect(() => {
     if (!err) return;
-    const el = boxRef.current?.querySelector<HTMLButtonElement>(".err-actions .btn-brand, .err-actions .btn");
+    const el = boxRef.current?.querySelector<HTMLButtonElement>(".err-actions .btn.ok, .err-actions .btn");
     el?.focus();
   }, [err]);
 
@@ -50,7 +50,6 @@ export function ErrorPanel() {
       <div
         className="err-card"
         role="alertdialog"
-        aria-modal="true"
         aria-labelledby="err-title"
         aria-describedby="err-desc"
         ref={boxRef}
@@ -66,7 +65,7 @@ export function ErrorPanel() {
               {err.code}
             </code>
           </div>
-          <button type="button" className="btn btn-icon btn-ghost err-close" onClick={actions.dismissError} aria-label="关闭错误面板" title="关闭（Esc）">
+          <button type="button" className="iconbtn err-close" onClick={actions.dismissError} aria-label="关闭错误面板" title="关闭（Esc）">
             <Icon name="close" size={16} />
           </button>
         </div>
@@ -83,7 +82,7 @@ export function ErrorPanel() {
             <button
               key={a}
               type="button"
-              className={`btn${i === 0 ? " btn-brand" : ""}`}
+              className={`btn${i === 0 ? " ok" : ""}`}
               onClick={() => actions.handleAction(a)}
             >
               {ACTION_LABEL[a]}

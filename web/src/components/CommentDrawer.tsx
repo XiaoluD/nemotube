@@ -173,55 +173,51 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
     void fetchList(next, "replace");
   };
 
-  const copyComment = (text: string): void => {
+  // 契约 §5 反馈层级：抽屉（scrim 100）内的动作反馈就地做（.c-copy 自身切「已复制」约 1.5s），不走全局 toast（会被抽屉挡住）
+  const copyComment = async (text: string): Promise<boolean> => {
     try {
       const p = navigator.clipboard?.writeText(text);
-      if (!p) return; // 非安全上下文 / 无权限：静默失败
-      void p.then(
-        () => actions.toast("已复制评论文字", { kind: "ok" }),
-        () => {
-          /* 写不进去：静默失败 */
-        },
-      );
+      if (!p) return false; // 非安全上下文 / 无权限：静默失败
+      await p;
+      return true;
     } catch {
-      /* 静默失败 */
+      return false; // 写不进去：静默失败
     }
   };
 
-  const onScrimDown = (e: ReactMouseEvent<HTMLElement>): void => {
-    // 点抽屉空白处不关闭（关闭走 ✕ / Esc / 再点「评论」）
-    e.stopPropagation();
+  const onScrimDown = (e: ReactMouseEvent<HTMLDivElement>): void => {
+    // 点遮罩（抽屉外侧）关闭；点抽屉内部不关 —— 关闭走 ✕ / Esc / 再点「评论」，统一走 closeDrawer("comment")
+    if (e.target === e.currentTarget) actions.closeDrawer("comment");
   };
 
   return (
-    <aside className="drawer" aria-label="评论" hidden={!open} onMouseDown={onScrimDown}>
-      <header className="c-head">
-        <div className="c-heading">
-          <h2 className="c-title">评论</h2>
+    <div className="settings-scrim" hidden={!open} onMouseDown={onScrimDown}>
+      <aside className="settings drawer" role="dialog" aria-label="评论">
+        <div className="settings-head">
+          <h2 className="settings-title">评论</h2>
           <span className="c-total" title={total ?? "评论数未知"}>
             {total ?? "评论"}
           </span>
-        </div>
-        <div className="seg c-sort" role="group" aria-label="评论排序">
-          <button type="button" className={`btn btn-sm${sort === "top" ? " on" : ""}`} aria-pressed={sort === "top"} onClick={() => onSort("top")} title="按热门排序（top）">
-            热门
+          <div className="seg c-sort" role="group" aria-label="评论排序">
+            <button type="button" className={sort === "top" ? "on" : ""} aria-pressed={sort === "top"} onClick={() => onSort("top")} title="按热门排序">
+              热门
+            </button>
+            <button type="button" className={sort === "new" ? "on" : ""} aria-pressed={sort === "new"} onClick={() => onSort("new")} title="按最新排序">
+              最新
+            </button>
+          </div>
+          <button
+            type="button"
+            className="iconbtn"
+            onClick={() => actions.closeDrawer("comment")}
+            aria-label="关闭评论"
+            title="关闭（Esc）"
+          >
+            <Icon name="close" size={16} />
           </button>
-          <button type="button" className={`btn btn-sm${sort === "new" ? " on" : ""}`} aria-pressed={sort === "new"} onClick={() => onSort("new")} title="按最新排序（new）">
-            最新
-          </button>
         </div>
-        <button
-          type="button"
-          className="btn btn-icon btn-ghost btn-sm c-close"
-          onClick={() => actions.toggleCommentDrawer(false)}
-          aria-label="关闭评论抽屉"
-          title="关闭（Esc）"
-        >
-          <Icon name="close" size={14} />
-        </button>
-      </header>
 
-      <div className="c-body">
+        <div className="settings-body c-body">
         {phase === "loading" && (
           <div className="c-skel" aria-busy="true" aria-label="评论加载中">
             {Array.from({ length: 5 }, (_, i) => (
@@ -310,21 +306,44 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
             )}
           </>
         )}
-      </div>
-    </aside>
+        </div>
+      </aside>
+    </div>
   );
 }
 
 /* ══════════════ 单条评论 ══════════════ */
 
-function CommentItem({ c, now, onCopy, small }: { c: Comment; now: number; onCopy: (text: string) => void; small?: boolean }) {
+function CommentItem({ c, now, onCopy, small }: { c: Comment; now: number; onCopy: (text: string) => Promise<boolean>; small?: boolean }) {
   const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const long = !small && isLong(c.text);
   const time = c.published_at > 0 ? fmtCommentTime(c.published_at, now) : "";
 
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
   const onCtx = (e: ReactMouseEvent<HTMLElement>): void => {
     e.preventDefault();
-    onCopy(c.text);
+    void onCopy(c.text);
+  };
+
+  // 就地反馈：复制成功 → 按钮自身切「已复制」约 1.5s 再还原（契约 §5：动作级反馈就地，不弹全局 toast）
+  const onCopyClick = (): void => {
+    void onCopy(c.text).then((ok) => {
+      if (!ok) return; // 失败仍静默
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1500);
+    });
   };
 
   return (
@@ -363,9 +382,15 @@ function CommentItem({ c, now, onCopy, small }: { c: Comment; now: number; onCop
         )}
         {!small && (
           <div className="c-acts">
-            <button type="button" className="c-copy" onClick={() => onCopy(c.text)} title="复制评论文字" aria-label="复制评论文字">
-              <Icon name="copy" size={12} />
-              复制
+            <button
+              type="button"
+              className={`c-copy${copied ? " on" : ""}`}
+              onClick={onCopyClick}
+              title={copied ? "已复制" : "复制评论文字"}
+              aria-label={copied ? "已复制" : "复制评论文字"}
+            >
+              <Icon name={copied ? "check" : "copy"} size={12} />
+              {copied ? "已复制" : "复制"}
             </button>
           </div>
         )}
@@ -391,7 +416,7 @@ function RepliesSection({
   onExpand: () => void;
   onMore: (cursor: string) => void;
   onCollapse: () => void;
-  onCopy: (text: string) => void;
+  onCopy: (text: string) => Promise<boolean>;
 }) {
   const preview = c.replies_preview.slice(0, 3);
   if (preview.length === 0 && !rs) return null;

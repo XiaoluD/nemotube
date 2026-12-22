@@ -10,7 +10,34 @@
 
 import { nowSec } from "../core/format";
 import type { Source, SourceKind } from "../core/types";
-import type { AppState, StageRow, ViewKind } from "./state";
+import { DRAWER_IDS, isDrawerOpen, type AppState, type DrawerId, type StageRow, type ViewKind } from "./state";
+
+/** 当前开着的抽屉（按 DRAWER_IDS = Esc 优先级排序）；Esc / hideAll / anyOpen 三个消费方共用。 */
+export function openDrawers(state: AppState): DrawerId[] {
+  return DRAWER_IDS.filter((id) => isDrawerOpen(state, id));
+}
+
+/** 侧栏 inline 过滤框（#q）的归一化查询词：去空白 + 小写；空串 = 不过滤。 */
+export function railQueryOf(query: string): string {
+  return query.trim().toLowerCase();
+}
+
+/** 侧栏源列表按名称不区分大小写过滤（rail 内部用；空查询原样返回）。 */
+export function filterSources(list: SourceView[], query: string): SourceView[] {
+  const q = railQueryOf(query);
+  if (!q) return list;
+  return list.filter((s) => s.name.toLowerCase().includes(q));
+}
+
+/** 舞台列表行按标题 / 频道名不区分大小写过滤（与 rail 同一个词；空查询原样返回）。 */
+export function filterStageRows(rows: StageRow[], query: string): StageRow[] {
+  const q = railQueryOf(query);
+  if (!q) return rows;
+  return rows.filter((r) => {
+    const v = r.video;
+    return v.title.toLowerCase().includes(q) || (v.channel ?? "").toLowerCase().includes(q);
+  });
+}
 
 export interface SourceView {
   id: string;
@@ -149,9 +176,9 @@ export function staleForSilentRefresh(s: SourceView, now: number = nowSec()): bo
 }
 
 export interface ViewMeta {
-  /** topbar / stage 标题 */
+  /** stage 头标题（顶栏已改成在播面包屑，不再读 title/meta） */
   title: string;
-  /** topbar 右侧 meta（未读数 / 条数） */
+  /** 视图计数（保留：设置 / 调试 / 后续 stage 副标用） */
   meta: string;
   /** stage 头副标（排序说明） */
   subtitle: string;

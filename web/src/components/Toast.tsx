@@ -1,5 +1,6 @@
-// 底部提示层：自动连播倒计时（3s）· SponsorBlock 跳过提示（8s，可撤销）· 通用 toast（info / ok / error，可带动作按钮）
-// 全部堆叠在 .toast-stack（底部居中、nowbar 上方）；pointer-events 只在单个 toast 上开启。
+// 提示层：自动连播倒计时（3s）· SponsorBlock 跳过提示（8s，可撤销）· 通用 toast（info / ok / error，可带动作按钮）
+// 全部堆叠在 .toast-stack（P0-9：右下角 20/20，z = var(--z-toast)）；pointer-events 只在单个 toast 上开启。
+// 注意：toast-ok / toast-error 只作语义标记，不再换底色（P0-9 统一深底白字）。
 import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";

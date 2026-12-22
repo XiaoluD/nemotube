@@ -201,7 +201,7 @@ export function PlayerOverlay() {
           </button>
           <button
             type="button"
-            className="btn btn-brand btn-icon po-play"
+            className="btn ok po-play"
             onClick={mainPlay}
             disabled={resolving}
             title={resolving ? "正在解析" : playing ? "暂停（空格）" : phase === "paused" ? "继续播放（空格）" : "重新播放（空格）"}
@@ -225,7 +225,7 @@ export function PlayerOverlay() {
 
           <button
             type="button"
-            className={`btn btn-icon btn-ghost${fav ? " on" : ""}`}
+            className={`iconbtn${fav ? " on" : ""}`}
             onClick={() => void actions.toggleFav(vid)}
             aria-pressed={fav}
             title={fav ? "取消收藏" : "收藏"}
@@ -235,7 +235,7 @@ export function PlayerOverlay() {
           </button>
           <button
             type="button"
-            className={`btn btn-icon btn-ghost${liked ? " on" : ""}`}
+            className={`iconbtn${liked ? " on" : ""}`}
             onClick={() => void onLike()}
             aria-pressed={liked}
             title="点赞（标准档 · 需登录）"
@@ -245,7 +245,7 @@ export function PlayerOverlay() {
           </button>
           <button
             type="button"
-            className={`btn btn-icon btn-ghost${watchLater ? " on" : ""}`}
+            className={`iconbtn${watchLater ? " on" : ""}`}
             onClick={() => void onWatchLater()}
             aria-pressed={watchLater}
             title="稍后观看（标准档 · 需登录）"

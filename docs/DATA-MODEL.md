@@ -55,7 +55,7 @@ top.wusi321.nemotube/
   "shell": {
     "skin": "default",
     "theme": "system",
-    "layout": "native",
+    "layout": "classic",
     "app_icon": "pipe-n"
   },
   "tube": {
@@ -94,7 +94,7 @@ top.wusi321.nemotube/
 |---|---|---|---|---|
 | `skin` | string | `"default"` | `default` / `graphite` / `paper` / `celadon` / `indigo` | Day Glass 5 皮肤（`data-skin`）；值域以 tokens.css 为准（Y1：原样 vendor） |
 | `theme` | string | `"system"` | `light` / `dark` / `system` | `system` 只切 `data-theme`，不动皮肤 |
-| `layout` | string | `"native"` | `native` / `focus` / `cinema` | 视频域支持的三档；`tv` 不开放（manifest `layouts` 决定） |
+| `layout` | string | `"classic"` | `classic` / `focus` / `cinema` | 视频域支持的三档；`tv` 不开放（manifest `layouts` 决定）。canonical 值域按 UI-CONTRACT §6（上游 `native` 改名 `classic`）；旧档 `"native"` 读时归一为 `"classic"` 并写回 canonical，新写入不再接受 `native` |
 | `app_icon` | string | `"pipe-n"` | `pipe-n` / `fast-forward` / `collide` / `bookmark` | 只改 Dock / ⌘Tab；包图标固定 `pipe-n`（ADR-14） |
 
 **`tube` 段**（视频域所有）
@@ -322,3 +322,4 @@ top.wusi321.nemotube/
 | v1 | 2026-12-22 | 冻结：`settings.json` 分段（含 `shell` 4 字段 / `tube` 15 字段）；`library.json` 补 `unread` / `gone` / `view_count` / `index` / `live` / `last_error`；`history.json` 补 `dur`；新增 `favorites.json`；`enhance` 加 `schema_version`；`version` → `schema_version` |
 | v1.1 | 2026-12-22 | D-19：`settings.tube` 增 `engine`（`ytdlp`\|`direct`）+ `account.{account_id,name,avatar,sync_subs,sync_history}`；新增「Keychain 键约定」段；`fixtures/settings.json` 同步 |
 | v1.2 | 2026-12-22 | D-21 口径：Keychain 禁忌行 `sidecar stdin` → 引擎模块内存接收（无字段 / 结构变更） |
+| v1.3 | 2026-12-22 | `shell.layout` canonical 值域 `native` → `classic`（UI-CONTRACT §6）：默认与 `fixtures/settings.json` 改 `"classic"`；旧档 `"native"` 读时归一写回 canonical（Rust `settings::migrate_legacy_layout`） |

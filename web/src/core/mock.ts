@@ -103,7 +103,7 @@ function deepCopy<T>(v: T): T {
 
 const DEFAULT_SETTINGS: Settings = {
   schema_version: 1,
-  shell: { skin: "default", theme: "system", layout: "native", app_icon: "pipe-n" },
+  shell: { skin: "default", theme: "system", layout: "classic", app_icon: "pipe-n" },
   tube: {
     proxy: "",
     ytdlp_path: "",
@@ -201,10 +201,10 @@ const INITIAL_VIDEOS: Video[] = [
   // 3Blue1Brown（1 未读）
   mkVideo(SRC.three, "3b1bFourier", "一个动画讲清傅里叶变换到底在做什么", "3Blue1Brown", 756, 26 * 3600, 213000),
   // Linus Tech Tips（4 未读）
-  mkVideo(SRC.ltt, "ltt12screens", "我给整间屋子装了 12 块屏幕，然后后悔了", "Linus Tech Tips", 1865, 86400 + 3600, 67000),
-  mkVideo(SRC.ltt, "lttRpiCluster", "我用 8 台树莓派组了一个集群", "Linus Tech Tips", 1160, 2 * 86400, 54000),
-  mkVideo(SRC.ltt, "lttWorstBuy1", "我买过最亏的 5 件数码产品", "Linus Tech Tips", 934, 3 * 86400, 112000),
-  mkVideo(SRC.ltt, "lttServerRack", "机柜整理：从一团乱麻到强迫症", "Linus Tech Tips", 1420, 4 * 86400, 49000),
+  mkVideo(SRC.ltt, "ltt12screen", "我给整间屋子装了 12 块屏幕，然后后悔了", "Linus Tech Tips", 1865, 86400 + 3600, 67000),
+  mkVideo(SRC.ltt, "lttRpiClust", "我用 8 台树莓派组了一个集群", "Linus Tech Tips", 1160, 2 * 86400, 54000),
+  mkVideo(SRC.ltt, "lttWorstBuy", "我买过最亏的 5 件数码产品", "Linus Tech Tips", 934, 3 * 86400, 112000),
+  mkVideo(SRC.ltt, "lttRackCab1", "机柜整理：从一团乱麻到强迫症", "Linus Tech Tips", 1420, 4 * 86400, 49000),
   // 小Lin说（2 未读 + 1 条 gone）
   mkVideo(SRC.xl, "xlRateCuts1", "央行降息之后，钱到底流去了哪里", "小Lin说", 922, 2 * 86400, 189000),
   mkVideo(SRC.xl, "xlInflate01", "通胀到底是怎么被统计出来的", "小Lin说", 1040, 4 * 86400, 73000),
@@ -1132,7 +1132,8 @@ function settingsSet(a: Args): Result<{ section: Record<string, unknown>; reject
       const v = patch[k];
       if (k === "skin" && typeof v === "string" && SKINS.includes(v)) next.skin = v as typeof next.skin;
       else if (k === "theme" && typeof v === "string" && THEMES.includes(v)) next.theme = v as typeof next.theme;
-      else if (k === "layout" && (v === "native" || v === "focus" || v === "cinema")) next.layout = v;
+      // 契约 §6 值域 classic/focus/cinema；旧值 'native'（旧 settings.json）写进来时归一成 'classic'
+      else if (k === "layout" && (v === "classic" || v === "native" || v === "focus" || v === "cinema")) next.layout = v === "native" ? "classic" : v;
       else if (k === "app_icon" && (v === "pipe-n" || v === "fast-forward" || v === "collide" || v === "bookmark")) next.app_icon = v;
       else rejected.push(k);
     }

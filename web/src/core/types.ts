@@ -48,7 +48,8 @@ export interface AppError {
 
 export type Skin = "default" | "graphite" | "paper" | "celadon" | "indigo";
 export type Theme = "light" | "dark" | "system";
-export type LayoutMode = "native" | "focus" | "cinema";
+/** 契约 §6：布局轴 canonical 值域（上游 'native' 已改名 'classic'；不补 'tv'）。旧值 'native' 只在 hydrate 归一时映射 */
+export type LayoutMode = "classic" | "focus" | "cinema";
 export type AppIcon = "pipe-n" | "fast-forward" | "collide" | "bookmark";
 export type Engine = "ytdlp" | "direct";
 export type ViewMode = "list" | "grid";

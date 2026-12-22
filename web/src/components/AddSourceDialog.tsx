@@ -1,18 +1,25 @@
 // AddSourceDialog：添加订阅源 —— yt_add_source({url})；成功刷新列表并 toast（store.addSource 负责），失败只在对话框内联显示原因
+// 外壳走统一弹层（.settings-scrim > .settings.dialog）：常驻挂载只翻 hidden；关闭只走 closeDrawer("addSource")
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 
 export function AddSourceDialog() {
-  const { actions } = useStore();
+  const { state, actions } = useStore();
+  const open = state.ui.addOpen;
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  // 每次打开：清空上一轮的输入 / 错误并聚焦（外壳常驻挂载，不随关闭卸载）
   useEffect(() => {
+    if (!open) return;
+    setUrl("");
+    setBusy(false);
+    setErr(null);
     inputRef.current?.focus();
-  }, []);
+  }, [open]);
 
   const submit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
@@ -23,7 +30,7 @@ export function AddSourceDialog() {
     const r = await actions.addSource(clean);
     setBusy(false);
     if (r.ok) {
-      actions.closeAddSource();
+      actions.closeDrawer("addSource");
       return;
     }
     setErr(r.text ?? "添加失败，请检查链接后重试");
@@ -31,33 +38,35 @@ export function AddSourceDialog() {
   };
 
   const onScrimDown = (e: ReactMouseEvent<HTMLDivElement>): void => {
-    if (e.target === e.currentTarget && !busy) actions.closeAddSource();
+    if (e.target === e.currentTarget && !busy) actions.closeDrawer("addSource");
   };
 
   return (
-    <div className="scrim" onMouseDown={onScrimDown}>
+    <div className="settings-scrim" hidden={!open} onMouseDown={onScrimDown}>
       <form
-        className="dialog add-dialog"
+        className="settings dialog add-dialog"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="add-title"
         onSubmit={(e) => {
           void submit(e);
         }}
       >
-        <div className="add-head">
-          <h2 id="add-title">添加订阅源</h2>
+        <div className="settings-head">
+          <h2 className="settings-title" id="add-title">
+            添加订阅源
+          </h2>
           <button
             type="button"
-            className="btn btn-icon btn-ghost btn-sm"
-            onClick={actions.closeAddSource}
+            className="iconbtn"
+            onClick={() => actions.closeDrawer("addSource")}
             disabled={busy}
             aria-label="关闭"
             title="关闭（Esc）"
           >
-            <Icon name="close" size={14} />
+            <Icon name="close" size={16} />
           </button>
         </div>
+        <div className="settings-body">
         <p className="dialog-body">粘贴频道、@handle 或播放列表链接；NemoTube 会抓取清单并在刷新时增量更新。</p>
 
         <input
@@ -105,10 +114,10 @@ export function AddSourceDialog() {
         </div>
 
         <div className="dlg-actions">
-          <button type="button" className="btn" onClick={actions.closeAddSource} disabled={busy}>
+          <button type="button" className="btn" onClick={() => actions.closeDrawer("addSource")} disabled={busy}>
             取消
           </button>
-          <button type="submit" className="btn btn-brand" disabled={busy || url.trim() === ""}>
+          <button type="submit" className="btn ok" disabled={busy || url.trim() === ""}>
             {busy ? (
               <>
                 <span className="spinner sm" aria-hidden="true" />
@@ -118,6 +127,7 @@ export function AddSourceDialog() {
               "添加"
             )}
           </button>
+        </div>
         </div>
       </form>
     </div>

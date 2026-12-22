@@ -31,7 +31,10 @@ import { selectRail, staleForManualRefresh, staleForSilentRefresh, toSource, typ
 import {
   APP_ICON_LABEL,
   APP_ICONS,
+  canonicalLayout,
+  DRAWER_IDS,
   initialState,
+  isDrawerOpen,
   reducer,
   SKIN_LABEL,
   SKINS,
@@ -40,10 +43,12 @@ import {
   THEMES,
   type AppState,
   type AutoplayPending,
+  type DrawerId,
   type Msg,
   type SettingsTab,
   type StageRow,
   type ToastItem,
+  type UiState,
   type ViewKind,
 } from "./state";
 import { isEofStopped, rowClickIntent, shouldDropStopped, shouldDropTimePos } from "./playGuards";
@@ -84,6 +89,8 @@ export interface Actions {
   scrubTo(pos: number): void;
   endScrub(pos: number): void;
   setVolume(volume: number, persist: boolean): void;
+  /** M 键静音切换：volume>0 → 存下当前值并置 0；否则恢复上次音量（默认 80） */
+  toggleMute(): void;
   backToList(): void;
   focusPlayer(): void;
   dismissError(): void;
@@ -99,12 +106,15 @@ export interface Actions {
 
   /* 订阅源 */
   refreshAll(): Promise<void>;
+  /** R 键「刷新当前视图」：频道/播放列表 → 刷当前源；全部更新 → 刷全部；历史/收藏 → 重载列表与计数 */
+  refreshCurrent(): Promise<void>;
   refreshSource(src: SourceView): Promise<void>;
   addSource(url: string): Promise<{ ok: boolean; text?: string }>;
   removeSource(srcId: string): Promise<void>;
   openRemoveSource(src: SourceView): void;
   openRenameSource(src: SourceView): void;
-  renameSource(srcId: string, name: string): Promise<boolean>;
+  /** 失败不弹 toast（改行内 .form-err）：空名 / 超 80 字 / API 失败都回 { ok:false, error }；成功 toast「已重命名」 */
+  renameSource(srcId: string, name: string): Promise<{ ok: boolean; error?: string }>;
   openMenu(srcId: string, x: number, y: number): void;
   closeMenu(): void;
 
@@ -122,6 +132,8 @@ export interface Actions {
   /* 壳层 UI */
   toast(text: string, opts?: ToastOpts): void;
   copyText(text: string, okMsg: string): Promise<void>;
+  /** 抽屉唯一关闭出口（Esc / 点遮罩 / 关闭键 全走它；id ∈ DRAWER_IDS） */
+  closeDrawer(id: DrawerId): void;
   openSettings(tab?: SettingsTab): void;
   closeSettings(): void;
   setSettingsTab(tab: SettingsTab): void;
@@ -131,6 +143,14 @@ export interface Actions {
   openAddSource(): void;
   closeAddSource(): void;
   toggleCommentDrawer(open?: boolean): void;
+  /** `?` 快捷键浮层（ShortcutsOverlay） */
+  openShortcuts(): void;
+  closeShortcuts(): void;
+  /** 侧栏 inline 过滤框（#q） */
+  setRailQuery(q: string): void;
+  /** ⌘F：请求聚焦侧栏过滤框（railFocusTick+1；侧栏收起时先展开） */
+  focusRailSearch(): void;
+  toggleRailCollapsed(): void;
   toggleFullscreen(): Promise<void>;
   setFullscreen(on: boolean): Promise<void>;
   escape(): void;
@@ -169,7 +189,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       item.onAction = opts.onAction;
     }
     dispatch({ type: "toast/add", toast: item });
-    const ttl = opts.ttl ?? (opts.actionLabel ? 5000 : 3000);
+    // 对齐基准（00-core.js:169）：基础时长 4000ms；带动作按钮的 5000ms 保留（撤销 / 去登录要够点）
+    const ttl = opts.ttl ?? (opts.actionLabel ? 5000 : 4000);
     window.setTimeout(() => dispatch({ type: "toast/remove", id }), ttl);
   };
 
@@ -210,12 +231,17 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     if (r.ok) dispatch({ type: "hydrate", settings: r.value });
   };
 
-  const loadStage = async (): Promise<void> => {
+  /** override：dispatch 之后同步调用时传「新值」（get() 在同一 tick 仍返回旧 state，不能靠它）；
+   *  不传则读 get()（启动 / 事件回调等异步场景）。 */
+  const loadStage = async (override?: { view?: ViewKind; srcId?: string | null; unreadOnly?: boolean }): Promise<void> => {
     const cur = get();
+    const view = override?.view ?? cur.view;
+    const srcId = override?.srcId !== undefined ? override.srcId : cur.srcId;
+    const unreadOnly = override?.unreadOnly ?? cur.unreadOnly;
     const seq = ++stageSeq;
     dispatch({ type: "stage", rows: cur.stage.rows, total: cur.stage.total, loading: true });
 
-    if (cur.view === "history") {
+    if (view === "history") {
       const r = await api.ytHistoryList({ limit: 100 });
       if (seq !== stageSeq) return;
       if (!r.ok) {
@@ -233,7 +259,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       return;
     }
 
-    if (cur.view === "favorites") {
+    if (view === "favorites") {
       const r = await api.ytFavList({ limit: 200 });
       if (seq !== stageSeq) return;
       if (!r.ok) {
@@ -252,9 +278,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     }
 
     const args: ListVideosArgs =
-      cur.view === "channel" || cur.view === "playlist"
-        ? { view: cur.view, src: cur.srcId ?? undefined, limit: 200 }
-        : { view: "inbox", filter: cur.unreadOnly ? "unread" : "all", limit: 200 };
+      view === "channel" || view === "playlist"
+        ? { view, src: srcId ?? undefined, limit: 200 }
+        : { view: "inbox", filter: unreadOnly ? "unread" : "all", limit: 200 };
     const r = await api.ytListVideos(args);
     if (seq !== stageSeq) return;
     if (!r.ok) {
@@ -420,10 +446,22 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     await seekAbs(p.pos + delta);
   };
 
+  let lastVol = 80; // M 键静音前记下的音量（恢复用；初值 = 默认音量 80）
+
   const setVolume = (volume: number, persist: boolean): void => {
     const v = clamp(Math.round(volume), 0, 100);
     dispatch({ type: "settings/tube", patch: { volume: v } });
     if (persist) void api.ytSetVolume(v);
+  };
+
+  const toggleMute = (): void => {
+    const v = get().settings.tube.volume;
+    if (v > 0) {
+      lastVol = v;
+      setVolume(0, true);
+    } else {
+      setVolume(lastVol > 0 ? lastVol : 80, true);
+    }
   };
 
   const retryError = async (): Promise<void> => {
@@ -567,6 +605,15 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
 
   /* ────────────── actions 实现 ────────────── */
 
+  /** 壳层视图互斥（契约 §4）：开任意一个 shell view 前先复位其它 view 字段（同刻只允许一个）。 */
+  const closedShellViews = (): Partial<UiState> => ({
+    settingsTab: null,
+    paletteOpen: false,
+    addOpen: false,
+    commentOpen: false,
+    shortcutsOpen: false,
+  });
+
   const actions: Actions = {
     /* 启动：settings 水合 → 并行探活/账号/计数/聚合 → 首屏列表 → 启动静默刷新 */
     boot: async () => {
@@ -613,13 +660,14 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     /* 导航 / 列表 */
     selectView: (view, srcId) => {
       dispatch({ type: "view", view, srcId: srcId ?? null });
-      void loadStage();
+      // Q-F4：dispatch 后 get() 仍是旧 view/srcId → 必须把新值显式传给 loadStage（否则列表滞后一档）
+      void loadStage({ view, srcId: srcId ?? null });
       void refreshCounts();
     },
 
     setUnreadOnly: (on) => {
       dispatch({ type: "unreadOnly", on });
-      void loadStage();
+      void loadStage({ unreadOnly: on });
     },
 
     setViewMode: (mode) => {
@@ -672,6 +720,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     setVolume,
+    toggleMute,
 
     backToList: () => {
       dispatch({ type: "play/overlay", on: false });
@@ -800,6 +849,24 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       else toast(`已刷新 · ${newCount} 个新视频`, { kind: "ok" });
     },
 
+    refreshCurrent: async () => {
+      const cur = get();
+      if (cur.view === "channel" || cur.view === "playlist") {
+        const rail = selectRail(cur);
+        const src = cur.srcId ? rail.sources.find((s) => s.id === cur.srcId) : undefined;
+        if (src) {
+          await actions.refreshSource(src);
+          return;
+        }
+      }
+      if (cur.view === "inbox") {
+        await actions.refreshAll();
+        return;
+      }
+      // 历史 / 收藏没有远端可刷：重载列表与计数
+      await Promise.all([actions.refreshStage(), actions.refreshCounts()]);
+    },
+
     refreshSource: async (src) => {
       const r = await api.ytRefreshSource(src.id);
       if (r.ok) {
@@ -852,25 +919,17 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       dispatch({ type: "dialog", dialog: { kind: "rename", srcId: src.id, initial: src.name } });
     },
 
+    // Q-F1：校验失败与 API 失败都不再 toast —— 回 { ok:false, error }，由 Dialogs 的行内 .form-err 显示
     renameSource: async (srcId, name) => {
       const clean = name.trim();
-      if (!clean) {
-        toast("名字不能为空", { kind: "error" });
-        return false;
-      }
-      if (Array.from(clean).length > 80) {
-        toast("名字最长 80 个字符", { kind: "error" });
-        return false;
-      }
+      if (!clean) return { ok: false, error: "名字不能为空" };
+      if (Array.from(clean).length > 80) return { ok: false, error: "名字最长 80 个字符" };
       const r = await api.ytRenameSource(srcId, clean);
-      if (!r.ok) {
-        toast(errorToastText(r.error), { kind: "error" });
-        return false;
-      }
+      if (!r.ok) return { ok: false, error: errorToastText(r.error) };
       dispatch({ type: "sources", sources: [r.value.source] });
       await refreshLibraryAndStage();
       toast("已重命名", { kind: "ok" });
-      return true;
+      return { ok: true };
     },
 
     openMenu: (srcId, x, y) => dispatch({ type: "menu", menu: { srcId, x, y } }),
@@ -957,24 +1016,52 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     toast,
     copyText,
 
+    // 抽屉唯一关闭出口（契约 §4）：Esc / 点遮罩 / 关闭键全走它；DOM 复位由下面的投影 effect 统一做
+    closeDrawer: (id) => {
+      switch (id) {
+        case "dialog":
+          dispatch({ type: "dialog", dialog: null });
+          break;
+        case "menu":
+          dispatch({ type: "menu", menu: null });
+          break;
+        case "palette":
+          dispatch({ type: "ui", patch: { paletteOpen: false } });
+          break;
+        case "addSource":
+          dispatch({ type: "ui", patch: { addOpen: false } });
+          break;
+        case "settings":
+          dispatch({ type: "ui", patch: { settingsTab: null } });
+          break;
+        case "comment":
+          dispatch({ type: "ui", patch: { commentOpen: false } });
+          break;
+      }
+    },
+
     openSettings: (tab) => {
-      dispatch({ type: "ui", patch: { settingsTab: tab ?? "appearance", paletteOpen: false, addOpen: false } });
+      // 开设置先关其它 shell view（含 `?` 浮层）
+      dispatch({ type: "ui", patch: { ...closedShellViews(), settingsTab: tab ?? "appearance" } });
       // 设置页打开 → yt_probe 亮四灯（失败只让灯变红，不阻塞设置）
       void api.ytProbe().then((r) => {
         if (r.ok) dispatch({ type: "probe", probe: r.value });
       });
     },
 
-    closeSettings: () => dispatch({ type: "ui", patch: { settingsTab: null } }),
+    closeSettings: () => actions.closeDrawer("settings"),
 
     setSettingsTab: (tab) => dispatch({ type: "ui", patch: { settingsTab: tab } }),
 
-    openPalette: () => dispatch({ type: "ui", patch: { paletteOpen: true, addOpen: false } }),
-    closePalette: () => dispatch({ type: "ui", patch: { paletteOpen: false } }),
-    togglePalette: () => dispatch({ type: "ui", patch: { paletteOpen: !get().ui.paletteOpen } }),
+    openPalette: () => dispatch({ type: "ui", patch: { ...closedShellViews(), paletteOpen: true } }),
+    closePalette: () => actions.closeDrawer("palette"),
+    togglePalette: () => {
+      if (get().ui.paletteOpen) actions.closeDrawer("palette");
+      else dispatch({ type: "ui", patch: { ...closedShellViews(), paletteOpen: true } });
+    },
 
-    openAddSource: () => dispatch({ type: "ui", patch: { addOpen: true, paletteOpen: false } }),
-    closeAddSource: () => dispatch({ type: "ui", patch: { addOpen: false } }),
+    openAddSource: () => dispatch({ type: "ui", patch: { ...closedShellViews(), addOpen: true } }),
+    closeAddSource: () => actions.closeDrawer("addSource"),
 
     toggleCommentDrawer: (open) => {
       const p = get().play;
@@ -982,8 +1069,28 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       const cur = get().ui.commentOpen;
       const next = open ?? !cur;
       if (next && p.phase !== "playing" && p.phase !== "paused" && p.phase !== "stopped") return;
-      dispatch({ type: "ui", patch: { commentOpen: next } });
+      dispatch({ type: "ui", patch: next ? { ...closedShellViews(), commentOpen: true } : { commentOpen: false } });
     },
+
+    openShortcuts: () => {
+      const cur = get();
+      if (cur.dialog || cur.menu) return; // 确认框 / 右键菜单置顶，不抢
+      dispatch({ type: "ui", patch: { ...closedShellViews(), shortcutsOpen: true } });
+    },
+    closeShortcuts: () => dispatch({ type: "ui", patch: { shortcutsOpen: false } }),
+
+    setRailQuery: (q) => dispatch({ type: "ui", patch: { railQuery: q } }),
+
+    focusRailSearch: () => {
+      const ui = get().ui;
+      // 收起态先展开，再发聚焦信号（railFocusTick+1）
+      dispatch({
+        type: "ui",
+        patch: { railCollapsed: false, railFocusTick: ui.railFocusTick + 1 },
+      });
+    },
+
+    toggleRailCollapsed: () => dispatch({ type: "ui", patch: { railCollapsed: !get().ui.railCollapsed } }),
 
     toggleFullscreen: async () => {
       await setFullscreen(!get().ui.fullscreen);
@@ -993,8 +1100,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
 
     escape: () => {
       const cur = get();
-      const overlayUiOpen =
-        !!cur.dialog || !!cur.menu || cur.ui.paletteOpen || cur.ui.addOpen || !!cur.ui.settingsTab || cur.ui.commentOpen;
+      // 任何 shell view（抽屉清单 + `?` 浮层）开着 → 交给 reducer 按 DRAWER_IDS 顺序逐层关；否则先退全屏
+      const overlayUiOpen = DRAWER_IDS.some((id) => isDrawerOpen(cur, id)) || cur.ui.shortcutsOpen;
       if (!overlayUiOpen && cur.ui.fullscreen) {
         void setFullscreen(false);
         return;
@@ -1047,13 +1154,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return off;
   }, [store]);
 
-  // ② 皮肤 / 明暗：挂在 <html> 的 data-skin / data-theme 上（system → 跟随 prefers-color-scheme）
+  // ② 主题三轴 + 壳层视图态：全仓唯一写 dataset.* / body 类名的地方（组件里禁止写 dataset / classList）
+  //    · data-skin / data-theme（解析后的 light|dark）/ data-theme-mode / data-layout（恒为 canonical 值）
+  //    · body.settings-view：设置视图的唯一 CSS 开关（契约 §4；与基准 17-settings-ui.js:225-262 同名）
   useEffect(() => {
     const root = document.documentElement;
     const skin = state.settings.shell.skin;
     const mode = state.settings.shell.theme;
     root.dataset.skin = skin;
     root.dataset.themeMode = mode;
+    root.dataset.layout = canonicalLayout(state.settings.shell.layout);
+    document.body.classList.toggle("settings-view", state.ui.settingsTab !== null);
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = (): void => {
       const dark = mode === "dark" || (mode === "system" && mq.matches);
@@ -1064,7 +1175,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (mode !== "system") return;
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [state.settings.shell.skin, state.settings.shell.theme]);
+  }, [state.settings.shell.skin, state.settings.shell.theme, state.settings.shell.layout, state.ui.settingsTab]);
 
   // ③ 浏览器全屏状态同步（Tauri 里由 setFullscreen 主动 dispatch）
   useEffect(() => {

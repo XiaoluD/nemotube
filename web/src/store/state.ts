@@ -12,6 +12,7 @@ import type {
   EnhanceSettings,
   FavItem,
   HistoryItem,
+  LayoutMode,
   MediaInfo,
   PlayStateEvent as PlayEv,
   ProbeResult,
@@ -32,10 +33,11 @@ import type {
 /* ══════════════ 枚举标签 ══════════════ */
 
 export const SKINS: Skin[] = ["default", "graphite", "paper", "celadon", "indigo"];
+/* 皮肤命名对齐基准（UI 文案：默认 / 石墨 / 宣纸 / 青瓷 / 靛蓝；能力仍 5 档） */
 export const SKIN_LABEL: Record<Skin, string> = {
-  default: "Day Glass",
+  default: "默认",
   graphite: "石墨",
-  paper: "纸张",
+  paper: "宣纸",
   celadon: "青瓷",
   indigo: "靛蓝",
 };
@@ -51,8 +53,17 @@ export const APP_ICON_LABEL: Record<AppIcon, string> = {
 
 /* ══════════════ 默认设置（DATA-MODEL §2 逐字段） ══════════════ */
 
+/* ══════════════ 布局轴（契约 §6 · 对齐基准 `data-layout` 值域） ══════════════
+ * 值域 classic / focus / cinema（上游 'native' 已改名 'classic'；不补 'tv' —— 基准 tv 背后是十尺交互，
+ * NemoTube 没有对应物）。归一化只落 hydrate 一处（normalizeSettings）：读旧值 'native'（或任何非法值）
+ * 一律写回 'classic'；产物 state 只含 canonical 值，不留运行时映射层。M1.5 恒 classic、不开 UI 开关。 */
+export const LAYOUTS: LayoutMode[] = ["classic", "focus", "cinema"];
+export function canonicalLayout(raw: unknown): LayoutMode {
+  return raw === "focus" || raw === "cinema" ? raw : "classic";
+}
+
 export function defaultShell(): ShellSettings {
-  return { skin: "default", theme: "system", layout: "native", app_icon: "pipe-n" };
+  return { skin: "default", theme: "system", layout: "classic", app_icon: "pipe-n" };
 }
 export function defaultAccount(): AccountSettings {
   return { account_id: "", name: "", avatar: "", sync_subs: false, sync_history: false };
@@ -84,11 +95,14 @@ export function defaultSettings(): Settings {
   return { schema_version: 1, shell: defaultShell(), tube: defaultTube() };
 }
 
-/** 把后端返回的 settings 与默认值合并（缺字段补默认；未知键不丢，但 TS 侧忽略）。 */
+/** 把后端返回的 settings 与默认值合并（缺字段补默认；未知键不丢，但 TS 侧忽略）。
+ *  **hydrate 归一只在这一处**：旧 settings.json 的 `shell.layout = 'native'`（或任何非 canonical 值）
+ *  归一成 `'classic'` 写回产物 —— 下面 reducer 的 hydrate / settings/shell 都经这里，state 里不出现 'native'。 */
 export function normalizeSettings(raw: Partial<Settings> | null | undefined): Settings {
   const d = defaultSettings();
   if (!raw || typeof raw !== "object") return d;
-  const shell = { ...d.shell, ...(raw.shell ?? {}) };
+  const rawShell = (raw.shell ?? {}) as Partial<ShellSettings>;
+  const shell: ShellSettings = { ...d.shell, ...rawShell, layout: canonicalLayout(rawShell.layout) };
   const rawTube = (raw.tube ?? {}) as Partial<TubeSettings>;
   const tube: TubeSettings = {
     ...d.tube,
@@ -108,7 +122,16 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
 
 export type ViewKind = "inbox" | "history" | "favorites" | "channel" | "playlist";
 export type UiPhase = "idle" | "resolving" | "playing" | "paused" | "stopped" | "error";
-export type SettingsTab = "appearance" | "playback" | "network" | "account" | "about";
+/** 设置页分页（'shortcuts' = 设置 › 快捷键，读 components/shortcuts.ts） */
+export type SettingsTab = "appearance" | "playback" | "shortcuts" | "network" | "account" | "about";
+
+/* ══════════════ 抽屉清单（契约 §4 · 单一关闭出口） ══════════════
+ * 编译期常量、不进 state；**数组顺序 = Esc 关闭优先级**（首个命中即关）。
+ * 新增成员不补映射 → isDrawerOpen / closeDrawerField 的 switch 直接 TS 报错。
+ * play.overlay / error / 退全屏 留 Esc 链尾，不进本清单（基准同样排除）。
+ * shortcutsOpen 是 `?` 浮层，排在清单之后、overlay 之前，同样不做 DrawerId。 */
+export const DRAWER_IDS = ["dialog", "menu", "palette", "addSource", "settings", "comment"] as const;
+export type DrawerId = (typeof DRAWER_IDS)[number];
 
 /** 列表里的一行（inbox/channel/playlist 只有 video；history/favorites 带附加字段）。 */
 export interface StageRow {
@@ -193,15 +216,60 @@ export interface SourceMenuState {
 }
 
 export interface UiState {
-  /** 非 null = 设置弹层打开，值为当前分页 */
+  /** 非 null = 设置弹层打开，值为当前分页（投影 effect 据此写 body.settings-view） */
   settingsTab: SettingsTab | null;
   paletteOpen: boolean;
   addOpen: boolean;
   commentOpen: boolean;
+  /** `?` 快捷键浮层（ShortcutsOverlay；类名 .kbd-help-scrim，不属 DRAWER_IDS） */
+  shortcutsOpen: boolean;
   /** 壳层窗口全屏（F / nowbar 全屏按钮 / 再点 nowbar 左侧） */
   fullscreen: boolean;
   /** 刷新全部订阅进行中（stage 头图标旋转；期间重复点忽略） */
   refreshing: boolean;
+  /** 侧栏 inline 过滤框（#q）当前输入：非空时过滤 rail 源列表与舞台列表行 */
+  railQuery: string;
+  /** ⌘F 聚焦侧栏过滤框：每次 +1 当信号用（>0 才触发 focus，避免首屏抢焦） */
+  railFocusTick: number;
+  /** 侧栏收起（rail-head 图钉键；收起 = 宽 0） */
+  railCollapsed: boolean;
+}
+
+/** DRAWER_IDS 里的某一项当前是否开着（Esc / hideAll / anyOpen 共用同一份判据）。 */
+export function isDrawerOpen(state: AppState, id: DrawerId): boolean {
+  switch (id) {
+    case "dialog":
+      return state.dialog !== null;
+    case "menu":
+      return state.menu !== null;
+    case "palette":
+      return state.ui.paletteOpen;
+    case "addSource":
+      return state.ui.addOpen;
+    case "settings":
+      return state.ui.settingsTab !== null;
+    case "comment":
+      return state.ui.commentOpen;
+  }
+}
+
+/** 关掉某一个抽屉（Esc 与 ui patch、actions.closeDrawer 共用同一份清法；没开则原样返回）。 */
+export function closeDrawerField(state: AppState, id: DrawerId): AppState {
+  if (!isDrawerOpen(state, id)) return state;
+  switch (id) {
+    case "dialog":
+      return { ...state, dialog: null };
+    case "menu":
+      return { ...state, menu: null };
+    case "palette":
+      return { ...state, ui: { ...state.ui, paletteOpen: false } };
+    case "addSource":
+      return { ...state, ui: { ...state.ui, addOpen: false } };
+    case "settings":
+      return { ...state, ui: { ...state.ui, settingsTab: null } };
+    case "comment":
+      return { ...state, ui: { ...state.ui, commentOpen: false } };
+  }
 }
 
 export interface AppState {
@@ -253,7 +321,18 @@ export function initialState(): AppState {
     srcId: null,
     unreadOnly: false,
     play: idlePlay(),
-    ui: { settingsTab: null, paletteOpen: false, addOpen: false, commentOpen: false, fullscreen: false, refreshing: false },
+    ui: {
+      settingsTab: null,
+      paletteOpen: false,
+      addOpen: false,
+      commentOpen: false,
+      shortcutsOpen: false,
+      fullscreen: false,
+      refreshing: false,
+      railQuery: "",
+      railFocusTick: 0,
+      railCollapsed: false,
+    },
     toasts: [],
     skip: null,
     autoplay: null,
@@ -403,10 +482,15 @@ function applyPlayState(state: AppState, ev: PlayEv, ended: boolean): AppState {
 export function reducer(state: AppState, msg: Msg): AppState {
   switch (msg.type) {
     case "hydrate":
-      return { ...state, settings: msg.settings };
+      // hydrate 归一（唯一入口）：旧 settings.json 的 layout:'native' → 'classic' 在这里写回（见 normalizeSettings）
+      return { ...state, settings: normalizeSettings(msg.settings) };
 
-    case "settings/shell":
-      return { ...state, settings: { ...state.settings, shell: { ...state.settings.shell, ...msg.patch } } };
+    case "settings/shell": {
+      // 乐观 patch 与后端回包都走这里：layout 也过 canonicalLayout（产物 state 不含 'native'）
+      const patch: Partial<ShellSettings> = { ...msg.patch };
+      if ("layout" in patch) patch.layout = canonicalLayout(patch.layout);
+      return { ...state, settings: { ...state.settings, shell: { ...state.settings.shell, ...patch } } };
+    }
 
     case "settings/tube": {
       // patch 浅合并一层：ui 子对象是整对象替换，这里只接受 view_mode（DATA-MODEL §2）
@@ -525,8 +609,15 @@ export function reducer(state: AppState, msg: Msg): AppState {
     case "play/overlay":
       return { ...state, play: { ...state.play, overlay: msg.on } };
 
-    case "ui":
-      return { ...state, ui: { ...state.ui, ...msg.patch } };
+    case "ui": {
+      let next: AppState = { ...state, ui: { ...state.ui, ...msg.patch } };
+      // 关抽屉的 patch 也走 closeDrawerField（与 Esc / actions.closeDrawer 同一份清法）
+      if (msg.patch.paletteOpen === false) next = closeDrawerField(next, "palette");
+      if (msg.patch.addOpen === false) next = closeDrawerField(next, "addSource");
+      if (msg.patch.settingsTab === null) next = closeDrawerField(next, "settings");
+      if (msg.patch.commentOpen === false) next = closeDrawerField(next, "comment");
+      return next;
+    }
 
     case "toast/add":
       return { ...state, toasts: [...state.toasts.slice(-3), msg.toast] };
@@ -550,13 +641,12 @@ export function reducer(state: AppState, msg: Msg): AppState {
       return { ...state, nowTick: msg.now };
 
     case "escape": {
-      // 优先级：对话框 → 右键菜单 → ⌘K → 添加源 → 设置 → 评论抽屉（优先关抽屉，不退覆盖态）→ 覆盖态 → ErrorPanel
-      if (state.dialog) return { ...state, dialog: null };
-      if (state.menu) return { ...state, menu: null };
-      if (state.ui.paletteOpen) return { ...state, ui: { ...state.ui, paletteOpen: false } };
-      if (state.ui.addOpen) return { ...state, ui: { ...state.ui, addOpen: false } };
-      if (state.ui.settingsTab) return { ...state, ui: { ...state.ui, settingsTab: null } };
-      if (state.ui.commentOpen) return { ...state, ui: { ...state.ui, commentOpen: false } };
+      // 优先级 = DRAWER_IDS 数组顺序（dialog → menu → palette → addSource → settings → comment），
+      // 再 `?` 快捷键浮层 → 覆盖态 → ErrorPanel（play.overlay / error 不进 DRAWER_IDS，留链尾）
+      for (const id of DRAWER_IDS) {
+        if (isDrawerOpen(state, id)) return closeDrawerField(state, id);
+      }
+      if (state.ui.shortcutsOpen) return { ...state, ui: { ...state.ui, shortcutsOpen: false } };
       if (state.play.overlay) return { ...state, play: { ...state.play, overlay: false } };
       if (state.play.phase === "error") return { ...state, play: idlePlay() };
       return state;

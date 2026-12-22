@@ -359,3 +359,38 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 1. **GPL 许可**（DevOps R1）：小丑鱼 libmpv 为 GPL-2.0-or-later 构建（含启用 GPL 部分的 FFmpeg）；NemoTube 现为 Apache-2.0，`.app` 里无 GPL 原文/THIRD-PARTY/NOTICE。自用风险低；**发 alpha 前**需定：是否把许可证文件塞进 bundle Resources、是否改仓库 LICENSE/NOTICE（成本低做法已写进 devops-m1 §6 R1，DevOps 未擅改）。
 2. **M1.5 三条决策**（PM，`pm-m15.md`）：① 嵌入失败要不要给「我用独立窗口」设置项（推荐 A 不加：默认嵌入 + 失败自动退回 + toast）；② PiP 进不进 M1.5（推荐 A 不进，M2 做）；③ 工时不够先砍 W5 Dock 图标还是 W6 空库引导（推荐 A 砍 W5 转 M2，保留 W6）。
 3. **M1.5 开工前**：R3 的 0.5 人日 spike（`mpv_render_context` / `vo=libmpv` 嵌 NSView）先过；W1「点击级联调」当 0 号任务。
+
+---
+
+## 14. 以小丑鱼为基准的 UI / 交互对齐（2026-12-22 15:0x–16:2x；全队档）
+
+**目标**：NemoTube（M1 已验收 `745f9de`）以 小丑鱼 v2.1.4 为基准，对齐功能模块 / 交互逻辑 / 界面展示 / 页面结构 / 组件样式 / 按钮位置与状态，并为两仓合并留可复用契约。基准仓（`/Users/sean/Projects/KaiTai-Live`）**只读，一行未改**。
+
+**交付物**
+- 四份评审：`docs/reviews/align-pm.md`（A/B/C 分档）· `align-design.md`（P0 9 / P1 12 / P2 5 + 实测）· `align-architect.md`（架构与同步方案）· `align-qa.md`（119 项断言）
+- 契约：`docs/UI-CONTRACT.md`（245 行 v1：骨架与映射表 / C-1..C-3 冲突裁决 / 弹层唯一写法 + 2 登记例外 `.menu-scrim` `.kbd-help-scrim` / 状态词表 + 淡底约束 + 反馈层级 / 主题三轴 + token 口径 / 治理 5 规则 + 7 条冒烟清单）
+- 设计资产管道：`tools/design/{upstream.json,sync-tokens.mjs,sync-icons.mjs}` → `web/src/styles/tokens.css`（生成物 sha256 `dc2357038955636c` · 10 blocks · 67 vars）、`web/src/components/icon-paths.gen.ts`（40 枚）、`web/src/styles/tokens-ext.css`（本仓扩展）；`tokens-local.css` 删除
+- 设计闸门（`scripts/verify.sh` 第 6 步，6 项）：`tools/design/design-gates/{tokens.lint.js,skin-palette.test.js,icons.lint.js,contract.lint.js}` + `sync-tokens --check` / `sync-icons --check`
+
+**已定决策**
+- D-1 layout：`native→classic`（值域 classic|focus|cinema；Rust `LAYOUTS` 同步 + 旧档读时归一写回；`data-layout` 写 `<html>`；本轮不开放 UI 开关）
+- D-2 danger：保留 `#c5221f`（浅色 on bg 5.32 ✓；上游 `#d93025` 仅 4.38）→ 提案 U-05 回写上游 default
+- D-3 搜索：顶栏 0 控件；搜索下沉 rail `.rail-search` 275×36、`⌘F` 聚焦；`⌘K` 面板保留为增量（壳改 `.settings.palette`）
+- 64px 轨语义：应用导航（全部更新｜收藏·历史｜设置沉底），删皮肤/明暗轮转键与直播域键（PM A1）
+- 布局范围：只 classic；皮肤底纹 10 条（`--skin-art-bg`）、`--radius-xs→--radius-key` 改名、图标 size 收 3 档 → 阶段 3
+- Toast：层级 90（契约唯一 z 字面量例外；设置视图 scrim=`--z-pip` 60 故仍可见，⌘K/评论/弹窗 100 在上）；时长 4000ms；右下 20/20；13/400；不按类型换底
+- 反馈层级：动作级就地（`.c-copy`→「已复制」1.5s）；弹窗内校验走行内 `.form-err`（重命名 / 添加源）；全局 toast 仅页面级事件
+
+**做了什么（PM A 档 12 条全落 + 设计师 P0 9 / P1 12 主体）**
+- 壳层：shell-wash 四段渐变（body/topbar/rail/vrail）；64 轨 50×46 纯图标 + 3×22 光条 + 右缘渐隐线（≤960 隐藏）；顶栏只留面包屑（`.tb-logo` 24 + `.tb-chan` 14/600 + 已播%）；侧栏品牌字标 Nemo·Tube + v0.1.0 胶囊 + 添加/图钉(收起) + `.rail-search` + 只读读数页脚 + chips 副行；舞台 ≥961 12px 内缩（nowbar 892 / 960 → 724）；nowbar 无边框、进度 2px、左块不抢宽；`.btn` 描边式 + `.btn.ok/.btn.danger`；`.iconbtn`；`.seg>button`；`.ico` 统一；选中态收敛（brand-soft 配方 + seg 例外）；空态 4 键位行；`?` 浮层 + 设置›快捷键 17 条；皮肤命名 默认/宣纸；占位色全 `color-mix` 无紫系；8+1 条对比度修正
+- 弹层：5 弹层统一 `.settings-scrim > .settings` 常驻挂载 + `hidden` 开合 + `closeDrawer(id)` 单出口 + `DRAWER_IDS` 即 Esc 序；全仓 `aria-modal` 归 0；scrim 统一 `rgba(20,22,28,.32)` 无 blur；设置改内容区整页视图（`[364,52,916,688]` 让位 nowbar；head 50：返回播放/标题/360×32 搜索/hint；nav 172 两组 6 tab、选中品牌实底）；评论抽屉右停靠 520
+- 后端：`settings.rs` LAYOUTS + `migrate_legacy_layout` + `store.rs` load 写回 + 2 单测（`nemotube --lib` 74 passed）；DATA-MODEL / IPC / fixture 同步
+
+**验收**
+- `bash scripts/verify.sh` **6/6 全绿**（kernel 5+9 · kernel-contract · ipc-contract · nemotube --lib 74 · tsc + npm test 7/7 + vite build · 6 闸门）
+- 闸门终点：tokens.lint `rawHex 0 / rawHexAnywhere 0 / offScaleFont 0 / radiusTokenScale 1(--radius-xs) / 其余 0`；skin-palette 24/24；icons.lint 0（KNOWN 清空）；contract.lint 5 规则全 0 硬卡；反向验证各做一次（故意改坏→红→还原）
+- QA `docs/reviews/align-qa.md`：119 断言 **111 PASS / 5 FAIL / 3 N/A** → 5 FAIL 全修并复验：Q-F4 `loadStage` override 修切视图滞后；Q-F1 重命名空名改行内 `.form-err`；Q-F2 `.rail-foot` 裁字；Q-F3 `.tb-chan.idle` 回 600/ink；Q-F5 LTT 种子 vid 改 11 位
+- lead 复跑 verify + playwright 实测：inbox 24 行 → 点 Linus 4 行 → 全部更新 24 行；点行起播无错；`.foot-row` 18/18；设置 `[364,52,1280,740]` z60、Esc 后 body 类摘除；`aria-modal` 0；控制台 0 错
+- 仍偏离基准（非缺陷，已记录）：nowbar 无底纹；960 保留品牌头（搜索 y102）；vrail 4 键 vs 7 键（产品裁剪）；topbar border-bottom 0（按设计规格）；rail-search 宽 276 vs 275
+
+**留给阶段 3 / 后续**：皮肤底纹 `--skin-art-bg` 10 条（sync-tokens 扩块 → 上游 proposal）· `--radius-xs→--radius-key` + U-01 · 图标 size 收 16/20/24 与 palette/contrast 去实心 · nowbar 四槽信息条 / 画面 playbar（B 档依赖 M1.5 W3/W4）· focus/cinema 布局（B3/B4）· tokens.lint 改 walk 新 CSS · GPL 与 M1.5 三决策仍挂（§13.4）

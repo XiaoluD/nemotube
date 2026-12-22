@@ -1,6 +1,4 @@
-/* 小丑鱼 Nemo · 设计规范 tokens（自动生成，勿手改；改 tokens.json / extract_theme.py 后重跑 scripts/build.py）
-   来源：XiaoluD/Nemo (KaiTai-Live) @ db6f65c · web-next/src/theme/theme.css
-   基准：v1.2 · 与 Nemo v2.1.4（db6f65c）+ 2026-12-20 落盘改动（未提交）theme.css 逐值对齐 */
+/* GENERATED 勿手改 · source: KaiTai-Live/web-next/src/theme/theme.css · design: v1.2 · upstream_rev: dirty:db6f65c · sha256: dc2357038955636c · blocks: 10 · vars: 67 */
 
 :root {
   --color-bg: #f5f5f7;
@@ -8,6 +6,8 @@
   --color-surface-2: #f0f0f3;
   --color-line: #e3e5ea;
   --color-line-strong: #d2d5dc;
+  --rail-w: 300px;
+  --vrail-w: 0px;
   --color-ink: #1d1d1f;
   --color-ink-2: #52525a;
   --color-ink-3: #6b6b70;
@@ -29,23 +29,11 @@
   --color-media-backdrop: #0c0e12;
   --color-danger-weak-from: #fff1f1;
   --color-danger-weak-to: #ffe3e3;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
-  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.08), 0 10px 26px rgba(0, 0, 0, 0.09);
-  --shadow-overlay: 0 12px 34px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.1);
-  --shadow-player: 0 24px 60px rgba(30, 34, 45, 0.18), 0 4px 14px rgba(30, 34, 45, 0.1);
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
-  --font-rounded: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Arial Rounded Bold", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
-  --sp-1: 4px;
-  --sp-2: 8px;
-  --sp-3: 12px;
-  --sp-4: 16px;
-  --sp-5: 20px;
-  --sp-6: 28px;
   --radius-btn: 10px;
   --radius-card: 14px;
   --radius-player: 16px;
   --radius-pill: 999px;
+  --radius-card-in: calc(var(--radius-card) - 1px);
   --text-micro: 11px;
   --text-meta: 12px;
   --text-page: 13px;
@@ -53,10 +41,17 @@
   --text-now: 15px;
   --text-brand: 18px;
   --text-title: 22px;
-  --dur-fast: 120ms;
-  --dur-base: 150ms;
-  --dur-slow: 180ms;
-  --ease-out: cubic-bezier(.2, 0, 0, 1);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.08), 0 10px 26px rgba(0, 0, 0, 0.09);
+  --shadow-overlay: 0 12px 34px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.1);
+  --shadow-player: 0 24px 60px rgba(30, 34, 45, 0.18), 0 4px 14px rgba(30, 34, 45, 0.1);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 28px;
   --z-raised: 1;
   --z-sticky: 5;
   --z-float: 20;
@@ -66,12 +61,13 @@
   --z-toast: 940;
   --z-dev: 950;
   --z-max: 10001;
-  --rail-w: 300px;
-  --vrail-w: 64px;
-  --topbar-h: 52px;
-  --nowbar-h: 60px;
-  --focus-ring-w: 2px;
-  --focus-ring-offset: 2px;
+  --dur-fast: 120ms;
+  --dur-base: 150ms;
+  --dur-slow: 180ms;
+  --ease-out: cubic-bezier(.2, 0, 0, 1);
+  --color-ok-soft: color-mix(in srgb, var(--color-ok) 12%, transparent);
+  --color-warn-soft: color-mix(in srgb, var(--color-warn) 12%, transparent);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
 }
 
 html[data-theme='dark'] {
@@ -200,14 +196,15 @@ html[data-skin='paper'][data-theme='dark'] {
 html[data-skin=celadon] {
   --color-brand: #0d786f;
   --color-brand-soft: #0d786f17;
+  --color-on-brand: #ffffff;
   --color-brand-from: #17a094;
   --color-brand-to: #0a6b62;
 }
 
 html[data-skin=celadon][data-theme=dark] {
   --color-brand: #37d6c6;
-  --color-on-brand: #04211e;
   --color-brand-soft: #37d6c626;
+  --color-on-brand: #04211e;
   --color-brand-from: #5ce8d8;
   --color-brand-to: #0d7d72;
 }
@@ -215,14 +212,15 @@ html[data-skin=celadon][data-theme=dark] {
 html[data-skin=indigo] {
   --color-brand: #3b4fd8;
   --color-brand-soft: #3b4fd817;
+  --color-on-brand: #ffffff;
   --color-brand-from: #5468e8;
   --color-brand-to: #2c3aa8;
 }
 
 html[data-skin=indigo][data-theme=dark] {
   --color-brand: #7f96ff;
-  --color-on-brand: #0b1130;
   --color-brand-soft: #7f96ff26;
+  --color-on-brand: #0b1130;
   --color-brand-from: #94a8ff;
   --color-brand-to: #3a49b8;
 }

@@ -18,7 +18,9 @@ use crate::store;
 pub const SHELL_KEYS: [&str; 4] = ["skin", "theme", "layout", "app_icon"];
 pub const SKINS: [&str; 5] = ["default", "graphite", "paper", "celadon", "indigo"];
 pub const THEMES: [&str; 3] = ["light", "dark", "system"];
-pub const LAYOUTS: [&str; 3] = ["native", "focus", "cinema"];
+/// 布局轴 canonical 值域（UI-CONTRACT §6：上游 `native` 已改名 `classic`，不补 `tv`）。
+/// 旧 settings.json 里的 `"native"` 在读取时由 [`migrate_legacy_layout`] 归一成 `"classic"`（不再接受写入）。
+pub const LAYOUTS: [&str; 3] = ["classic", "focus", "cinema"];
 pub const APP_ICONS: [&str; 4] = ["pipe-n", "fast-forward", "collide", "bookmark"];
 pub const MAX_HEIGHTS: [i64; 6] = [0, 480, 720, 1080, 1440, 2160];
 pub const ENGINES: [&str; 2] = ["ytdlp", "direct"];
@@ -39,7 +41,7 @@ pub fn default_settings() -> Value {
         "shell": {
             "skin": "default",
             "theme": "system",
-            "layout": "native",
+            "layout": "classic",
             "app_icon": "pipe-n"
         },
         "tube": {
@@ -126,8 +128,25 @@ pub fn with_defaults(raw: Value) -> Value {
             }
         }
     }
+    // 旧档兼容：`shell.layout == "native"` → `"classic"`（必须在 sanitize_known 之前，否则会被当非法值回默认）
+    let _ = migrate_legacy_layout(&mut out);
     sanitize_known(&mut out);
     out
+}
+
+/// 旧档迁移（UI-CONTRACT §6）：小丑鱼旧名 `shell.layout = "native"` 与 `classic` 同义 → 就地归一成 canonical `"classic"`。
+/// 只认顶层 `shell.layout`；其它未知键 / 未知值不碰（未知值仍走 [`sanitize_known`] 回默认）。
+/// 返回是否发生了迁移（[`store::load_or_create_settings`] 据此把 canonical 写回磁盘）。
+pub fn migrate_legacy_layout(v: &mut Value) -> bool {
+    let Some(shell) = v.get_mut("shell").and_then(|s| s.as_object_mut()) else {
+        return false;
+    };
+    if shell.get("layout").and_then(Value::as_str) == Some("native") {
+        shell.insert("layout".to_string(), json!("classic"));
+        true
+    } else {
+        false
+    }
 }
 
 /// 两个 JSON 值是不是同一「种类」（对象/数组/字符串/布尔/数字/null）。
@@ -993,13 +1012,63 @@ mod tests {
         assert!(valid_proxy(&json!(123)).is_none());
     }
 
+    // ---- layout 口径（UI-CONTRACT §6）：canonical classic/focus/cinema；旧档 "native" 读时归一 ----
+
+    #[test]
+    fn layout_canonical_values_and_legacy_native_migration() {
+        // 默认与 canonical 值域：去 native，classic/focus/cinema 三档
+        assert_eq!(LAYOUTS, ["classic", "focus", "cinema"]);
+        assert_eq!(default_settings()["shell"]["layout"], "classic");
+
+        // 旧 settings.json：shell.layout = "native" → 读时归一成 "classic"；其余合法值 / 未知键保留
+        let raw = json!({
+            "shell": { "skin": "paper", "theme": "dark", "layout": "native", "app_icon": "collide", "keep_me": 7 },
+            "tube": { "volume": 55, "unknown_tube": { "nested": true } },
+        });
+        let s = with_defaults(raw);
+        assert_eq!(s["shell"]["layout"], "classic");
+        assert_eq!(s["shell"]["skin"], "paper");
+        assert_eq!(s["shell"]["theme"], "dark");
+        assert_eq!(s["shell"]["app_icon"], "collide");
+        assert_eq!(s["shell"]["keep_me"], 7);
+        assert_eq!(s["tube"]["volume"], 55);
+        assert_eq!(s["tube"]["unknown_tube"]["nested"], true);
+
+        // 合法 canonical 值原样保留（focus / cinema 不被归一成 classic）
+        for want in ["classic", "focus", "cinema"] {
+            let s = with_defaults(json!({ "shell": { "layout": want } }));
+            assert_eq!(s["shell"]["layout"], want);
+        }
+
+        // 迁移函数本身：只动顶层 shell.layout == "native"，其余返回 false
+        let mut v = json!({ "shell": { "layout": "native" } });
+        assert!(migrate_legacy_layout(&mut v));
+        assert_eq!(v["shell"]["layout"], "classic");
+        assert!(!migrate_legacy_layout(&mut v)); // 幂等
+        assert!(!migrate_legacy_layout(&mut json!({ "shell": { "layout": "focus" } })));
+        assert!(!migrate_legacy_layout(&mut json!({ "shell": "oops" })));
+
+        // 写路径：yt_settings_set("shell", …) 不再接受 "native"（非法 → rejected，值不动）
+        let mut s = default_settings();
+        let (rej, ch) = apply_patch(
+            &mut s,
+            "shell",
+            &patch(json!({ "layout": "native" })),
+            &no_exec,
+            &no_version,
+        );
+        assert_eq!(rej, vec!["layout".to_string()]);
+        assert!(ch.is_empty());
+        assert_eq!(s["shell"]["layout"], "classic");
+    }
+
     // ---- R5 / P1-8：load 期清洗 + ytdlp_path 收紧 ----
 
     #[test]
     fn with_defaults_sanitizes_known_values() {
         // 手改 settings.json 绕过 yt_settings_set：非法值回默认，未知键保留
         let raw = json!({
-            "shell": { "skin": "evil", "theme": "dark", "layout": "native", "app_icon": "pipe-n", "keep_me": 7 },
+            "shell": { "skin": "evil", "theme": "dark", "layout": "bogus", "app_icon": "pipe-n", "keep_me": 7 },
             "tube": {
                 "proxy": "http://127.0.0.1:7890,extractor-args=evil",
                 "ytdlp_path": "/bin/sh",
@@ -1023,6 +1092,7 @@ mod tests {
         let d = default_settings();
         // 非法 → 回默认
         assert_eq!(s["shell"]["skin"], d["shell"]["skin"]);
+        assert_eq!(s["shell"]["layout"], "classic"); // "bogus" → 默认 canonical "classic"
         assert_eq!(s["tube"]["proxy"], "");
         assert_eq!(s["tube"]["ytdlp_path"], "");
         assert_eq!(s["tube"]["max_height"], 1080);

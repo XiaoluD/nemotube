@@ -183,11 +183,20 @@ fn write_default<T: Serialize>(path: &Path, value: &T) {
 // ---------------------------------------------------------------------------
 
 /// `settings.json`：缺失/损坏 → 按默认创建；存在 → 与默认深合并（缺键补默认，未知键保留）。
+/// 旧档 `shell.layout: "native"`（小丑鱼旧名）读时归一为 canonical `"classic"`，并顺手写回磁盘；
+/// 写回失败不阻断加载（内存里的值已是 canonical）。其余字段原样，不丢未知键。
 pub fn load_or_create_settings(root: &Path) -> Value {
     let path = root.join(SETTINGS_FILE);
     let default = settings::default_settings();
     match read_json(&path) {
-        Ok(Some(v)) if v.is_object() => settings::with_defaults(v),
+        Ok(Some(mut v)) if v.is_object() => {
+            let migrated = settings::migrate_legacy_layout(&mut v);
+            let merged = settings::with_defaults(v);
+            if migrated {
+                let _ = save_settings(root, &merged);
+            }
+            merged
+        }
         Ok(Some(_)) => {
             quarantine(&path, "settings.json is not a JSON object");
             write_default(&path, &default);
@@ -386,6 +395,36 @@ mod tests {
         let lib2 = load_or_create_library(&root);
         assert!(lib2.sources.is_empty());
         assert!(root.join("library.json.corrupt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_settings_migrates_legacy_layout_native_to_classic() {
+        let root = tmp_dir("legacy-layout");
+        // 旧存档：shell.layout = "native"（小丑鱼旧名）+ 未知键；tube 自定义值不能丢
+        let legacy = r#"{"schema_version":1,"shell":{"skin":"paper","theme":"dark","layout":"native","app_icon":"collide","keep_me":7},"tube":{"volume":55,"unknown_tube":{"nested":true}}}"#;
+        std::fs::write(root.join(SETTINGS_FILE), legacy).unwrap();
+
+        let s = load_or_create_settings(&root);
+        // 读时归一：内存里已是 canonical
+        assert_eq!(s["shell"]["layout"], "classic");
+        // 旧存档其余设置不丢：合法值保留、未知键保留
+        assert_eq!(s["shell"]["skin"], "paper");
+        assert_eq!(s["shell"]["theme"], "dark");
+        assert_eq!(s["shell"]["app_icon"], "collide");
+        assert_eq!(s["shell"]["keep_me"], 7);
+        assert_eq!(s["tube"]["volume"], 55);
+        assert_eq!(s["tube"]["unknown_tube"]["nested"], true);
+
+        // 写回 canonical：磁盘上已是 "classic"，不再有 "native"
+        let disk = std::fs::read_to_string(root.join(SETTINGS_FILE)).unwrap();
+        assert!(disk.contains("\"layout\": \"classic\""));
+        assert!(!disk.contains("\"native\""));
+
+        // 再次加载幂等（不会反复改写）
+        let s2 = load_or_create_settings(&root);
+        assert_eq!(s2["shell"]["layout"], "classic");
+        assert_eq!(s2, s);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,4 +1,5 @@
-/* NemoTube · panels.css —— 覆盖态（PlayerOverlay）· ErrorPanel · 对话框/右键菜单 · Toast 层 */
+/* NemoTube · panels.css —— 覆盖态（PlayerOverlay）· ErrorPanel · 输入框 · 右键菜单 · Toast 层
+   弹层外壳（.settings-scrim > .settings）统一在 panels2.css；本文件不再定义居中遮罩容器 / 对话框壳。 */
 
 /* ============================================================
    PlayerOverlay：播放覆盖态（绝对定位盖在 .stage-wrap 上）
@@ -19,19 +20,21 @@
 .po-state.stopped i{background:var(--color-ink-3)}
 
 .po-screen-wrap{flex:1 1 auto;min-height:150px;display:flex;align-items:center;justify-content:center;padding:2px 0}
+/* P0-5：画面区 = shadow-player + 皮肤画框光晕（基准 #screen 的 --skin-frame-glow 同口径） */
 .po-screen{position:relative;width:min(100%,820px);max-height:100%;aspect-ratio:16/9;border-radius:var(--radius-player);
-  overflow:hidden;isolation:isolate;color:#fff;box-shadow:var(--shadow-player)}
+  overflow:hidden;isolation:isolate;color:var(--color-on-media);
+  box-shadow:var(--shadow-player),0 0 16px color-mix(in srgb,var(--color-brand) 36%,transparent)}
 .po-screen::after{content:"";position:absolute;inset:0;pointer-events:none;background:
   radial-gradient(120% 90% at 85% 10%,rgba(255,255,255,.26),transparent 55%),
   radial-gradient(90% 80% at 10% 100%,rgba(0,0,0,.24),transparent 60%)}
-.po-screen-inner{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+.po-screen-inner{position:absolute;inset:0;z-index:var(--z-raised);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
   text-align:center;padding:16px;text-shadow:0 1px 10px rgba(0,0,0,.35);
   background:radial-gradient(ellipse at center,rgba(0,0,0,.34),rgba(0,0,0,.1) 72%)}
 .po-screen-inner b{font-size:clamp(18px,2.4vw,26px);font-weight:700;letter-spacing:.01em}
 .po-screen-inner span:not(.spinner):not(.eq){font-size:var(--text-page);opacity:.92;max-width:80%}
 .po-screen.is-resolving{filter:saturate(.75)}
-.po-screen-tag{position:absolute;left:12px;bottom:12px;z-index:1;font-size:var(--text-micro);font-weight:600;
-  padding:2px 8px;border-radius:var(--radius-pill);background:rgba(0,0,0,.46);color:#fff;letter-spacing:.03em}
+.po-screen-tag{position:absolute;left:12px;bottom:12px;z-index:var(--z-raised);font-size:var(--text-micro);font-weight:600;
+  padding:2px 8px;border-radius:var(--radius-pill);background:rgba(0,0,0,.46);color:var(--color-on-media);letter-spacing:.03em}
 
 .po-info{flex:0 0 auto;width:min(100%,820px);margin:0 auto;display:flex;flex-direction:column;gap:8px}
 .po-title{font-size:var(--text-title);font-weight:700;line-height:1.3;letter-spacing:0;
@@ -41,16 +44,16 @@
 .po-progress .track{flex:1;height:5px}
 .po-ctl{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-top:2px}
 .po-jump{font-family:var(--font-mono);font-weight:700;font-size:var(--text-meta);height:34px;padding:0 12px}
-.po-play{width:42px!important;height:42px!important;border-radius:var(--radius-pill)}
+.po-play{width:42px!important;height:42px!important;padding:0;flex:0 0 auto;border-radius:var(--radius-pill)}
 .po-sep{width:1px;height:20px;background:var(--color-line);margin:0 4px}
-.po-ctl .btn-ghost.on{background:var(--color-brand-soft);color:var(--color-brand)}
-.po-ctl .btn-ghost.on .ic{fill:currentColor}
+.po-ctl .iconbtn.on{background:var(--color-brand-soft);color:var(--color-brand)}
+.po-ctl .iconbtn.on .ico{fill:currentColor}
 
 /* ============================================================
-   ErrorPanel：盖在 stage 上、不遮 rail
+   ErrorPanel：盖在 stage 上、不遮 rail（无 blur；基准 scrim 家族无 blur）
    ============================================================ */
 .error-panel{position:absolute;inset:0;z-index:var(--z-error);display:flex;align-items:center;justify-content:center;padding:24px;
-  background:color-mix(in srgb,var(--color-bg) 80%,transparent);backdrop-filter:blur(6px);animation:fade-in var(--dur-base) var(--ease-out)}
+  background:color-mix(in srgb,var(--color-bg) 80%,transparent);animation:fade-in var(--dur-base) var(--ease-out)}
 .err-card{width:min(540px,100%);max-height:100%;overflow:auto;background:var(--color-surface);border:1px solid var(--color-line);
   border-radius:var(--radius-player);box-shadow:var(--shadow-overlay);padding:var(--sp-5);display:flex;flex-direction:column;gap:12px}
 .err-head{display:flex;align-items:flex-start;gap:12px}
@@ -62,25 +65,18 @@
 .err-close{flex:0 0 auto}
 .err-text{font-size:var(--text-body);line-height:1.65;color:var(--color-ink)}
 .err-detail{font-family:var(--font-mono);font-size:var(--text-micro);color:var(--color-ink-3);background:var(--color-surface-2);
-  padding:8px;border-radius:var(--radius-sm);word-break:break-all;white-space:pre-wrap;max-height:110px;overflow:auto}
+  padding:8px;border-radius:var(--radius-btn);word-break:break-all;white-space:pre-wrap;max-height:110px;overflow:auto}
 .err-target{font-size:var(--text-meta);color:var(--color-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .err-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
 .err-hint{font-size:var(--text-micro);color:var(--color-ink-3);line-height:1.55}
 
 /* ============================================================
-   Scrim / 对话框 / 输入框
+   输入框 / 表单（P1-5：无 3px 光晕，底色抬到 surface）
    ============================================================ */
-.scrim{position:fixed;inset:0;z-index:var(--z-scrim);display:flex;align-items:center;justify-content:center;padding:24px;
-  background:rgba(8,10,14,.44);backdrop-filter:blur(3px);animation:fade-in var(--dur-fast) var(--ease-out)}
-.dialog{width:min(420px,100%);background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-player);
-  box-shadow:var(--shadow-overlay);padding:var(--sp-5);display:flex;flex-direction:column;gap:12px}
-.dialog h2{font-size:var(--text-brand);font-weight:700;letter-spacing:0}
-.dialog-body{font-size:var(--text-page);color:var(--color-ink-2);line-height:1.65}
-.dlg-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 .input{width:100%;height:36px;padding:0 8px;border-radius:var(--radius-btn);border:1px solid var(--color-line-strong);
-  background:var(--color-bg);color:var(--color-ink);font-size:var(--text-page);outline:none;
-  transition:border-color var(--dur-fast) var(--ease-out),box-shadow var(--dur-fast) var(--ease-out)}
-.input:focus{border-color:var(--color-brand);box-shadow:0 0 0 3px var(--color-brand-soft)}
+  background:var(--color-surface);color:var(--color-ink);font-size:var(--text-page);outline:none;
+  transition:border-color var(--dur-fast) var(--ease-out)}
+.input:focus{border-color:var(--color-brand);box-shadow:none}
 .input::placeholder{color:var(--color-ink-3)}
 .input[aria-invalid="true"]{border-color:var(--color-danger)}
 .input.mono{font-family:var(--font-mono);font-size:var(--text-meta)}
@@ -92,7 +88,13 @@
 .form-err-block{flex-wrap:wrap}
 
 /* ============================================================
-   订阅源右键 / 更多菜单
+   弹层内容件：正文段落 / 底部动作行（外壳在 panels2.css 的 .settings-scrim > .settings）
+   ============================================================ */
+.dialog-body{font-size:var(--text-page);color:var(--color-ink-2);line-height:1.65}
+.dlg-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
+
+/* ============================================================
+   订阅源右键 / 更多菜单（.ctx-menu 不属 .settings 族，契约 §4 排除）
    ============================================================ */
 .menu-scrim{position:fixed;inset:0;z-index:var(--z-panel)}
 .ctx-menu{position:fixed;min-width:196px;background:var(--color-surface);border:1px solid var(--color-line);
@@ -100,45 +102,44 @@
   animation:fade-in var(--dur-fast) var(--ease-out)}
 .ctx-head{font-size:var(--text-micro);font-weight:700;color:var(--color-ink-3);padding:4px 8px 8px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:230px}
-.ctx-item{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:var(--radius-sm);font-size:var(--text-page);
+.ctx-item{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:var(--radius-btn);font-size:var(--text-page);
   font-weight:600;color:var(--color-ink-2);width:100%}
 .ctx-item:hover,.ctx-item:focus-visible{background:var(--color-surface-2);color:var(--color-ink);outline:none}
 .ctx-item.danger{color:var(--color-danger)}
 .ctx-item.danger:hover,.ctx-item.danger:focus-visible{background:color-mix(in srgb,var(--color-danger) 10%,transparent);color:var(--color-danger)}
 
 /* ============================================================
-   Toast 层（自动连播倒计时 / 跳过提示 / 通用 toast）
+   Toast 层（P0-9：右下 20/20 · 13/400 · rgba(24,26,32,.94) · z 90（字面量例外）· 不再按 ok/error 换底色）
    ============================================================ */
-.toast-stack{position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:var(--z-toast);
-  display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;max-width:min(680px,92vw)}
-.toast{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:var(--radius-btn);
-  background:var(--color-ink);color:var(--color-bg);font-size:var(--text-meta);font-weight:600;
+.toast-stack{position:fixed;right:20px;bottom:20px;left:auto;transform:none;z-index:90; /* 基准 theme.css:3217 同值；契约 §5.1 登记的唯一 z 字面量例外 */
+  display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;max-width:min(420px,92vw)}
+.toast{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:var(--radius-btn);
+  background:rgba(24,26,32,.94);color:var(--color-on-media);font-size:var(--text-page);font-weight:400;
   box-shadow:var(--shadow-overlay);pointer-events:auto;max-width:100%;line-height:1.45;
   animation:toast-in var(--dur-slow) var(--ease-out)}
-.toast>.ic{flex:0 0 auto}
+.toast>.ico{flex:0 0 auto}
 .toast-text{min-width:0;overflow-wrap:anywhere}
+/* 主行动作（去登录 / 撤销 / 取消）：白字下划线，深底上对比 > 13:1 */
 .toast-act{height:24px!important;padding:0 8px!important;font-size:var(--text-meta)!important;flex:0 0 auto;
-  background:transparent!important;color:inherit!important;text-decoration:underline;text-underline-offset:2px;font-weight:700}
+  border:0!important;box-shadow:none!important;background:transparent!important;color:inherit!important;
+  text-decoration:underline;text-underline-offset:2px;font-weight:700}
 .toast-act:hover{background:color-mix(in srgb,currentColor 16%,transparent)!important;color:inherit!important}
-.toast-ok{background:var(--color-ok);color:var(--color-bg)}
-.toast-error{background:var(--color-danger);color:var(--color-bg)}
-.toast-autonext,.toast-skip{background:var(--color-surface);color:var(--color-ink);border:1px solid var(--color-line)}
-.toast-autonext .toast-act,.toast-skip .toast-act{color:var(--color-brand)!important}
-.toast-autonext .toast-act:hover,.toast-skip .toast-act:hover{background:var(--color-brand-soft)!important}
+/* 倒计时 / 跳过提示：同一深底 + 内描边品牌环（inset 不改变 40 高的盒子） */
+.toast-autonext,.toast-skip{box-shadow:var(--shadow-overlay),inset 0 0 0 1px color-mix(in srgb,var(--color-brand-to) 70%,transparent)}
+.toast-autonext .toast-act,.toast-skip .toast-act{color:inherit!important}
 
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
 @keyframes toast-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 
 /* ============================================================
    评论抽屉让位（design-m1 改-1 · A1）：抽屉打开时覆盖态控件退回可见区
-   --drawer-inset 为单一出处（tokens.css = 368px）
+   抽屉 = 右侧停靠的 .settings.drawer（宽 min(520px,94vw)）；:has 必须配 :not([hidden])
    ============================================================ */
-/* 抽屉常挂载、关时 hidden → 必须 :not([hidden])，否则关抽屉后几何回不到基线 */
-.stage-wrap:has(.drawer:not([hidden])) .po-top,
-.stage-wrap:has(.drawer:not([hidden])) .po-info{padding-right:var(--drawer-inset)}
-.stage-wrap:has(.drawer:not([hidden])) .po-info{margin:0}
-.stage-wrap:has(.drawer:not([hidden])) .po-screen-wrap{padding-right:var(--drawer-inset)}
+body:has(.settings.drawer:not([hidden])) .po-top,
+body:has(.settings.drawer:not([hidden])) .po-info{padding-right:calc(min(520px,94vw) + 8px)}
+body:has(.settings.drawer:not([hidden])) .po-info{margin:0}
+body:has(.settings.drawer:not([hidden])) .po-screen-wrap{padding-right:calc(min(520px,94vw) + 8px)}
 @media (max-width:1040px){
-  .stage-wrap:has(.drawer:not([hidden])) .po-state,
-  .stage-wrap:has(.drawer:not([hidden])) .po-ctl{display:none}
+  body:has(.settings.drawer:not([hidden])) .po-state,
+  body:has(.settings.drawer:not([hidden])) .po-ctl{display:none}
 }

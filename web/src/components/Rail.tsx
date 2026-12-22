@@ -1,10 +1,17 @@
-// Rail（300px）：订阅源轨道 —— 订阅头（N 源 · M 有更新 + ＋）· 全部更新 / 历史 / 收藏 · 频道 · 播放列表 · 底部代理 + yt-dlp chip
-import { useMemo, type KeyboardEvent, type MouseEvent } from "react";
+// Rail（契约 --rail-w：300px；≤960 为 236px · 收起 = 0）：
+//   rail-head  品牌字标「NemoTube」+ 版本胶囊 + ＋（加订阅源）+ 图钉（收起 / 展开）
+//   rail-search-row  inline 过滤框 #q（⌘F 聚焦；输入即过滤本栏源列表 + 舞台列表行）
+//   rail-body   频道 / 播放列表 两组源（导航三项「全部更新/收藏/历史」已搬去 64 轨 Vrail）
+//   rail-foot   只读读数「N 源 · M 有更新」+ 第二行代理 / yt-dlp 两枚 chip
+import { useEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
-import { selectRail, type SourceView } from "../store/selectors";
+import { filterSources, railQueryOf, selectRail, type SourceView } from "../store/selectors";
 import { avatarClass, initialOf } from "../core/format";
 import type { ViewKind } from "../store/state";
+
+/** 版本胶囊：取 web/package.json 的 version（M1 · v0.1.0） */
+const APP_VERSION = "v0.1.0";
 
 export function Rail() {
   const { state, actions } = useStore();
@@ -14,6 +21,25 @@ export function Rail() {
   );
   const probe = state.probe;
   const hasProxy = state.settings.tube.proxy.trim() !== "";
+  const { railQuery, railFocusTick, railCollapsed } = state.ui;
+
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  // ⌘F：railFocusTick 每次 +1 当聚焦信号（>0 才 focus，避开首屏抢焦）
+  useEffect(() => {
+    if (railFocusTick > 0) {
+      const el = searchRef.current;
+      if (el) {
+        el.focus();
+        if (el.value) el.select();
+      }
+    }
+  }, [railFocusTick]);
+
+  const q = railQueryOf(railQuery);
+  const channels = filterSources(rail.channels, railQuery);
+  const playlists = filterSources(rail.playlists, railQuery);
+  const shownSources = channels.length + playlists.length;
+  const noMatch = q !== "" && rail.sourceCount > 0 && shownSources === 0;
 
   let proxyChip: { cls: string; text: string; title: string };
   if (!probe) proxyChip = { cls: "", text: "代理检测中…", title: "正在检测代理与引擎" };
@@ -28,61 +54,78 @@ export function Rail() {
   else ytdlpChip = { cls: "", text: `yt-dlp ${probe.ytdlp.version || "ok"}`, title: `${probe.ytdlp.path}\n点击打开设置；或复制升级命令 yt-dlp -U` };
 
   return (
-    <aside className="rail" aria-label="订阅">
+    <aside className={`rail${railCollapsed ? " collapsed" : ""}`} aria-label="订阅">
       <div className="rail-head">
-        <span className="rail-title">订阅</span>
-        <span className="rail-sub">
-          {rail.sourceCount} 源 · {rail.updatedSourceCount} 有更新
+        <span className="rht" title="NemoTube">
+          <span className="rht-en">Nemo</span>
+          <span className="rht-cn">Tube</span>
+        </span>
+        <span className="rht-ver" title={`NemoTube ${APP_VERSION}`}>
+          {APP_VERSION}
         </span>
         <button
           type="button"
-          className="btn btn-icon btn-ghost rail-add"
+          className="iconbtn rail-add"
           onClick={actions.openAddSource}
           title="添加订阅源（@handle / 频道 / 播放列表）"
           aria-label="添加订阅源"
         >
           <Icon name="plus" size={16} />
         </button>
+        <button
+          type="button"
+          className={`iconbtn rail-toggle${railCollapsed ? " on" : ""}`}
+          onClick={actions.toggleRailCollapsed}
+          aria-pressed={railCollapsed}
+          aria-label={railCollapsed ? "展开侧栏" : "收起侧栏"}
+          title={railCollapsed ? "展开侧栏" : "收起侧栏"}
+        >
+          <Icon name="panel" size={16} />
+        </button>
       </div>
 
-      <div className="rail-body" role="navigation" aria-label="视图与订阅源">
-        <RailNav
-          icon="inbox"
-          label="全部更新"
-          count={rail.unreadTotal}
-          active={state.view === "inbox"}
-          onClick={() => actions.selectView("inbox")}
-        />
-        <RailNav
-          icon="clock"
-          label="历史"
-          count={state.historyTotal}
-          active={state.view === "history"}
-          onClick={() => actions.selectView("history")}
-        />
-        <RailNav
-          icon="star"
-          label="收藏"
-          count={state.favTotal}
-          active={state.view === "favorites"}
-          onClick={() => actions.selectView("favorites")}
-        />
+      <div className="rail-search-row" role="search">
+        <label className="rail-search">
+          <Icon name="search" size={16} />
+          <input
+            id="q"
+            ref={searchRef}
+            className="rail-search-input"
+            type="search"
+            placeholder="过滤订阅源…"
+            value={railQuery}
+            onChange={(e) => actions.setRailQuery(e.target.value)}
+            aria-label="过滤订阅源"
+          />
+        </label>
+      </div>
 
-        {rail.channels.length > 0 && <div className="rail-grp">频道</div>}
-        {rail.channels.map((s) => (
+      <div className="rail-body" role="navigation" aria-label="订阅源">
+        {channels.length > 0 && <div className="rail-grp">频道</div>}
+        {channels.map((s) => (
           <SourceItem key={s.id} src={s} view="channel" active={state.view === "channel" && state.srcId === s.id} />
         ))}
 
-        {rail.playlists.length > 0 && <div className="rail-grp">播放列表</div>}
-        {rail.playlists.map((s) => (
+        {playlists.length > 0 && <div className="rail-grp">播放列表</div>}
+        {playlists.map((s) => (
           <SourceItem key={s.id} src={s} view="playlist" active={state.view === "playlist" && state.srcId === s.id} />
         ))}
+
+        {noMatch && (
+          <div className="rail-empty">
+            <p className="rail-empty-b">没有匹配「{railQuery.trim()}」的订阅源</p>
+            <p>换个关键词，或在下方清空过滤框</p>
+            <button type="button" className="btn btn-sm rail-empty-act" onClick={() => actions.setRailQuery("")}>
+              清空过滤
+            </button>
+          </div>
+        )}
 
         {rail.sourceCount === 0 && (
           <div className="rail-empty">
             <p className="rail-empty-b">还没有订阅源</p>
-            <p>点左侧「订阅」栏右上角的 ＋，粘贴频道、@handle 或播放列表链接</p>
-            <button type="button" className="btn btn-brand btn-sm rail-empty-act" onClick={actions.openAddSource}>
+            <p>点上方右侧的 ＋，粘贴频道、@handle 或播放列表链接</p>
+            <button type="button" className="btn ok btn-sm rail-empty-act" onClick={actions.openAddSource}>
               <Icon name="plus" size={14} />
               添加订阅源
             </button>
@@ -91,42 +134,32 @@ export function Rail() {
       </div>
 
       <div className="rail-foot">
-        <button
-          type="button"
-          className={`chip ${proxyChip.cls}`}
-          onClick={() => actions.openSettings("network")}
-          title={proxyChip.title}
-          aria-label={`${proxyChip.text}，打开网络设置`}
-        >
-          <Icon name="link" size={12} />
-          {proxyChip.text}
-        </button>
-        <button
-          type="button"
-          className={`chip ${ytdlpChip.cls}`}
-          onClick={() => actions.openSettings("network")}
-          title={ytdlpChip.title}
-          aria-label={`${ytdlpChip.text}，打开引擎设置`}
-        >
-          {ytdlpChip.text}
-        </button>
+        <div className="foot-row">
+          {rail.sourceCount} 源 · {rail.updatedSourceCount} 有更新{q !== "" ? ` · 显示 ${shownSources} / ${rail.sourceCount}` : ""}
+        </div>
+        <div className="foot-chips">
+          <button
+            type="button"
+            className={`chip ${proxyChip.cls}`}
+            onClick={() => actions.openSettings("network")}
+            title={proxyChip.title}
+            aria-label={`${proxyChip.text}，打开网络设置`}
+          >
+            <Icon name="link" size={12} />
+            {proxyChip.text}
+          </button>
+          <button
+            type="button"
+            className={`chip ${ytdlpChip.cls}`}
+            onClick={() => actions.openSettings("network")}
+            title={ytdlpChip.title}
+            aria-label={`${ytdlpChip.text}，打开引擎设置`}
+          >
+            {ytdlpChip.text}
+          </button>
+        </div>
       </div>
     </aside>
-  );
-}
-
-function RailNav(props: { icon: "inbox" | "clock" | "star"; label: string; count: number; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      className={`rail-item${props.active ? " on" : ""}`}
-      onClick={props.onClick}
-      aria-current={props.active ? "page" : undefined}
-    >
-      <Icon name={props.icon} size={16} className="ic-sm" />
-      <span className="rail-label">{props.label}</span>
-      {props.count > 0 && <span className="cnt">{props.count}</span>}
-    </button>
   );
 }
 
@@ -163,7 +196,7 @@ function SourceItem({ src, view, active }: { src: SourceView; view: Extract<View
           {initialOf(src.name)}
         </span>
       ) : (
-        <Icon name="list" size={16} className="ic-sm" />
+        <Icon name="list" size={16} />
       )}
       <span className="rail-label">{src.name}</span>
       {src.last_error && <span className="dot-warn" aria-hidden="true" />}

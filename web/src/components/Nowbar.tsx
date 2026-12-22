@@ -1,6 +1,7 @@
 // Nowbar（60px）：当前播放条 —— 缩略图/标题/状态 · 上一段 / 播放暂停 / 跳过片头 · 时间/进度条/总时长 · 连播 · 音量 · 全屏
 // 无播放（idle / error）时整体隐藏（由 App 决定是否渲染）。
-// 进度条：拖动期间乐观更新 + store 的 scrubbing 标记丢弃 4Hz time-pos；松手才 yt_seek。
+// 按钮体系（契约 §5）：图标键 = .iconbtn（nowbar 内 30×30，::before 扩到 44 可点）；主播放键 .iconbtn.main-play（34 圆）；
+// 带文字开关（连播）用 .btn.autonext。进度条：拖动期间乐观更新 + store 的 scrubbing 标记丢弃 4Hz time-pos；松手才 yt_seek。
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
@@ -176,7 +177,7 @@ export function Nowbar() {
       <div className="now-ctl">
         <button
           type="button"
-          className="btn btn-icon btn-ghost"
+          className="iconbtn"
           onClick={() => void actions.seekAbs(prevTarget)}
           disabled={!canSeek}
           title="上一段"
@@ -187,7 +188,7 @@ export function Nowbar() {
 
         <button
           type="button"
-          className="btn btn-icon btn-ghost main-play"
+          className="iconbtn main-play"
           onClick={onMainPlay}
           disabled={resolving}
           title={playLabel}
@@ -199,7 +200,7 @@ export function Nowbar() {
 
         <button
           type="button"
-          className="btn btn-icon btn-ghost"
+          className="iconbtn"
           onClick={onSkipIntro}
           disabled={!canSkipIntro}
           title={intro ? (canSkipIntro ? `跳过片头 ${Math.round(intro.s)}–${Math.round(intro.e)}s` : "片头已过") : "没有片头段（yt_enhance_get）"}
@@ -253,7 +254,7 @@ export function Nowbar() {
       <div className="vol">
         <button
           type="button"
-          className="btn btn-icon btn-ghost"
+          className="iconbtn"
           onClick={() => {
             if (shownVol > 0) {
               lastVolRef.current = shownVol;
@@ -293,7 +294,7 @@ export function Nowbar() {
 
       <button
         type="button"
-        className="btn btn-icon btn-ghost"
+        className="iconbtn"
         onClick={() => void actions.toggleFullscreen()}
         title={state.ui.fullscreen ? "退出全屏窗口（F）" : "全屏窗口（F）"}
         aria-label={state.ui.fullscreen ? "退出全屏窗口" : "全屏窗口"}

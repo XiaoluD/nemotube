@@ -3,7 +3,7 @@
   "shell": {
     "skin": "default",
     "theme": "system",
-    "layout": "native",
+    "layout": "classic",
     "app_icon": "pipe-n"
   },
   "tube": {

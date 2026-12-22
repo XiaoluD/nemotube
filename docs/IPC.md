@@ -55,7 +55,7 @@
 | 3 | `yt_settings_get` | `{}` | `{ schema_version, shell:{…}, tube:{…} }` | 启动水合 | Phase A 没有 `live` 段（Phase C 才出现）；未知键原样返回 |
 | 4 | `yt_settings_set` | `{ section: "shell" \| "tube", patch: object }` | `{ section: object, rejected: string[] }` | #3 #14 #21 + 设置页全字段 | `patch` **浅合并**一层；未知 / 非法字段**不写**，键名列进 `rejected`（不报错、不崩溃、日志 `[settings] reject <key>`）；写盘后若改了 `proxy` / `ytdlp_path` → 自动复测并 emit `yt-probe-changed`。`section` 仅 `shell` / `tube`（`live` 在 Phase A 回 `rejected:["live"]`） |
 
-**`shell` 段字段（壳层所有，由 `yt_settings_set("shell", …)` 写）**：`skin`（`default|graphite|paper|celadon|indigo`）· `theme`（`light|dark|system`）· `layout`（`native|focus|cinema`）· `app_icon`（`pipe-n|fast-forward|collide|bookmark`）。
+**`shell` 段字段（壳层所有，由 `yt_settings_set("shell", …)` 写）**：`skin`（`default|graphite|paper|celadon|indigo`）· `theme`（`light|dark|system`）· `layout`（`classic|focus|cinema`；旧档 `"native"` 读时归一为 `classic`，新写入不再接受）· `app_icon`（`pipe-n|fast-forward|collide|bookmark`）。
 
 **`tube` 段字段**：见 `DATA-MODEL.md` §2（`settings.json`）。
 

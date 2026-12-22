@@ -1,0 +1,65 @@
+/* NemoTube 自有扩展（非上游派生，手写文件）。
+   加载顺序：main.tsx 里排在 tokens.css（生成物）之后、app.css 之前；同选择器、同特异性后者胜。
+   规则：这里只放「上游没有、且不该有（或本仓阶段 1 尚未归位）」的变量；每条都要写「为什么在这」。
+   上游对应物一旦有了，就删掉本文件里的同名行（单一事实源 = 小丑鱼 theme.css，见 docs/DESIGN.md §7）。 */
+
+:root {
+  /* 字体补两档：上游 DESIGN.md §5 有、theme.css 无（--font-sans 已进 tokens.css） */
+  --font-rounded: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Arial Rounded Bold", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+
+  /* 壳层尺寸：上游 DESIGN.md §10 有、theme.css 无 */
+  --topbar-h: 52px;
+  --nowbar-h: 60px;
+  /* 焦点环：上游 DESIGN.md §9 有、theme.css 无 */
+  --focus-ring-w: 2px;
+  --focus-ring-offset: 2px;
+
+  /* NemoTube 评论抽屉让位（360 抽屉宽 + 8 间隙）；上游没有对应物，纯本仓布局数 */
+  --drawer-inset: 368px;
+
+  /* 层级：上游 9 级 z（1/5/20/30/60/100/940/950/10001）里没有 6/7/8；
+     本仓另立三档给覆盖态 / 抽屉 / 错误面板（各 1 处用）。
+     阶段 3 删（抽屉改走 .settings 壳，基准 --z-pip:60 / --z-scrim:100；设计对齐已定稿 2026-12-22）。 */
+  --z-overlay: 6;
+  --z-drawer: 7;
+  --z-error: 8;
+
+  /* --vrail-w：与基准一致 —— 上游 token 区（@theme）默认 0px，theme.css:6052 的
+     `@media (min-width:961px)` 才设成 64px（≤960 不显示图标轨；NemoTube minWidth 960，
+     961 这档可达）。覆盖只在下面两个媒体查询里，不再全局写死 64px（原 assumption 已废）。 */
+  --vrail-w: 0px;
+
+  /* D-2 定稿（2026-12-22）：保留本仓值 #c5221f（浅色 on --color-bg 5.32 ✓ / on surface 5.80 ✓；
+     回归上游 #d93025 只有 4.38 ✗）。提案 U-05 回写上游 default 浅色块。
+     只覆盖 default 浅色；皮肤 / 深色块特异性更高，仍走各自的值（深色 #ff5c5c 不动）。 */
+  --color-danger: #c5221f;
+
+  /* 圆角小档（定稿 2026-12-22；阶段 3 再收口）：
+     · `--radius-xs: 4px`：**原名保留**，只作 ≤20 高键帽 / 徽标用 —— 现剩 4 处消费
+       （app.css:207 .badge-gone、:216 .kbd、:229 .eq-lg i、:245 .thumb .dur）。改名 `--radius-key`
+       + 回写上游（提案 U-01）放阶段 3，与这 4 处消费同 PR。
+     · `--radius-sm: 8px` **已于 2026-12-22 删除**：原 9 处消费（app 3 + panels 2 + panels2 4）已由前端本轮
+       全部归位 `--radius-btn`；tokens.lint 的 radiusTokenScale 基线随之 2 → **1**（阶段 3 再到 0）。 */
+  --radius-xs: 4px;
+}
+
+/* 基准：≥961px 才有 64px 图标轨（与 theme.css 末尾「日常双轨」同口径；影院布局回 0 不在本仓范围） */
+@media (min-width: 961px) {
+  :root {
+    --vrail-w: 64px;
+  }
+}
+
+/* 基准 ≤960：侧栏 236px（上游 token 区给的 300px 是桌面档；NemoTube 最小窗 960，此档实际可达） */
+@media (max-width: 960px) {
+  :root {
+    --rail-w: 236px;
+  }
+}
+
+/* 已删（2026-12-22 收尾）：原 `html[data-theme='dark'] { --color-logo-bg: #1f2530; }` ——
+   全仓 0 处 `var(--color-logo-bg)` 消费（app.css 重写 / 面板重写后不再用），按 lead 收尾决定清死 token。
+   上游深色块缺此键的提案 U-02 仍留在架构报告：将来深色若要台标底，回写上游后由 tokens.css 供给，不在本文件补。
+   另：--color-logo-bg-from 实测 0 消费 → 未补；--color-media-backdrop 上游明文「媒体色不随主题」、
+   --color-danger-weak-* 上游已退役 → 原 tokens-local.css 的这三条 dark 覆盖随文件一并删除。 */
