@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "NemoTube main window (Phase A)",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-fullscreen"
+  ]
+}

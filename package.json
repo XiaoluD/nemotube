@@ -1,0 +1,14 @@
+{
+  "name": "nemotube-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "description": "NemoTube workspace root: Tauri CLI only (frontend lives in web/)",
+  "scripts": {
+    "dev": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

@@ -1,0 +1,500 @@
+//! 播放域主链路（`docs/IPC.md` §3）：`yt_play` / `yt_stop` / `yt_set_paused` / `yt_seek` /
+//! `yt_set_volume` / `yt_play_from_clipboard`。
+//!
+//! `yt_play{vid?|url?}` 步骤：
+//! ① 规范化 + 白名单；② 代理 preflight ≤1s（缓存 60s）→ `PROXY_UNREACHABLE`；
+//! ③ yt-dlp 缺失 → `YTDLP_MISSING`；④ kernel 无 → `MPV_UNAVAILABLE`；
+//! ⑤ 组装 `MediaSpec`（`ytdl=true`、`start_at` 续播、`mpv_options` 红线见 [`build_mpv_options`]）；
+//! ⑥ `kernel.stop()` → session → emit `yt-play-state{resolving}` → `kernel.play(&spec)`。
+//!
+//! `settings.tube.engine == "direct"`：M1 没有 direct 引擎（`crates/nemo-yt` 在 M2.5/M3.5）→
+//! 按 D-19 的降级路径**本次走 ytdlp 主链路**并写日志，不改 `settings.json`。
+
+use std::process::{Command, Stdio};
+
+use nemo_kernel::MediaSpec;
+use serde_json::{json, Value};
+
+use crate::bridge::{self, EV_ERROR, EV_PLAY_STATE};
+use crate::domain::{history, probe, settings, url as urlmod};
+use crate::error::{codes, AppError};
+use crate::state::{lock, Core, Session};
+
+/// 续播下限：`watched_s > 5s` 才续播。
+pub const RESUME_MIN_SECS: f64 = 5.0;
+/// 续播尾部余量：`watched_s < dur - 10s` 才续播（快看完的不续播）。
+pub const RESUME_TAIL_MARGIN_SECS: f64 = 10.0;
+
+/// `ytdl-format`（KERNEL-CONTRACT §4）：
+/// `max_height = 0` → `bestvideo*+bestaudio/best`；否则 `bestvideo*[height<=?H]+bestaudio/best[height<=?H]`。
+pub fn ytdl_format(max_height: i64) -> String {
+    if max_height > 0 {
+        format!("bestvideo*[height<=?{max_height}]+bestaudio/best[height<=?{max_height}]")
+    } else {
+        "bestvideo*+bestaudio/best".to_string()
+    }
+}
+
+/// 组装 `MediaSpec.mpv_options`（有序）：
+/// - 有代理：**必须同时**给 `http-proxy=<proxy>` 与 `ytdl-raw-options=proxy=<proxy>`（IPC.md §3 硬项 1 红线）；
+/// - 恒给 `ytdl-format`；
+/// - 无代理：不给 `http-proxy` / `ytdl-raw-options`。
+pub fn build_mpv_options(proxy: &str, max_height: i64) -> Vec<(String, String)> {
+    let p = proxy.trim();
+    let mut opts: Vec<(String, String)> = Vec::new();
+    if !p.is_empty() {
+        opts.push(("http-proxy".to_string(), p.to_string()));
+        // mpv `ytdl-raw-options` 语法：逗号分隔多个 k=v；M1 只用 proxy=（extractor-args 按需再加）
+        opts.push(("ytdl-raw-options".to_string(), format!("proxy={p}")));
+    }
+    opts.push(("ytdl-format".to_string(), ytdl_format(max_height)));
+    opts
+}
+
+/// 组装一次 `yt_play` 的 `MediaSpec`（ytdlp 路线）。
+pub fn build_spec(
+    vid: &str,
+    start_at: Option<f64>,
+    title: Option<String>,
+    proxy: &str,
+    max_height: i64,
+) -> MediaSpec {
+    let mut spec = MediaSpec::new(format!("https://www.youtube.com/watch?v={vid}"), true);
+    spec.start_at = start_at;
+    spec.title = title;
+    spec.mpv_options = build_mpv_options(proxy, max_height);
+    spec
+}
+
+/// 续播秒：`watched_s > 5` 且 `watched_s < dur - 10`（`dur` 取 history 的，缺省用 library 的；都未知 → 不续播）。
+pub fn resume_start_at(watched_s: i64, hist_dur: i64, library_dur: i64) -> Option<f64> {
+    let dur = if hist_dur > 0 { hist_dur } else { library_dur };
+    if dur <= 0 {
+        return None;
+    }
+    let w = watched_s as f64;
+    if w > RESUME_MIN_SECS && w < (dur as f64) - RESUME_TAIL_MARGIN_SECS {
+        Some(w)
+    } else {
+        None
+    }
+}
+
+/// `yt_play` 入参二选一：`vid`（11 位）或 `url`（先规范化）；都缺 / 都给 → `URL_INVALID`。
+pub fn resolve_vid(vid: Option<&str>, url: Option<&str>) -> Result<String, AppError> {
+    let vid = vid.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let url = url.map(|s| s.trim()).filter(|s| !s.is_empty());
+    match (vid, url) {
+        (Some(v), None) => {
+            if urlmod::is_vid(v) {
+                Ok(v.to_string())
+            } else {
+                Err(AppError::with_detail(
+                    codes::URL_INVALID,
+                    "vid must be 11 chars [A-Za-z0-9_-]",
+                ))
+            }
+        }
+        (None, Some(u)) => urlmod::parse_playable(u),
+        (Some(_), Some(_)) => Err(AppError::with_detail(
+            codes::URL_INVALID,
+            "vid and url are mutually exclusive; give exactly one",
+        )),
+        (None, None) => Err(AppError::with_detail(codes::URL_INVALID, "vid or url is required")),
+    }
+}
+
+fn emit_error_and_stopped(core: &Core, code: &'static str, detail: &str, vid: &str, title: &Option<String>) {
+    let mut err_payload = json!({ "code": code });
+    if !detail.is_empty() {
+        err_payload["detail"] = json!(detail);
+    }
+    core.emit(EV_ERROR, err_payload);
+    let mut stopped = json!({ "phase": "stopped", "vid": vid });
+    if let Some(t) = title {
+        stopped["title"] = json!(t);
+    }
+    core.emit(EV_PLAY_STATE, stopped);
+}
+
+/// `yt_play{vid?, url?}` → `{started: true}`。
+pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Value, AppError> {
+    // ① 规范化 + 白名单
+    let vid11 = resolve_vid(vid.as_deref(), url.as_deref())?;
+
+    let s = core.settings_snapshot();
+    let proxy = settings::tube_str(&s, "proxy");
+    let proxy_set = !proxy.trim().is_empty();
+    let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
+    let max_height = settings::tube_i64(&s, "max_height", 1080);
+    let engine_cfg = settings::tube_str(&s, "engine");
+
+    // ② 代理 preflight ≤1s（缓存 60s）→ 失败 PROXY_UNREACHABLE
+    if proxy_set && !probe::proxy_ok(core, &proxy) {
+        let target = probe::proxy_host_port(&proxy)
+            .map(|(h, p)| format!("{h}:{p}"))
+            .unwrap_or_else(|| "invalid proxy url".to_string());
+        let detail = format!("proxy preflight failed: {target}");
+        eprintln!("[yt] err code={} detail={}", codes::PROXY_UNREACHABLE, detail);
+        return Err(AppError::with_detail(codes::PROXY_UNREACHABLE, detail));
+    }
+
+    // ③ yt-dlp 缺失 → YTDLP_MISSING
+    if probe::find_ytdlp(&ytdlp_path).is_none() {
+        eprintln!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
+        return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
+    }
+
+    // ④ kernel 无 → MPV_UNAVAILABLE
+    let Some(kernel) = core.kernel() else {
+        eprintln!("[yt] err code={} detail=libmpv unavailable", codes::MPV_UNAVAILABLE);
+        return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
+    };
+
+    // ⑤ 引擎：direct 在 M1 无实现 → 本次降级走 ytdlp 主链路（D-19 fallback；不改 settings）
+    let engine: &'static str = "ytdlp";
+    if engine_cfg == "direct" {
+        eprintln!("[yt] engine=direct not available in M1 (nemo-yt comes in M2.5) → fallback to ytdlp for this play");
+    }
+
+    // 标题 / 续播（library + history 各锁一次，不嵌套）
+    let lib_video = { lock(&core.library).videos.get(&vid11).cloned() };
+    let hist = {
+        let h = lock(&core.history);
+        h.items.iter().find(|it| it.vid == vid11).cloned()
+    };
+    let title = lib_video
+        .as_ref()
+        .map(|v| v.title.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let lib_dur = lib_video.as_ref().map(|v| v.dur).unwrap_or(0);
+    let start_at = hist
+        .as_ref()
+        .and_then(|h| resume_start_at(h.watched_s, h.dur, lib_dur));
+
+    let spec = build_spec(&vid11, start_at, title.clone(), &proxy, max_height);
+    // 红线自检：`ytdl=true` 且含 `http-proxy` ⇒ `ytdl-raw-options` 含 `proxy=`（不 ok 就是 bug）
+    if !spec.proxy_pairing_ok() {
+        eprintln!("[yt] bug bad-spec detail=proxy pairing broken (http-proxy without ytdl-raw-options=proxy=)");
+        return Err(AppError::with_detail(
+            codes::YTDLP_FAIL_UNKNOWN,
+            "bug: proxy pairing broken",
+        ));
+    }
+    if let Err(detail) = spec.validate() {
+        eprintln!("[yt] bug bad-spec detail={detail}");
+        return Err(AppError::with_detail(codes::URL_INVALID, detail));
+    }
+
+    // ⑥ 先 stop 清旧 load（否则旧 load 的迟到事件会污染新进度条）→ 更新 session → emit resolving → play
+    let _ = bridge::dispatch_op(&kernel, "stop", Value::Null);
+    {
+        let mut sess = lock(&core.session);
+        *sess = Session::begin(&vid11, title.clone(), engine, proxy_set);
+    }
+    eprintln!(
+        "[mpv] loadfile youtube.com/watch vid={} ytdlp=1 start_at={:?} proxy={} max_height={}",
+        vid11, start_at, proxy_set, max_height
+    );
+    let mut resolving = json!({ "phase": "resolving", "vid": vid11 });
+    if let Some(t) = &title {
+        resolving["title"] = json!(t);
+    }
+    core.emit(EV_PLAY_STATE, resolving);
+
+    {
+        // 置 active：此后内核事件才归属本次 load（stop 与 play 之间到达的旧事件一律忽略）
+        let mut sess = lock(&core.session);
+        if sess.vid.as_deref() == Some(vid11.as_str()) {
+            sess.active = true;
+        }
+    }
+
+    let arg = match serde_json::to_value(&spec) {
+        Ok(v) => v,
+        Err(e) => {
+            lock(&core.session).active = false;
+            return Err(AppError::with_detail(
+                codes::YTDLP_FAIL_UNKNOWN,
+                format!("serialize MediaSpec: {e}"),
+            ));
+        }
+    };
+    match bridge::dispatch_op(&kernel, "play", arg) {
+        Ok(_) => Ok(json!({ "started": true })),
+        Err(e) => {
+            {
+                let mut sess = lock(&core.session);
+                if sess.vid.as_deref() == Some(vid11.as_str()) {
+                    sess.active = false;
+                }
+            }
+            if e.code == codes::URL_INVALID {
+                // 域自己传错 spec（bug）：dispatch_op 已打 `[yt] bug bad-spec`
+                return Err(e);
+            }
+            // LoadFailed → YTDLP_FAIL_UNKNOWN：返回错误码并 emit yt-error
+            let detail = e.detail.clone().unwrap_or_default();
+            eprintln!("[yt] err code={} detail={:?} (kernel.play rejected)", e.code, detail);
+            emit_error_and_stopped(core, e.code, &detail, &vid11, &title);
+            Err(e)
+        }
+    }
+}
+
+/// `yt_stop` → `{}`：`kernel.stop()` + 最终写 history + emit `yt-play-state{phase:"stopped"}`。
+pub fn stop(core: &Core) -> Result<Value, AppError> {
+    if let Some(kernel) = core.kernel() {
+        let _ = bridge::dispatch_op(&kernel, "stop", Value::Null);
+    }
+    let snap = {
+        let mut s = lock(&core.session);
+        if !s.active {
+            s.active = false;
+            None
+        } else {
+            s.active = false;
+            Some((
+                s.vid.clone(),
+                s.title.clone(),
+                s.first_frame_seen,
+                s.watched_secs(),
+                s.dur_secs(),
+            ))
+        }
+    };
+    let Some((Some(vid), title, seen, watched, dur)) = snap else {
+        return Ok(json!({}));
+    };
+    if seen {
+        let dur_opt = if dur > 0 { Some(dur) } else { None };
+        if let Err(e) = history::upsert(core, &vid, watched as f64, dur_opt) {
+            eprintln!("[yt] err code={} detail=history final write failed", e.code);
+        }
+    }
+    let mut payload = json!({ "phase": "stopped", "vid": vid });
+    if let Some(t) = title {
+        payload["title"] = json!(t);
+    }
+    core.emit(EV_PLAY_STATE, payload);
+    Ok(json!({}))
+}
+
+/// `yt_set_paused{paused}` → `{}`：无 active load → ok（no-op，不报错）。
+pub fn set_paused(core: &Core, paused: bool) -> Result<Value, AppError> {
+    let active = { lock(&core.session).active };
+    if !active {
+        return Ok(json!({}));
+    }
+    let Some(kernel) = core.kernel() else {
+        return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
+    };
+    bridge::dispatch_op(&kernel, "pause", json!({ "paused": paused }))?;
+    Ok(json!({}))
+}
+
+/// `yt_seek{pos}` → `{applied}`：clamp 到 `[0, duration]`；无 active load → `applied:false`。
+pub fn seek(core: &Core, pos: f64) -> Result<Value, AppError> {
+    let (active, duration) = {
+        let s = lock(&core.session);
+        (s.active, s.duration)
+    };
+    if !active || !pos.is_finite() {
+        return Ok(json!({ "applied": false }));
+    }
+    let clamped = if duration.is_finite() && duration > 0.0 {
+        pos.clamp(0.0, duration)
+    } else {
+        pos.max(0.0)
+    };
+    let Some(kernel) = core.kernel() else {
+        return Ok(json!({ "applied": false }));
+    };
+    bridge::dispatch_op(&kernel, "seek", json!({ "pos": clamped }))?;
+    Ok(json!({ "applied": true }))
+}
+
+/// `yt_set_volume{volume}` → `{}`：clamp 0–100 → `kernel.set_volume` → 写 `tube.volume`。
+pub fn set_volume(core: &Core, volume: f64) -> Result<Value, AppError> {
+    let v = if volume.is_finite() { volume.clamp(0.0, 100.0) } else { 0.0 };
+    if let Some(kernel) = core.kernel() {
+        let _ = bridge::dispatch_op(&kernel, "set_volume", json!({ "volume": v }));
+    }
+    let iv = v.round() as i64;
+    settings::set_tube_value(core, "volume", json!(iv))?;
+    Ok(json!({}))
+}
+
+/// `yt_play_from_clipboard` → 读 `pbpaste` → `parse_url` → 命中才播；否则 `URL_INVALID`。
+pub fn play_from_clipboard(core: &Core) -> Result<Value, AppError> {
+    let text = read_clipboard()
+        .map_err(|e| AppError::with_detail(codes::URL_INVALID, format!("clipboard unavailable: {e}")))?;
+    let parsed = urlmod::parse_url(&text);
+    if !parsed.is_playable() {
+        return Err(AppError::with_detail(
+            codes::URL_INVALID,
+            "clipboard has no playable YouTube link",
+        ));
+    }
+    let Some(url) = parsed.url else {
+        return Err(AppError::with_detail(
+            codes::URL_INVALID,
+            "clipboard has no playable YouTube link",
+        ));
+    };
+    play(core, None, Some(url))
+}
+
+fn read_clipboard() -> Result<String, String> {
+    let bin = if std::path::Path::new("/usr/bin/pbpaste").exists() {
+        "/usr/bin/pbpaste"
+    } else {
+        "pbpaste"
+    };
+    let out = Command::new(bin)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("pbpaste exited {}", out.status.code().unwrap_or(-1)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ytdl_format_by_max_height() {
+        assert_eq!(ytdl_format(0), "bestvideo*+bestaudio/best");
+        assert_eq!(ytdl_format(-1), "bestvideo*+bestaudio/best");
+        assert_eq!(
+            ytdl_format(480),
+            "bestvideo*[height<=?480]+bestaudio/best[height<=?480]"
+        );
+        assert_eq!(
+            ytdl_format(1080),
+            "bestvideo*[height<=?1080]+bestaudio/best[height<=?1080]"
+        );
+        assert_eq!(
+            ytdl_format(2160),
+            "bestvideo*[height<=?2160]+bestaudio/best[height<=?2160]"
+        );
+    }
+
+    #[test]
+    fn proxy_pairing_red_line() {
+        for proxy in ["http://127.0.0.1:7890", "https://proxy.example.com:8443"] {
+            let spec = build_spec("dQw4w9WgXcQ", None, None, proxy, 1080);
+            assert!(spec.has_proxy_option());
+            assert!(spec.proxy_pairing_ok(), "http-proxy 与 ytdl-raw-options=proxy= 必须同进同出");
+            assert!(spec.validate().is_ok());
+            let (_, raw) = spec
+                .mpv_options
+                .iter()
+                .find(|(k, _)| k == "ytdl-raw-options")
+                .expect("ytdl-raw-options must be present when http-proxy is set");
+            assert!(
+                raw.split(',').any(|p| p == format!("proxy={proxy}")),
+                "ytdl-raw-options must contain proxy=<proxy>, got: {raw}"
+            );
+            let (_, hp) = spec.mpv_options.iter().find(|(k, _)| k == "http-proxy").unwrap();
+            assert_eq!(hp, proxy);
+            let (_, fmt) = spec.mpv_options.iter().find(|(k, _)| k == "ytdl-format").unwrap();
+            assert_eq!(fmt, &ytdl_format(1080));
+        }
+
+        // 无代理：不给 http-proxy / ytdl-raw-options，只给 ytdl-format
+        let spec = build_spec("dQw4w9WgXcQ", None, None, "  ", 0);
+        assert!(!spec.has_proxy_option());
+        assert!(spec.proxy_pairing_ok());
+        assert!(spec.validate().is_ok());
+        assert!(spec.mpv_options.iter().all(|(k, _)| k != "http-proxy" && k != "ytdl-raw-options"));
+        assert_eq!(spec.mpv_options.len(), 1);
+        assert_eq!(spec.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert!(spec.ytdl);
+        assert!(spec.headers.is_empty());
+
+        // 反例：只给 http-proxy 不给 ytdl-raw-options → proxy_pairing_ok() == false
+        let base = MediaSpec {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            headers: vec![],
+            ytdl: true,
+            start_at: None,
+            title: None,
+            mpv_options: vec![("http-proxy".into(), "http://127.0.0.1:7890".into())],
+        };
+        assert!(!base.proxy_pairing_ok(), "漏 ytdl-raw-options 必须被自检抓到");
+        // 反例：ytdl-raw-options 里没有 proxy=
+        let bad_value = MediaSpec {
+            mpv_options: vec![
+                ("http-proxy".into(), "http://127.0.0.1:7890".into()),
+                ("ytdl-raw-options".into(), "extractor-args=youtube:player_client=tv".into()),
+            ],
+            ..base.clone()
+        };
+        assert!(!bad_value.proxy_pairing_ok());
+        // ytdl=false 的 direct 路线不受此红线约束
+        let direct = MediaSpec { ytdl: false, ..base.clone() };
+        assert!(direct.proxy_pairing_ok());
+    }
+
+    #[test]
+    fn spec_carries_resume_and_title() {
+        let spec = build_spec("dQw4w9WgXcQ", Some(418.0), Some("标题".into()), "", 720);
+        assert_eq!(spec.start_at, Some(418.0));
+        assert_eq!(spec.title.as_deref(), Some("标题"));
+        let v = serde_json::to_value(&spec).unwrap();
+        assert_eq!(v["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(v["ytdl"], true);
+        assert_eq!(v["start_at"], 418.0);
+        // 能被 dispatch_op 反序列化回来
+        let back: MediaSpec = serde_json::from_value(v).unwrap();
+        assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn resume_rules() {
+        assert_eq!(resume_start_at(418, 1122, 0), Some(418.0));
+        assert_eq!(resume_start_at(418, 1122, 756), Some(418.0), "history 的 dur 优先");
+        assert_eq!(resume_start_at(418, 0, 1122), Some(418.0), "dur 缺省回落到 library");
+        assert_eq!(resume_start_at(5, 1122, 0), None, "5s 不续播");
+        assert_eq!(resume_start_at(6, 1122, 0), Some(6.0));
+        assert_eq!(resume_start_at(1112, 1122, 0), None, "距片尾 10s 内不续播");
+        assert_eq!(resume_start_at(1111, 1122, 0), Some(1111.0));
+        assert_eq!(resume_start_at(100, 0, 0), None, "时长未知不续播");
+        assert_eq!(resume_start_at(0, 1122, 0), None);
+        assert_eq!(resume_start_at(2000, 1122, 0), None);
+    }
+
+    #[test]
+    fn play_argument_needs_exactly_one() {
+        assert_eq!(resolve_vid(Some("dQw4w9WgXcQ"), None).unwrap(), "dQw4w9WgXcQ");
+        assert_eq!(
+            resolve_vid(None, Some("https://youtu.be/dQw4w9WgXcQ".into())).unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            resolve_vid(None, Some("https://www.youtube.com/shorts/dQw4w9WgXcQ".into())).unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        for (v, u) in [
+            (None, None),
+            (Some("dQw4w9WgXcQ"), Some("https://youtu.be/dQw4w9WgXcQ")),
+            (Some("short"), None),
+            (Some(""), Some("  ")),
+            (None, Some("https://vimeo.com/1")),
+            (None, Some("https://www.youtube.com/playlist?list=PL123")),
+            (Some(""), Some("https://www.youtube.com/watch?v=bad")),
+        ] {
+            let e = resolve_vid(v, u).unwrap_err();
+            assert_eq!(e.code, codes::URL_INVALID, "vid={v:?} url={u:?}");
+        }
+        // 空串等价于缺省
+        assert_eq!(
+            resolve_vid(Some("  "), Some("https://youtu.be/dQw4w9WgXcQ")).unwrap(),
+            "dQw4w9WgXcQ"
+        );
+    }
+}

@@ -264,3 +264,51 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 ---
 
 *本文随 2026-12-22 拍板生效；M0 建仓时与 `docs/*` 一起提交，作为第一批 commit。*
+
+## 12. M1 实施记录：可运行的 app（2026-12-22 14:0x）
+
+**范围**：`src-tauri/`（Tauri 2 壳 + 37 命令 + 内核事件桥）· `crates/nemo-kernel/src/mpv.rs`（真实 libmpv 实例层）· `web/`（P01 五区壳，React 19 + TS + Vite）· 开发形态 libmpv 装载脚本。`docs/IPC.md` / `KERNEL-CONTRACT` / `DATA-MODEL` 契约面**零改动**（实现对齐契约，不改契约）。
+
+### 12.1 落盘清单
+
+| 区域 | 内容 |
+|---|---|
+| `crates/nemo-kernel/src/mpv.rs` | `MpvPlayer`：dlopen → 函数表 → 初始化选项 → `play/stop/pause/seek/set_volume/set_option/get_option/media/geometry/pip` + `observe_property`（time-pos / pause）+ 事件循环线程 + 15s 首帧看门狗 + `LogRing`(64 行) `collect_detail` 取样 |
+| `crates/nemo-kernel/src/ffi.rs` | `probe()` 增补：`NEMO_LIBMPV_PATH` → `<exe_dir>/../Frameworks/libmpv.2.dylib` → 原 D-20 四级顺序（`candidate_paths` 未改，单测仍绿） |
+| `crates/nemo-kernel/examples/mpv_smoke.rs` | 内核层冒烟示例（`NEMO_MPV_VO` / `NEMO_SMOKE_YTDL` / `NEMO_SMOKE_PROXY`），本地 mp4 与 YouTube ytdl 两路实测通过 |
+| `src-tauri/src/`（21 文件 ≈6.3k 行） | `lib.rs`（setup→AppState::init→manage→37 命令）· `commands.rs`（37 个 `yt_*`，#4/#5/#8/#9 等逐条对应 IPC §2）· `domain/{probe,settings,library,player,history,favorites,search,enhance,account,comments,url,ytdlp}.rs` · `bridge.rs`（8 个 `kernel:*` 消费 → 7 个 `yt-*` 事件；`dispatch_op` 10 op）· `store.rs`（4 JSON 原子写 + `.corrupt` 挪移）· `state.rs`（`Core`/`Session`/`AppState::init`）· `error.rs`（12 码封闭集合 + `sanitize_detail`）· `model.rs`（`#[serde(flatten)] extra`） |
+| `web/`（38 文件 ≈9.0k 行） | `core/{ipc,events,errors,types,format,mock}.ts` · `store/{state,selectors,store.tsx}` · `components/`（Vrail/Rail/Topbar/Stage/VideoRow/VideoCard/Nowbar/PlayerOverlay/ErrorPanel/CommentDrawer/SearchPalette/AddSourceDialog/SettingsSheet/SettingsAdvanced/Dialogs/Toast/Icon）· `styles/{tokens,app,panels,panels2}.css`。deps 仅 react/react-dom + `@tauri-apps/api`；无 UI 库 / 状态库 / CSS 框架 |
+| 脚本 | `scripts/dev-mpv.sh`（把小丑鱼 app 内 50 个 dylib 同步到 `target/Frameworks/` 并建 `target/debug/Frameworks` 软链）· `scripts/verify.sh`（5 步一键验收）· `tools/test/ipc-contract.test.js`（IPC 闸门：37 命令 / 12 码 / 7 事件四方比对） |
+
+### 12.2 实现口径（与契约不冲突、契约没写死的，按此为准）
+
+1. **libmpv 开发形态**：workspace target 在 `nemotube/target/`，dev 二进制在 `target/debug/` → `../Frameworks` 命中 `target/Frameworks`（`dev-mpv.sh` 同步 + 软链）。bundle 形态仍走 `NemoTube.app/Contents/Frameworks`（D-20 不变）。
+2. **`NEMO_MPV_VO`**（测试用）：默认 `gpu`（mpv 自建独立窗口）；`=null` 时无视频窗口（冒烟 / CI / 无头验证）。
+3. **mpv 选项一律在 `play()` 前写全局键**（`ytdl`、`http-proxy`、`ytdl-raw-options`、`ytdl-format`、`start`、`http-header-fields`），`stop()`/下次 `play()` 只清代理/raw-options/format/headers/start；**永不写全局 `ytdl=no`**（`file-local-options/*` 对 ytdl_hook.lua 不可见；先设 `ytdl=no` 会把 `on_load` 钩子拆掉）。详见 `docs/SPIKE-2026-12-22.md` 与 `mpv.rs` 注释。
+4. **首帧 = `FILE_LOADED` 后第 2 次 `time-pos` 回调**（第 1 帧纯黑不计，SPIKE ⑤）；`first_frame_ms` 从 `play()` 起算；`TimePos` 内核层 250ms 节流（4Hz），bridge 再 200ms 兜底。
+5. **命令签名 `Result<Value, Value>`**：Tauri 2.13 对带 `State<'_, _>` 引用的 async 命令强制要求 `Result`；`run()` 恒返回 `Ok(信封)`，`Err` 永不触达 → 前端 invoke 不 reject，信封形状不变。
+6. **前端 IPC 切换**：`IS_TAURI = "__TAURI_INTERNALS__" in window`；Tauri 内走 `invoke`，浏览器 `npm run dev` 自动走 `core/mock.ts`（可完整点通，仅预览用）。
+7. **无「列源」命令**：源列表用 `yt_list_videos({view:"inbox",limit:200})` 按 `video.src` 分组 + add/refresh/rename 返回与 `yt-source-updated` 覆盖（不改契约加命令）。
+8. **覆盖态与画面**：M1 mpv 走独立 `gpu` 窗口，前端覆盖态显示渐变封面 + 元信息 + 控制条并注明「画面由 mpv 独立窗口输出」；嵌入渲染（`mpv_render_context` / `vo=libmpv`）是 M1.5。
+9. **缩略图 / 头像**：M1 按 vid 哈希渐变占位（不下载封面）。
+10. **占位/降级（均留 TODO，不假成功）**：direct 引擎 M1 记日志后降级 ytdlp；账号 8 命令中需引擎的 4 条回 `NETWORK "nemo-yt engine not implemented in M1 (M2.5)"`，`auth_status` 只读 `settings.tube.account`，`login_poll` 恒 `failed`；评论 2 条占位（合法 vid→`NETWORK` 同文案，非法→`URL_INVALID`，不发 `yt-error`）；`enhance_get` 只读 `cache/enhance/{vid}.json`；`ai_summarize` 未配置→`AI_NOT_CONFIGURED`，已配置→`NETWORK`；`set_app_icon` 只落设置不真换 Dock 图标。
+
+### 12.3 验收（`scripts/verify.sh`，14:0x 实跑）
+
+| 步骤 | 结果 |
+|---|---|
+| `cargo test --offline -p nemo-kernel` | 9 passed |
+| G3 闸门 `node tools/test/kernel-contract.test.js` | **绿**（③ 10 op 均有调用点 · ④ 8 事件全在 bridge.rs） |
+| IPC 闸门 `node tools/test/ipc-contract.test.js` | 绿（37/37/37/37 · 12/12/12 · 7/7/7） |
+| `cargo test --offline -p nemotube --lib` | 59 passed（0 warning） |
+| `web`: `tsc --noEmit` + `vite build` | 绿（64 modules；js 371 KB / css 56 KB） |
+| `cargo build --offline -p nemotube` | 绿（35 MB debug 二进制） |
+| 真机启动 `NEMO_MPV_VO=null npm run tauri dev` | 日志：`[mpv] kernel ready (1.0.0)` → `[mpv] ready` → `[yt] probe ytdlp=true proxy=true (0ms)`；data_root 4 个 JSON 首建成功；无 panic |
+| 前端渲染（无头 Chrome 拉 :1420） | DOM 24 条视频行、五区/侧栏/列表/时长/来源齐全（mock 数据） |
+
+### 12.4 M1 未做 / 已知风险（如实）
+
+- **未在真窗口里点播过一次**（无人手点 UI）：`yt_play → 内核 → yt-play-state/yt-time-pos` 的整链只在「内核层 `mpv_smoke` 实测」+「后端单测」+「真实进程启动」三层分别验证，缺一次点击级联调；建议下一步人工点一条真实 YouTube 视频，看日志锚点 `[mpv] loadfile …` / `[mpv] 首帧 …`。
+- `gpu` 窗口是独立窗口，不是嵌入 Stage；`geometry` / `pip` / `gl.rs` / `view.rs` 留 M1.5。
+- 缩略图、真图标切换、真实账号/评论/增强层留 M2 / M2.5 / M3.5 / M3.6。
+- 浏览器 mock 模式下 `yt_auth_login_poll` 按约定传 `user_code` 到 `device_code`（契约 v1.2 无 device_code 出参）。

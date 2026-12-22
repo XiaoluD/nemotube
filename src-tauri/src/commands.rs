@@ -1,0 +1,393 @@
+//! 37 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
+//!
+//! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
+//! **不 throw、不 panic**：域逻辑全部进 `spawn_blocking`（不阻塞主线程），并 `catch_unwind` 兜底。
+//! `#[tauri::command(rename_all = "snake_case")]`：前端 `invoke('yt_settings_set', {section, patch})` 用 snake_case 键。
+
+use serde_json::Value;
+use tauri::State;
+
+use crate::domain;
+use crate::error::{self, codes, AppError};
+use crate::state::AppState;
+
+/// 把域闭包丢进阻塞线程池执行；域 panic / JoinError 一律折成 `YTDLP_FAIL_UNKNOWN` 信封，绝不外抛。
+///
+/// 为什么签名是 `Result<Value, Value>`：命令带 `State<'_, AppState>` 引用入参时，Tauri 的
+/// `#[tauri::command]` 宏要求 async 命令返回 `Result`（`AsyncCommandMustReturnResult`）。
+/// 这里**永远只返回 `Ok(信封)`**——`Ok(v)` 由 Tauri 直接序列化成 `v` 本身（不包 `Ok`），
+/// 前端拿到的仍是 `{"ok":true,"value":…}` / `{"ok":false,"error":{…}}`；`Err` 分支永不触达，
+/// 因此 invoke 的 Promise 永不 reject（「不 throw」契约）。
+async fn run<F>(f: F) -> Result<Value, Value>
+where
+    F: FnOnce() -> Result<Value, AppError> + Send + 'static,
+{
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(Ok(v)) => error::ok(v),
+            Ok(Err(e)) => e.to_value(),
+            Err(_) => {
+                eprintln!("[yt] err code={} detail=domain panic", codes::YTDLP_FAIL_UNKNOWN);
+                AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, "internal error: domain panic").to_value()
+            }
+        }
+    })
+    .await;
+    let envelope = match joined {
+        Ok(v) => v,
+        Err(e) => AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, format!("task join error: {e}")).to_value(),
+    };
+    Ok(envelope)
+}
+
+fn as_i64_opt(v: Option<f64>, default: i64) -> i64 {
+    match v {
+        Some(x) if x.is_finite() => x as i64,
+        _ => default,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A · 探活与设置（4）
+// ---------------------------------------------------------------------------
+
+/// #1 `yt_probe{}` → `{ytdlp:{ok,path,version}, mpv:{ok}, kernel:{version,contract}, proxy:{ok,ms}}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_probe(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::probe::probe(&core))).await
+}
+
+/// #2 `yt_kernel_info{}` → `{version, contract, ops:10, events:8}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_kernel_info(_state: State<'_, AppState>) -> Result<Value, Value> {
+    run(move || Ok(domain::probe::kernel_info())).await
+}
+
+/// #3 `yt_settings_get{}` → `{schema_version, shell, tube}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_settings_get(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::settings::get(&core))).await
+}
+
+/// #4 `yt_settings_set{section, patch}` → `{section, rejected}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_settings_set(
+    state: State<'_, AppState>,
+    section: String,
+    patch: Option<Value>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::settings::set(&core, &section, patch.unwrap_or(Value::Null))).await
+}
+
+// ---------------------------------------------------------------------------
+// B · URL 与播放（7）
+// ---------------------------------------------------------------------------
+
+/// #5 `yt_parse_url{text}` → `{kind, id, url}`（纯本地）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_parse_url(text: String) -> Result<Value, Value> {
+    run(move || Ok(domain::url::parse_url_value(&text))).await
+}
+
+/// #6 `yt_play{vid?, url?}` → `{started: true}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_play(state: State<'_, AppState>, vid: Option<String>, url: Option<String>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::play(&core, vid, url)).await
+}
+
+/// #7 `yt_play_from_clipboard{}` → `{started: true}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_play_from_clipboard(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::play_from_clipboard(&core)).await
+}
+
+/// #8 `yt_stop{}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_stop(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::stop(&core)).await
+}
+
+/// #9 `yt_set_paused{paused}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_set_paused(state: State<'_, AppState>, paused: bool) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::set_paused(&core, paused)).await
+}
+
+/// #10 `yt_seek{pos}` → `{applied}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_seek(state: State<'_, AppState>, pos: f64) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::seek(&core, pos)).await
+}
+
+/// #11 `yt_set_volume{volume}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_set_volume(state: State<'_, AppState>, volume: f64) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::set_volume(&core, volume)).await
+}
+
+// ---------------------------------------------------------------------------
+// C · 订阅库（5）
+// ---------------------------------------------------------------------------
+
+/// #12 `yt_add_source{url}` → `{source, added}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_add_source(state: State<'_, AppState>, url: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::library::add_source(&core, &url)).await
+}
+
+/// #13 `yt_refresh_source{id}` → `{source, new_count}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_refresh_source(state: State<'_, AppState>, id: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::library::refresh_source(&core, &id)).await
+}
+
+/// #14 `yt_remove_source{id}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_remove_source(state: State<'_, AppState>, id: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::library::remove_source(&core, &id)).await
+}
+
+/// #15 `yt_rename_source{id, name}` → `{source}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_rename_source(state: State<'_, AppState>, id: String, name: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::library::rename_source(&core, &id, &name)).await
+}
+
+/// #16 `yt_list_videos{view, src?, query?, filter?, offset?, limit?}` → `{total, items}`（纯本地）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_list_videos(
+    state: State<'_, AppState>,
+    view: String,
+    src: Option<String>,
+    query: Option<String>,
+    filter: Option<String>,
+    offset: Option<f64>,
+    limit: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let off = as_i64_opt(offset, 0);
+    let lim = as_i64_opt(limit, 0);
+    run(move || {
+        Ok(domain::library::list_videos(
+            &core,
+            &view,
+            src.as_deref(),
+            query.as_deref(),
+            filter.as_deref(),
+            off,
+            lim,
+        ))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// D · 搜索 / 字幕 / 摘要（3）
+// ---------------------------------------------------------------------------
+
+/// #17 `yt_search{q}` → `{items: Video[]}`（≤20，不落盘）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_search(state: State<'_, AppState>, q: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::search::search(&core, &q)).await
+}
+
+/// #18 `yt_fetch_subs{vid}` → `{text, lang}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_fetch_subs(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::search::fetch_subs(&core, &vid)).await
+}
+
+/// #19 `yt_ai_summarize{vid}` → `{text}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_ai_summarize(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::ai_summarize(&core, &vid)).await
+}
+
+// ---------------------------------------------------------------------------
+// E · 历史与收藏（6）
+// ---------------------------------------------------------------------------
+
+/// #20 `yt_history_add{vid, watched_s, dur?}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_history_add(
+    state: State<'_, AppState>,
+    vid: String,
+    watched_s: f64,
+    dur: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::history::add(&core, &vid, watched_s, dur)).await
+}
+
+/// #21 `yt_history_list{offset?, limit?}` → `{total, items}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_history_list(
+    state: State<'_, AppState>,
+    offset: Option<f64>,
+    limit: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let off = as_i64_opt(offset, 0);
+    let lim = as_i64_opt(limit, 0);
+    run(move || Ok(domain::history::list(&core, off, lim))).await
+}
+
+/// #22 `yt_history_clear{}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_history_clear(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::history::clear(&core)).await
+}
+
+/// #23 `yt_fav_add{vid}` → `{added: true}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_fav_add(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::favorites::add(&core, &vid)).await
+}
+
+/// #24 `yt_fav_remove{vid}` → `{removed}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_fav_remove(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::favorites::remove(&core, &vid)).await
+}
+
+/// #25 `yt_fav_list{offset?, limit?}` → `{total, items}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_fav_list(
+    state: State<'_, AppState>,
+    offset: Option<f64>,
+    limit: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let off = as_i64_opt(offset, 0);
+    let lim = as_i64_opt(limit, 0);
+    run(move || Ok(domain::favorites::list(&core, off, lim))).await
+}
+
+// ---------------------------------------------------------------------------
+// F · 增强层与图标（2）
+// ---------------------------------------------------------------------------
+
+/// #26 `yt_enhance_get{vid, need?}` → `{sb, da}`（**永不报错**）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_enhance_get(
+    state: State<'_, AppState>,
+    vid: String,
+    need: Option<Vec<String>>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::enhance::get(&core, &vid, need))).await
+}
+
+/// #27 `yt_set_app_icon{id}` → `{ok, applied}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_set_app_icon(state: State<'_, AppState>, id: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::settings::set_app_icon(&core, &id))).await
+}
+
+// ---------------------------------------------------------------------------
+// G · 账号（8）
+// ---------------------------------------------------------------------------
+
+/// #28 `yt_auth_status{}` → `{logged_in, account|null}`（纯本地）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_auth_status(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::account::auth_status(&core))).await
+}
+
+/// #29 `yt_auth_login_start{}` → `{user_code, verification_url, expires_in, interval}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_auth_login_start(_state: State<'_, AppState>) -> Result<Value, Value> {
+    run(move || domain::account::login_start()).await
+}
+
+/// #30 `yt_auth_login_poll{device_code}` → `{state, account?}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_auth_login_poll(
+    _state: State<'_, AppState>,
+    device_code: Option<String>,
+) -> Result<Value, Value> {
+    let code = device_code.unwrap_or_default();
+    run(move || domain::account::login_poll(&code)).await
+}
+
+/// #31 `yt_auth_cancel{}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_auth_cancel(_state: State<'_, AppState>) -> Result<Value, Value> {
+    run(move || domain::account::cancel()).await
+}
+
+/// #32 `yt_auth_logout{}` → `{}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_auth_logout(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::logout(&core)).await
+}
+
+/// #33 `yt_account_import_subs{limit?}` → `{total, added, skipped}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_account_import_subs(state: State<'_, AppState>, limit: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let lim = as_i64_opt(limit, 50).clamp(1, 200);
+    run(move || domain::account::account_import_subs(&core, lim)).await
+}
+
+/// #34 `yt_account_set_like{vid, liked}` → `{liked}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_account_set_like(state: State<'_, AppState>, vid: String, liked: bool) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::account_set_like(&core, &vid, liked)).await
+}
+
+/// #35 `yt_account_add_watch_later{vid}` → `{added: true}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_account_add_watch_later(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::account_add_watch_later(&core, &vid)).await
+}
+
+// ---------------------------------------------------------------------------
+// H · 评论（2）
+// ---------------------------------------------------------------------------
+
+/// #36 `yt_comments_list{vid, cursor?, sort?}` → `{items, cursor, total?}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_comments_list(
+    _state: State<'_, AppState>,
+    vid: String,
+    cursor: Option<String>,
+    sort: Option<String>,
+) -> Result<Value, Value> {
+    run(move || domain::comments::list(&vid, cursor.as_deref(), sort.as_deref())).await
+}
+
+/// #37 `yt_comments_replies{vid, cid, cursor?}` → `{items, cursor}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_comments_replies(
+    _state: State<'_, AppState>,
+    vid: String,
+    cid: String,
+    cursor: Option<String>,
+) -> Result<Value, Value> {
+    run(move || domain::comments::replies(&vid, &cid, cursor.as_deref())).await
+}

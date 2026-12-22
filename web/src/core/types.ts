@@ -1,0 +1,430 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// NemoTube · core/types.ts
+//
+// 与 docs/DATA-MODEL.md v1.2 和 docs/IPC.md v1.2（37 命令 / 7 事件 / 12 错误码）
+// 逐字镜像：字段名一律 snake_case，不转 camel。改这里 = 改契约（四处同改，见 IPC.md 头部）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/* ══════════════ 通用封装 ══════════════ */
+
+/** IPC 统一返回：不 throw。 */
+export type Result<T> = { ok: true; value: T } | { ok: false; error: AppError };
+
+/** Rust 侧出参为 `{}` 的命令。 */
+export type Empty = Record<string, never>;
+
+/** 12 条封闭错误码（IPC.md §4.1）。 */
+export type ErrorCode =
+  | "URL_INVALID"
+  | "YTDLP_MISSING"
+  | "YTDLP_FAIL_BOT"
+  | "YTDLP_FAIL_UNAVAILABLE"
+  | "YTDLP_FAIL_UNKNOWN"
+  | "PROXY_UNREACHABLE"
+  | "NETWORK"
+  | "MPV_NO_FIRST_FRAME"
+  | "MPV_UNAVAILABLE"
+  | "AI_NOT_CONFIGURED"
+  | "AUTH_REQUIRED"
+  | "AUTH_FAILED";
+
+/** 动作枚举（IPC.md §4.1 末尾）。 */
+export type Action =
+  | "open_settings"
+  | "copy_install_cmd"
+  | "copy_upgrade_cmd"
+  | "copy_log_path"
+  | "retry"
+  | "back"
+  | "login";
+
+/** Rust 只回 {code, detail?}；中文文案与动作一律由 core/errors.ts 生成。 */
+export interface AppError {
+  code: ErrorCode;
+  detail?: string;
+}
+
+/* ══════════════ settings.json v1（DATA-MODEL §2） ══════════════ */
+
+export type Skin = "default" | "graphite" | "paper" | "celadon" | "indigo";
+export type Theme = "light" | "dark" | "system";
+export type LayoutMode = "native" | "focus" | "cinema";
+export type AppIcon = "pipe-n" | "fast-forward" | "collide" | "bookmark";
+export type Engine = "ytdlp" | "direct";
+export type ViewMode = "list" | "grid";
+export type SettingsSection = "shell" | "tube";
+
+/** shell 段（壳层所有）。 */
+export interface ShellSettings {
+  skin: Skin;
+  theme: Theme;
+  layout: LayoutMode;
+  app_icon: AppIcon;
+}
+
+export interface AccountSettings {
+  account_id: string;
+  name: string;
+  avatar: string;
+  sync_subs: boolean;
+  sync_history: boolean;
+}
+
+export interface UiSettings {
+  view_mode: ViewMode;
+}
+
+export interface AiSettings {
+  base_url: string;
+  model: string;
+  api_key_ref: string;
+}
+
+export interface SponsorblockSettings {
+  enabled: boolean;
+  privacy_hash: boolean;
+  categories: string[];
+}
+
+export interface DeArrowSettings {
+  enabled: boolean;
+  titles: boolean;
+  thumbs: boolean;
+}
+
+export interface EnhanceSettings {
+  sponsorblock: SponsorblockSettings;
+  dearrow: DeArrowSettings;
+}
+
+/** tube 段（视频域所有）。 */
+export interface TubeSettings {
+  proxy: string;
+  ytdlp_path: string;
+  max_height: number;
+  volume: number;
+  autoplay_next: boolean;
+  auto_sub: boolean;
+  sub_lang: string;
+  engine: Engine;
+  account: AccountSettings;
+  ui: UiSettings;
+  ai: AiSettings;
+  enhance: EnhanceSettings;
+}
+
+export interface Settings {
+  schema_version: number;
+  shell: ShellSettings;
+  tube: TubeSettings;
+}
+
+/* ══════════════ library.json v1（DATA-MODEL §3） ══════════════ */
+
+export type SourceKind = "channel" | "playlist";
+
+export interface Source {
+  /** 主键 src_<ULID>；改名不变 */
+  id: string;
+  kind: SourceKind;
+  /** 规范化后的频道 / 列表 URL */
+  url: string;
+  /** 频道名 / 列表名（≤80 字符） */
+  name: string;
+  /** thumbs/av_<source_id>.jpg；失败 → null（前端首字占位） */
+  avatar: string | null;
+  added_at: number;
+  /** 上次成功刷新；null = 从未成功 */
+  last_refresh: number | null;
+  /** 最近一次刷新失败的错误码；成功即清 null */
+  last_error: string | null;
+}
+
+export interface Video {
+  /** 11 位 ID，主键 */
+  vid: string;
+  /** 所属源 id */
+  src: string;
+  title: string;
+  channel: string;
+  /** 时长秒；0 = 未知 */
+  dur: number;
+  /** 发布时间（UTC 秒）；0 = 未知（沉底） */
+  pub: number;
+  thumb: string | null;
+  live: boolean;
+  /** 播放列表内序号（频道源恒 0） */
+  index: number;
+  /** 观看数；null = 清单没给 → 整段隐藏 */
+  view_count: number | null;
+  /** 入库后从未起播成功；first-frame 才置 false */
+  unread: boolean;
+  /** 刷新时清单里消失 → true 不删除 */
+  gone: boolean;
+}
+
+/* ══════════════ history.json / favorites.json v1（DATA-MODEL §4 §5） ══════════════ */
+
+export interface HistoryItem {
+  vid: string;
+  watched_s: number;
+  dur: number;
+  at: number;
+  /** 从 library 关联；library 没有该 vid 时缺省 */
+  video?: Video;
+}
+
+export interface FavItem {
+  vid: string;
+  added_at: number;
+  /** 从 library 关联；缺省时只显示 vid + 占位 */
+  video?: Video;
+}
+
+/* ══════════════ A · 探活与设置 ══════════════ */
+
+export interface ProbeResult {
+  ytdlp: { ok: boolean; path: string; version: string };
+  mpv: { ok: boolean };
+  kernel: { version: string; contract: string };
+  proxy: { ok: boolean; ms: number };
+}
+
+export interface KernelInfo {
+  version: string;
+  contract: string;
+  ops: number;
+  events: number;
+}
+
+export interface SettingsSetResult {
+  section: Record<string, unknown>;
+  rejected: string[];
+}
+
+/* ══════════════ B · URL 与播放 ══════════════ */
+
+export type UrlKind = "video" | "shorts" | "live" | "channel" | "playlist" | "unknown";
+
+export interface ParsedUrl {
+  kind: UrlKind;
+  id: string | null;
+  url: string | null;
+}
+
+/* ══════════════ C · 订阅库 ══════════════ */
+
+export type VideoView = "inbox" | "channel" | "playlist" | "all";
+export type VideoFilter = "all" | "unread";
+
+export interface ListVideosArgs {
+  view: VideoView;
+  src?: string;
+  query?: string;
+  filter?: VideoFilter;
+  offset?: number;
+  limit?: number;
+}
+
+export interface ListVideosResult {
+  total: number;
+  items: Video[];
+}
+
+export interface AddSourceResult {
+  source: Source;
+  added: number;
+}
+
+export interface RefreshSourceResult {
+  source: Source;
+  new_count: number;
+}
+
+/* ══════════════ D · 搜索 / 字幕 / 摘要 ══════════════ */
+
+export interface SearchResult {
+  items: Video[];
+}
+
+export interface SubtitleResult {
+  text: string;
+  lang: string;
+}
+
+export interface SummarizeResult {
+  text: string;
+}
+
+/* ══════════════ E · 历史与收藏 ══════════════ */
+
+export interface HistoryListResult {
+  total: number;
+  items: HistoryItem[];
+}
+
+export interface FavListResult {
+  total: number;
+  items: FavItem[];
+}
+
+/* ══════════════ F · 增强层与图标 ══════════════ */
+
+export interface SkipSegment {
+  category: string;
+  s: number;
+  e: number;
+  uuid: string;
+  action: string;
+}
+
+export interface DeArrowTitle {
+  text: string;
+  locked: boolean;
+}
+
+export interface DeArrowThumb {
+  url: string;
+  orig: number;
+}
+
+export interface EnhanceResult {
+  sb: SkipSegment[];
+  da: { titles: DeArrowTitle[]; thumbs: DeArrowThumb[] };
+}
+
+export interface SetAppIconResult {
+  ok: boolean;
+  applied: boolean;
+}
+
+/* ══════════════ G · 账号（TV OAuth · 标准档） ══════════════ */
+
+export interface AccountBrief {
+  account_id: string;
+  name: string;
+  avatar: string;
+}
+
+export interface AuthAccount extends AccountBrief {
+  /** access token 到期 UTC 秒 */
+  expires_at: number;
+}
+
+export interface AuthStatus {
+  logged_in: boolean;
+  account: AuthAccount | null;
+}
+
+export interface AuthLoginStartResult {
+  /** 8 位，如 K4P-9QX2（展示原样） */
+  user_code: string;
+  verification_url: string;
+  expires_in: number;
+  interval: number;
+}
+
+export type AuthPollState = "pending" | "slow_down" | "success" | "expired" | "failed";
+
+export interface AuthPollResult {
+  state: AuthPollState;
+  account?: AccountBrief;
+}
+
+export interface ImportSubsResult {
+  total: number;
+  added: number;
+  skipped: number;
+}
+
+export interface SetLikeResult {
+  liked: boolean;
+}
+
+export interface AddWatchLaterResult {
+  added: true;
+}
+
+/* ══════════════ H · 评论（只读） ══════════════ */
+
+export interface Comment {
+  cid: string;
+  author: string;
+  author_id?: string;
+  avatar?: string;
+  /** 纯文本（不渲染 HTML；换行保留） */
+  text: string;
+  likes: number;
+  pinned: boolean;
+  hearted: boolean;
+  /** UTC 秒；解析不出给 0 */
+  published_at: number;
+  /** 顶层评论 ≤3 条；回复项恒 [] */
+  replies_preview: Comment[];
+}
+
+export type CommentSort = "top" | "new";
+
+export interface CommentsListResult {
+  items: Comment[];
+  cursor: string | null;
+  /** 原样字符串（如 "2,464,084 条评论"），可能缺省 */
+  total?: string;
+}
+
+export interface CommentsRepliesResult {
+  items: Comment[];
+  cursor: string | null;
+}
+
+/* ══════════════ 事件载荷（IPC.md §5 · 7 个 yt-* 事件） ══════════════ */
+
+export type PlayPhase = "resolving" | "playing" | "paused" | "stopped";
+
+export interface MediaInfo {
+  duration: number;
+  width: number;
+  height: number;
+  vcodec: string;
+  acodec: string;
+}
+
+export interface PlayStateEvent {
+  phase: PlayPhase;
+  vid: string;
+  title?: string;
+  first_frame_ms?: number;
+  pos?: number;
+  media?: MediaInfo;
+}
+
+export interface TimePosEvent {
+  vid: string;
+  pos: number;
+  duration: number;
+}
+
+export interface YtErrorEvent {
+  code: ErrorCode;
+  detail?: string;
+  action?: Action;
+}
+
+export interface SourceUpdatedEvent {
+  source: Source;
+  new_count: number;
+}
+
+export interface SkipEvent {
+  vid: string;
+  category: string;
+  from: number;
+  to: number;
+}
+
+export type AuthChangedState = "logged_out" | "logged_in" | "expired";
+
+export interface AuthChangedEvent {
+  state: AuthChangedState;
+  account?: AccountBrief;
+}

@@ -1,0 +1,233 @@
+/* 小丑鱼 Nemo · 设计规范 tokens（自动生成，勿手改；改 tokens.json / extract_theme.py 后重跑 scripts/build.py）
+   来源：XiaoluD/Nemo (KaiTai-Live) @ db6f65c · web-next/src/theme/theme.css
+   基准：v1.2 · 与 Nemo v2.1.4（db6f65c）+ 2026-12-20 落盘改动（未提交）theme.css 逐值对齐 */
+
+:root {
+  --color-bg: #f5f5f7;
+  --color-surface: #ffffff;
+  --color-surface-2: #f0f0f3;
+  --color-line: #e3e5ea;
+  --color-line-strong: #d2d5dc;
+  --color-ink: #1d1d1f;
+  --color-ink-2: #52525a;
+  --color-ink-3: #6b6b70;
+  --color-brand: #b8400a;
+  --color-on-brand: #ffffff;
+  --color-brand-soft: rgba(232, 89, 12, 0.09);
+  --color-brand-from: #ff9f45;
+  --color-brand-to: #ff4e6b;
+  --color-ok: #137333;
+  --color-sidebar: #eeeff2;
+  --color-danger: #d93025;
+  --color-logo-bg: #101216;
+  --color-logo-bg-from: #22262e;
+  --color-warn: #8a5a00;
+  --color-ink-inv: #ffffff;
+  --color-on-danger: #ffffff;
+  --color-bg-deep: #000000;
+  --color-on-media: #ffffff;
+  --color-media-backdrop: #0c0e12;
+  --color-danger-weak-from: #fff1f1;
+  --color-danger-weak-to: #ffe3e3;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.08), 0 10px 26px rgba(0, 0, 0, 0.09);
+  --shadow-overlay: 0 12px 34px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.1);
+  --shadow-player: 0 24px 60px rgba(30, 34, 45, 0.18), 0 4px 14px rgba(30, 34, 45, 0.1);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-rounded: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Arial Rounded Bold", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 28px;
+  --radius-btn: 10px;
+  --radius-card: 14px;
+  --radius-player: 16px;
+  --radius-pill: 999px;
+  --text-micro: 11px;
+  --text-meta: 12px;
+  --text-page: 13px;
+  --text-body: 14px;
+  --text-now: 15px;
+  --text-brand: 18px;
+  --text-title: 22px;
+  --dur-fast: 120ms;
+  --dur-base: 150ms;
+  --dur-slow: 180ms;
+  --ease-out: cubic-bezier(.2, 0, 0, 1);
+  --z-raised: 1;
+  --z-sticky: 5;
+  --z-float: 20;
+  --z-panel: 30;
+  --z-pip: 60;
+  --z-scrim: 100;
+  --z-toast: 940;
+  --z-dev: 950;
+  --z-max: 10001;
+  --rail-w: 300px;
+  --vrail-w: 64px;
+  --topbar-h: 52px;
+  --nowbar-h: 60px;
+  --focus-ring-w: 2px;
+  --focus-ring-offset: 2px;
+}
+
+html[data-theme='dark'] {
+  --color-bg: #0e1014;
+  --color-surface: #171b22;
+  --color-surface-2: #1f2530;
+  --color-line: rgba(255, 255, 255, 0.09);
+  --color-line-strong: rgba(255, 255, 255, 0.18);
+  --color-ink: #e9ecf0;
+  --color-ink-2: #a2abbb;
+  --color-ink-3: #868f9f;
+  --color-brand: #ff7a54;
+  --color-on-brand: #0e1014;
+  --color-brand-soft: rgba(255, 122, 84, 0.15);
+  --color-ok: #3dd68c;
+  --color-warn: #e8a33d;
+  --color-sidebar: #12151b;
+  --color-danger: #ff5c5c;
+  --color-on-danger: #0e1014;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.4), 0 10px 26px rgba(0, 0, 0, 0.35);
+  --shadow-overlay: 0 12px 34px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow-player: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+html[data-skin='graphite'] {
+  --color-bg: #E4E9F1;
+  --color-surface: #FFFFFF;
+  --color-surface-2: #EFF3F8;
+  --color-sidebar: #DDE3EC;
+  --color-line: #CDD5E1;
+  --color-line-strong: #B9C3D2;
+  --color-ink: #0E1218;
+  --color-ink-2: #444C58;
+  --color-ink-3: #5C6470;
+  --color-brand: #3F5B86;
+  --color-on-brand: #FFFFFF;
+  --color-brand-soft: rgba(63, 91, 134, 0.1);
+  --color-brand-from: #5F84B8;
+  --color-brand-to: #2E4668;
+  --color-ok: #0B6B4B;
+  --color-warn: #7A5200;
+  --color-danger: #B52419;
+  --color-on-danger: #FFFFFF;
+  --shadow-card: 0 1px 2px rgba(17, 21, 28, 0.07), 0 4px 14px rgba(17, 21, 28, 0.07);
+  --shadow-card-hover: 0 2px 6px rgba(17, 21, 28, 0.1), 0 10px 26px rgba(17, 21, 28, 0.11);
+  --shadow-overlay: 0 12px 34px rgba(17, 21, 28, 0.26), 0 2px 8px rgba(17, 21, 28, 0.11);
+  --shadow-player: 0 24px 60px rgba(17, 21, 28, 0.22), 0 4px 14px rgba(17, 21, 28, 0.13);
+}
+
+html[data-skin='graphite'][data-theme='dark'] {
+  --color-bg: #1A1D22;
+  --color-surface: #242830;
+  --color-surface-2: #2C313A;
+  --color-sidebar: #15181D;
+  --color-line: rgba(255, 255, 255, 0.1);
+  --color-line-strong: rgba(255, 255, 255, 0.2);
+  --color-ink: #F0F3F7;
+  --color-ink-2: #B2B9C5;
+  --color-ink-3: #9BA4B2;
+  --color-brand: #93B4E0;
+  --color-on-brand: #1A1D22;
+  --color-brand-soft: rgba(147, 180, 224, 0.15);
+  --color-brand-from: #B8D0F2;
+  --color-brand-to: #7396C6;
+  --color-ok: #3DD68C;
+  --color-warn: #E8A33D;
+  --color-danger: #FF5C5C;
+  --color-on-danger: #1A1D22;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.45), 0 10px 26px rgba(0, 0, 0, 0.38);
+  --shadow-overlay: 0 12px 34px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-player: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+html[data-skin='paper'] {
+  --color-bg: #FAF3E4;
+  --color-surface: #FFFDF8;
+  --color-surface-2: #F5EDDD;
+  --color-sidebar: #F4EBDA;
+  --color-line: #E5DAC3;
+  --color-line-strong: #D3C4A6;
+  --color-ink: #1B170F;
+  --color-ink-2: #524B3E;
+  --color-ink-3: #675F4F;
+  --color-brand: #9A3412;
+  --color-on-brand: #FFFFFF;
+  --color-brand-soft: rgba(154, 52, 18, 0.1);
+  --color-brand-from: #B85A30;
+  --color-brand-to: #6E230A;
+  --color-ok: #3D6B35;
+  --color-warn: #8A5A00;
+  --color-danger: #B5342A;
+  --color-on-danger: #FFFFFF;
+  --shadow-card: 0 1px 2px rgba(56, 42, 26, 0.06), 0 4px 14px rgba(56, 42, 26, 0.07);
+  --shadow-card-hover: 0 2px 6px rgba(56, 42, 26, 0.09), 0 10px 26px rgba(56, 42, 26, 0.11);
+  --shadow-overlay: 0 12px 34px rgba(56, 42, 26, 0.24), 0 2px 8px rgba(56, 42, 26, 0.1);
+  --shadow-player: 0 24px 60px rgba(56, 42, 26, 0.2), 0 4px 14px rgba(56, 42, 26, 0.12);
+}
+
+html[data-skin='paper'][data-theme='dark'] {
+  --color-bg: #221A0D;
+  --color-surface: #2B2114;
+  --color-surface-2: #362B1A;
+  --color-sidebar: #261D10;
+  --color-line: rgba(255, 255, 255, 0.09);
+  --color-line-strong: rgba(255, 255, 255, 0.18);
+  --color-ink: #F5EFE2;
+  --color-ink-2: #B9B3A2;
+  --color-ink-3: #A49D8C;
+  --color-brand: #E8834A;
+  --color-on-brand: #221A0D;
+  --color-brand-soft: rgba(232, 131, 74, 0.15);
+  --color-brand-from: #EE9A68;
+  --color-brand-to: #D96F36;
+  --color-ok: #7BC47F;
+  --color-warn: #E0A94F;
+  --color-danger: #FF6B5E;
+  --color-on-danger: #221A0D;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.42);
+  --shadow-card-hover: 0 2px 6px rgba(0, 0, 0, 0.46), 0 10px 26px rgba(0, 0, 0, 0.4);
+  --shadow-overlay: 0 12px 34px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --shadow-player: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+html[data-skin=celadon] {
+  --color-brand: #0d786f;
+  --color-brand-soft: #0d786f17;
+  --color-brand-from: #17a094;
+  --color-brand-to: #0a6b62;
+}
+
+html[data-skin=celadon][data-theme=dark] {
+  --color-brand: #37d6c6;
+  --color-on-brand: #04211e;
+  --color-brand-soft: #37d6c626;
+  --color-brand-from: #5ce8d8;
+  --color-brand-to: #0d7d72;
+}
+
+html[data-skin=indigo] {
+  --color-brand: #3b4fd8;
+  --color-brand-soft: #3b4fd817;
+  --color-brand-from: #5468e8;
+  --color-brand-to: #2c3aa8;
+}
+
+html[data-skin=indigo][data-theme=dark] {
+  --color-brand: #7f96ff;
+  --color-on-brand: #0b1130;
+  --color-brand-soft: #7f96ff26;
+  --color-brand-from: #94a8ff;
+  --color-brand-to: #3a49b8;
+}
+
+/* 动效降级：尊重 prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nemo-kernel"]
+members = ["crates/nemo-kernel", "src-tauri"]
 
 [profile.release]
 lto = true

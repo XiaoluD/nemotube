@@ -11,9 +11,11 @@ pub mod contract;
 pub mod detail;
 pub mod events;
 pub mod ffi;
+pub mod mpv;
 pub mod spec;
 
 pub use events::{KernelError, KernelEvent};
+pub use mpv::{Geometry, MediaSnapshot, MpvPlayer};
 pub use spec::{MediaSpec, PlayerConfig};
 
 /// 内核版本（= Cargo.toml version，`yt_kernel_info.kernel.version`）。

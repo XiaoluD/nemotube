@@ -81,13 +81,32 @@ pub fn probe_in(candidates: &[PathBuf]) -> Result<MpvLib, KernelError> {
 }
 
 /// 按默认顺序探测（app 内 → ~/.nemo → homebrew → /usr/local）。
+///
+/// M1 增补两处（不改 `candidate_paths` 的顺序断言）：
+/// - **macOS app bundle 真实布局**：`Contents/MacOS/<exe>` 的依赖在 `Contents/Frameworks/`
+///   （= `<exe_dir>/../Frameworks/libmpv.2.dylib`）；dev 二进制在 `src-tauri/target/debug/nemotube`
+///   时同一相对路径解析到 `src-tauri/target/Frameworks/`（`scripts/dev-mpv.sh` 准备）。
+/// - 开发/测试专用 `NEMO_LIBMPV_PATH` 环境变量（显式指定一个 libmpv 路径，最先尝试）。
 pub fn probe() -> Result<MpvLib, KernelError> {
+    if let Some(p) = std::env::var_os("NEMO_LIBMPV_PATH") {
+        if let Ok(lib) = unsafe { load_one(Path::new(&p)) } {
+            return Ok(lib);
+        }
+    }
     let exe = std::env::current_exe().ok();
     let exe_dir = exe
         .as_deref()
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    if let Some(parent) = exe_dir.parent() {
+        let p = parent.join("Frameworks").join("libmpv.2.dylib");
+        if p.exists() {
+            if let Ok(lib) = unsafe { load_one(&p) } {
+                return Ok(lib);
+            }
+        }
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     probe_in(&candidate_paths(&exe_dir, home.as_deref()))
 }

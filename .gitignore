@@ -4,3 +4,12 @@ dist/
 .DS_Store
 *.log
 /swiftpm
+
+# Tauri / 前端
+src-tauri/target/
+src-tauri/gen/
+web/dist/
+web/node_modules/
+
+# dev 期从 小丑鱼.app 拷贝的 libmpv（64MB，不进库；见 scripts/dev-mpv.sh）
+src-tauri/target/Frameworks/

@@ -1,0 +1,293 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// NemoTube · core/ipc.ts —— 37 条 yt_* 命令的唯一 TS 封装（IPC.md v1.2 §2）
+//
+// 约定：
+//  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
+//  • 统一把 {ok:true,value} | {ok:false,error} 解包成 Result<T>，**不 throw**（invoke 异常也折成 Result）；
+//  • 非 Tauri 环境（浏览器 `npm run dev` 预览）自动走 core/mock.ts；Tauri 里绝不启用 mock。
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { invoke } from "@tauri-apps/api/core";
+import { mockInvoke } from "./mock";
+import type {
+  AddSourceResult,
+  AddWatchLaterResult,
+  AppError,
+  AppIcon,
+  AuthLoginStartResult,
+  AuthPollResult,
+  AuthStatus,
+  CommentSort,
+  CommentsListResult,
+  CommentsRepliesResult,
+  Empty,
+  EnhanceResult,
+  FavListResult,
+  HistoryListResult,
+  ImportSubsResult,
+  KernelInfo,
+  ListVideosArgs,
+  ListVideosResult,
+  ParsedUrl,
+  ProbeResult,
+  RefreshSourceResult,
+  Result,
+  SearchResult,
+  SetAppIconResult,
+  SetLikeResult,
+  Settings,
+  SettingsSection,
+  SettingsSetResult,
+  Source,
+  SubtitleResult,
+  SummarizeResult,
+} from "./types";
+
+/** 当前是否运行在 Tauri WebView 里（Tauri 2 注入 __TAURI_INTERNALS__）。 */
+export const IS_TAURI: boolean = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export function isTauri(): boolean {
+  return IS_TAURI;
+}
+
+/** 去掉 undefined 的键（可选参数不传，而不是传 null）。 */
+function compact(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(args)) {
+    if (args[k] !== undefined) out[k] = args[k];
+  }
+  return out;
+}
+
+function badEnvelope(detail: string): Result<never> {
+  return { ok: false, error: { code: "YTDLP_FAIL_UNKNOWN", detail } };
+}
+
+/** 统一出口：Tauri → invoke；浏览器预览 → mock。任何异常都折成 {ok:false}，永不 throw。 */
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<Result<T>> {
+  const payload = args ? compact(args) : {};
+  if (!IS_TAURI) return mockInvoke<T>(cmd, payload);
+  try {
+    const raw = await invoke<Result<T>>(cmd, payload);
+    if (raw && typeof raw === "object" && typeof (raw as { ok?: unknown }).ok === "boolean") {
+      return raw;
+    }
+    return badEnvelope(`ipc: ${cmd}: bad envelope`);
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    return badEnvelope(`ipc: ${cmd}: ${detail}`);
+  }
+}
+
+function asError(e: unknown): AppError {
+  if (e && typeof e === "object" && "code" in e) return e as AppError;
+  return { code: "YTDLP_FAIL_UNKNOWN", detail: String(e) };
+}
+
+// ───────────────────────── A · 探活与设置（4） ─────────────────────────
+
+/** #1 yt_probe {} → { ytdlp, mpv, kernel, proxy } */
+export function ytProbe(): Promise<Result<ProbeResult>> {
+  return call<ProbeResult>("yt_probe");
+}
+
+/** #2 yt_kernel_info {} → { version, contract, ops, events } */
+export function ytKernelInfo(): Promise<Result<KernelInfo>> {
+  return call<KernelInfo>("yt_kernel_info");
+}
+
+/** #3 yt_settings_get {} → { schema_version, shell, tube } */
+export function ytSettingsGet(): Promise<Result<Settings>> {
+  return call<Settings>("yt_settings_get");
+}
+
+/** #4 yt_settings_set { section, patch } → { section, rejected }（patch 浅合并一层） */
+export function ytSettingsSet(section: SettingsSection, patch: object): Promise<Result<SettingsSetResult>> {
+  return call<SettingsSetResult>("yt_settings_set", { section, patch });
+}
+
+// ───────────────────────── B · URL 与播放（7） ─────────────────────────
+
+/** #5 yt_parse_url { text } → { kind, id, url }（纯本地正则，不触网） */
+export function ytParseUrl(text: string): Promise<Result<ParsedUrl>> {
+  return call<ParsedUrl>("yt_parse_url", { text });
+}
+
+/** #6 yt_play { vid? , url? }（二选一必填）→ { started: true } */
+export function ytPlay(target: { vid?: string; url?: string }): Promise<Result<{ started: true }>> {
+  return call<{ started: true }>("yt_play", { vid: target.vid, url: target.url });
+}
+
+/** #7 yt_play_from_clipboard {} → { started: true }；未命中回 URL_INVALID */
+export function ytPlayFromClipboard(): Promise<Result<{ started: true }>> {
+  return call<{ started: true }>("yt_play_from_clipboard");
+}
+
+/** #8 yt_stop {} → {}（切行前必须先发） */
+export function ytStop(): Promise<Result<Empty>> {
+  return call<Empty>("yt_stop");
+}
+
+/** #9 yt_set_paused { paused } → {} */
+export function ytSetPaused(paused: boolean): Promise<Result<Empty>> {
+  return call<Empty>("yt_set_paused", { paused });
+}
+
+/** #10 yt_seek { pos } → { applied }（松手才发；拖动过程只改本地 pos） */
+export function ytSeek(pos: number): Promise<Result<{ applied: boolean }>> {
+  return call<{ applied: boolean }>("yt_seek", { pos });
+}
+
+/** #11 yt_set_volume { volume }（0–100）→ {} */
+export function ytSetVolume(volume: number): Promise<Result<Empty>> {
+  return call<Empty>("yt_set_volume", { volume });
+}
+
+// ───────────────────────── C · 订阅库（5） ─────────────────────────
+
+/** #12 yt_add_source { url } → { source, added } */
+export function ytAddSource(url: string): Promise<Result<AddSourceResult>> {
+  return call<AddSourceResult>("yt_add_source", { url });
+}
+
+/** #13 yt_refresh_source { id } → { source, new_count } */
+export function ytRefreshSource(id: string): Promise<Result<RefreshSourceResult>> {
+  return call<RefreshSourceResult>("yt_refresh_source", { id });
+}
+
+/** #14 yt_remove_source { id } → {} */
+export function ytRemoveSource(id: string): Promise<Result<Empty>> {
+  return call<Empty>("yt_remove_source", { id });
+}
+
+/** #15 yt_rename_source { id, name } → { source } */
+export function ytRenameSource(id: string, name: string): Promise<Result<{ source: Source }>> {
+  return call<{ source: Source }>("yt_rename_source", { id, name });
+}
+
+/** #16 yt_list_videos { view, src?, query?, filter?, offset?, limit? } → { total, items }（纯本地，0 网络） */
+export function ytListVideos(args: ListVideosArgs): Promise<Result<ListVideosResult>> {
+  return call<ListVideosResult>("yt_list_videos", { ...args });
+}
+
+// ───────────────────────── D · 搜索 / 字幕 / 摘要（3） ─────────────────────────
+
+/** #17 yt_search { q } → { items }（≤20；硬超时 8s → NETWORK） */
+export function ytSearch(q: string): Promise<Result<SearchResult>> {
+  return call<SearchResult>("yt_search", { q });
+}
+
+/** #18 yt_fetch_subs { vid } → { text, lang }（v1.5 摘要抽屉；P01 无入口） */
+export function ytFetchSubs(vid: string): Promise<Result<SubtitleResult>> {
+  return call<SubtitleResult>("yt_fetch_subs", { vid });
+}
+
+/** #19 yt_ai_summarize { vid } → { text }（v1.5；P01 无入口） */
+export function ytAiSummarize(vid: string): Promise<Result<SummarizeResult>> {
+  return call<SummarizeResult>("yt_ai_summarize", { vid });
+}
+
+// ───────────────────────── E · 历史与收藏（6） ─────────────────────────
+
+/** #20 yt_history_add { vid, watched_s, dur? } → {}（同 vid 覆盖） */
+export function ytHistoryAdd(vid: string, watched_s: number, dur?: number): Promise<Result<Empty>> {
+  return call<Empty>("yt_history_add", { vid, watched_s, dur });
+}
+
+/** #21 yt_history_list { offset?, limit? } → { total, items }（按 at desc） */
+export function ytHistoryList(args?: { offset?: number; limit?: number }): Promise<Result<HistoryListResult>> {
+  return call<HistoryListResult>("yt_history_list", { ...(args ?? {}) });
+}
+
+/** #22 yt_history_clear {} → {} */
+export function ytHistoryClear(): Promise<Result<Empty>> {
+  return call<Empty>("yt_history_clear");
+}
+
+/** #23 yt_fav_add { vid } → { added: true }（幂等） */
+export function ytFavAdd(vid: string): Promise<Result<{ added: true }>> {
+  return call<{ added: true }>("yt_fav_add", { vid });
+}
+
+/** #24 yt_fav_remove { vid } → { removed }（幂等） */
+export function ytFavRemove(vid: string): Promise<Result<{ removed: boolean }>> {
+  return call<{ removed: boolean }>("yt_fav_remove", { vid });
+}
+
+/** #25 yt_fav_list { offset?, limit? } → { total, items }（按 added_at desc） */
+export function ytFavList(args?: { offset?: number; limit?: number }): Promise<Result<FavListResult>> {
+  return call<FavListResult>("yt_fav_list", { ...(args ?? {}) });
+}
+
+// ───────────────────────── F · 增强层与图标（2） ─────────────────────────
+
+/** #26 yt_enhance_get { vid, need? } → { sb, da }（永不报错给 UI） */
+export function ytEnhanceGet(vid: string, need?: ("sb" | "da")[]): Promise<Result<EnhanceResult>> {
+  return call<EnhanceResult>("yt_enhance_get", { vid, need });
+}
+
+/** #27 yt_set_app_icon { id } → { ok, applied } */
+export function ytSetAppIcon(id: AppIcon): Promise<Result<SetAppIconResult>> {
+  return call<SetAppIconResult>("yt_set_app_icon", { id });
+}
+
+// ───────────────────────── G · 账号（8） ─────────────────────────
+
+/** #28 yt_auth_status {} → { logged_in, account }（纯本地，不触网） */
+export function ytAuthStatus(): Promise<Result<AuthStatus>> {
+  return call<AuthStatus>("yt_auth_status");
+}
+
+/** #29 yt_auth_login_start {} → { user_code, verification_url, expires_in, interval } */
+export function ytAuthLoginStart(): Promise<Result<AuthLoginStartResult>> {
+  return call<AuthLoginStartResult>("yt_auth_login_start");
+}
+
+/**
+ * #30 yt_auth_login_poll { device_code } → { state, account? }
+ * 契约注：v1.2 的 login_start 出参不含 device_code —— 前端把 user_code 原样填入 device_code 传给后端
+ * （后端按传入值查内存里的 pending flow；M2.5 若出参补 device_code，这里优先用 user_code 的约定不变）。
+ */
+export function ytAuthLoginPoll(device_code: string): Promise<Result<AuthPollResult>> {
+  return call<AuthPollResult>("yt_auth_login_poll", { device_code });
+}
+
+/** #31 yt_auth_cancel {} → {} */
+export function ytAuthCancel(): Promise<Result<Empty>> {
+  return call<Empty>("yt_auth_cancel");
+}
+
+/** #32 yt_auth_logout {} → {} */
+export function ytAuthLogout(): Promise<Result<Empty>> {
+  return call<Empty>("yt_auth_logout");
+}
+
+/** #33 yt_account_import_subs { limit? } → { total, added, skipped } */
+export function ytAccountImportSubs(limit?: number): Promise<Result<ImportSubsResult>> {
+  return call<ImportSubsResult>("yt_account_import_subs", { limit });
+}
+
+/** #34 yt_account_set_like { vid, liked } → { liked } */
+export function ytAccountSetLike(vid: string, liked: boolean): Promise<Result<SetLikeResult>> {
+  return call<SetLikeResult>("yt_account_set_like", { vid, liked });
+}
+
+/** #35 yt_account_add_watch_later { vid } → { added: true } */
+export function ytAccountAddWatchLater(vid: string): Promise<Result<AddWatchLaterResult>> {
+  return call<AddWatchLaterResult>("yt_account_add_watch_later", { vid });
+}
+
+// ───────────────────────── H · 评论（2 · 只读） ─────────────────────────
+
+/** #36 yt_comments_list { vid, cursor?, sort? } → { items, cursor, total? }（≤20 条/页） */
+export function ytCommentsList(args: { vid: string; cursor?: string; sort?: CommentSort }): Promise<Result<CommentsListResult>> {
+  return call<CommentsListResult>("yt_comments_list", { ...args });
+}
+
+/** #37 yt_comments_replies { vid, cid, cursor? } → { items, cursor }（≤20 条/页） */
+export function ytCommentsReplies(args: { vid: string; cid: string; cursor?: string }): Promise<Result<CommentsRepliesResult>> {
+  return call<CommentsRepliesResult>("yt_comments_replies", { ...args });
+}
+
+/** 调试 / 测试用：把任意异常对象规整成 AppError。 */
+export { asError };
