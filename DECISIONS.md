@@ -464,3 +464,31 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - 悬停态：`.playbar` 顶缘红线 `y=658-659`（2px）：已播段 `(181,52,42)` 红到 x=1001（69.5%，与 155s/225s 吻合）、未播段 `rgba(255,255,255,.28)`；控件中心 y=708：暂停/重试/喇叭/滑条/全屏（40 圆键，24px 图标，亮 240）；底部渐变（悬停 vs 空闲同点亮度 131 vs 221）；3.2s 后自动淡出（红线消失、无压暗）。
 - 交互：点画面 → 暂停（中央 76 圆徽标：行 y=396 深盘 + 双竖条字形，暂停键变播放三角）；再点恢复（徽标淡出、图标回暂停双竖条）；点 `.pb-seek` 75% → 红条止于 x=1050（75.0%）；静音 → `.volwrap.muted` 喇叭变 danger 红（红像素 100+）、再点恢复白色；全屏键 → 窗口 `1710×1073@(0,39)`、`geom l=0 t=0 r=0 b=0 … px=3420x2146`、整窗只有视频 + 底部 playbar（红线 y=991-992，控件在 14/62/110/1656 起）无壳层无列表；按 F 退出全屏 → 窗口回 `1280×800@(215,92)`、geom 回 916×688；播放失败回列表 → `setHidden=true (render_ready=false geom_ready=true)`、窗口显示列表无残留视频。
 - 备注：无可用窗口管理器的自动化键盘注入（CGEvent key）时灵时不灵，实际以鼠标点击为主验证；快捷键路径由 web 单测（`playState.test.mjs` 7 例）与代码路径保证（F/Esc/Space/M/←→）。
+
+## 18. 内容客户端重做（对齐 MyDouyin / MyYouTube 并超越）：Dock + 顶栏大搜索 + 推荐网格 + 观看页 + 迷你条（2026-12-23）
+
+**症状**（用户报障）：「我本地下载了 mydouyin，你可以看看人家的。界面好看，功能完整，适用体验高。你要超越它啊。你现在做了一坨出来，真的我都不知道怎么用了。体验连 youtube 自身的网页都不如！」——旧界面是「收件箱三栏管理面」（vrail/rail/topbar/stage/nowbar），不是内容客户端；且阶段一重写时观看页 `.screen` 与 `panels.css` 旧 `.screen{position:absolute;inset:0}` 冲突导致信息区/相关推荐叠在画面上（画面被全盖）。
+
+**决策：信息架构整体换成 MyDouyin 式内容客户端（保留透明壳机制与既有弹层/状态机）**：
+
+| 项 | 决定 | 落点 |
+|---|---|---|
+| 外壳 | 左侧浮动 Dock（首页/订阅/搜索/历史/收藏 + 底部账号/设置；未读红点；`aria-current`）+ 顶栏 `.topbar.tb2`（返回 + 页面标题 + 居中大搜索框「搜索 YouTube 视频、频道或粘贴链接 / ID」+ 账号胶囊） | `components/SideDock.tsx` / `HeadBar.tsx` / `styles/content.css` |
+| 页面状态 | `Page = home｜list｜search｜ytchannel`；观看页不是 Page，由 `play.overlay` 覆盖在内容页之上（返回即回原页，滚动保留）；`ui.backPage` 单层返回栈；`ui.searchTick` 聚焦搜索框；`list` 页由 `view`(inbox/channel/playlist/history/favorites) 区分 | `store/state.ts` / `store/store.tsx` |
+| 数据切片 | `home / search / ytchannel / watch` 四个切片（loading/loaded/error/cursor…）+ `Actions`：`openHome/openSubs/openHistory/openFavorites/openSearch/goBack/leaveWatch/loadHome/submitSearch/runSearch/searchMore/setSearchFilter/openChannel/channelMore/loadWatchDetail/setWatchUi/setSpeed/setQuality/toggleLike/addWatchLater` | `store/state.ts` / `store/store.tsx` |
+| 封面 | `ntimg://localhost/v/<vid>` 封面 + `ntimg://localhost/g/<b64url>` 任意图（Rust 直连 + 7 天磁盘缓存）；失败回落渐变占位，不显示破图；卡片封面 16:9 + 时长角标 + 标题 2 行 + 频道头像/名 + views·published | `components/FeedGrid.tsx` / `core/format.ts::imgSrc` / `src-tauri/src/domain/imgcache.rs` |
+| 搜索 | 输入即判：11 位 ID→直接播；YouTube 链接→`ytParseUrl`（视频/频道）；否则搜索页（排序 相关/播放量/最新/评分 × 时间 × 类型 三行 pill + 加载更多） | `components/ContentPages.tsx` |
+| 频道页 | banner + 头像 + 名/ handle / 订阅数 / 视频数 + 简介 + 复制频道链接 + 视频网格 + 加载更多 | 同上 |
+| 订阅/历史/收藏 | 订阅 = 左源列表（筛选 + 右键/⋯ 菜单 + 添加源 + 刷新全部/导入订阅）+ 右「全部订阅」网格（全部/仅看未读）；历史带进度条 + 清空；收藏空态引导 | `components/ListPage.tsx` |
+| 观看页 | 左侧 16:9 画面（824×463 @1280，`watch-screen` 独立类名，不再挂 `.screen`）+ 信息区（标题/元信息/频道行「查看频道」/操作胶囊 赞·收藏·稍后看·评论·复制链接·重试/可展开简介）+ 右侧 380px 相关推荐（自动连播开关、点击即换、骨架/错误/空态） | `components/WatchPage.tsx` |
+| HUD | 倍速 0.5–2（`watch.speed` → `yt_set_speed`）+ 画质「自动」+ `yt_watch_detail.heights`（`yt_set_quality(h,pos,paused)` 保位重载）+ 字幕（`yt_captions` json3 cues → 当前句 `.cap-layer`，无字幕禁用）+ 音量/进度拖动/全屏；空闲 2.6s 自动隐藏，暂停显示居中大播放徽标；悬停/点击 HUD 矩形内常显（按 `hudRef` 实际矩形判定，不再用旧的 `window.innerHeight-112`） | `components/WatchPage.tsx` |
+| 自动连播 | 优先 `watch.detail.related` 第一条非当前 vid，回退 `stage.rows` 下一行；3s 倒计时不变 | `store/store.tsx::handleEnded` |
+| 迷你条 | 返回内容页但仍在播 → 左下 `.minibar`（缩略图 + 标题 + 暂停/继续），点击回观看页；Dock 切页/查看频道/顶栏搜索会 `leaveWatch()` 收起播放面（不暂停，走迷你条） | `components/MiniBar.tsx` / `store.tsx::leaveWatch` |
+| 播放稳定性（本轮实测修复） | ① 暂停中切画质：渲染线程渲染出首帧即发 `FirstFrame`（不再只靠 time-pos，否则暂停态 15s 看门狗误杀 → 播放面被错误关掉）；② direct 失败回退 ytdlp 沿用 `session.max_height` 与当前 `session.pos`（不再「选 720p 回退成 1080p / 从头播」）；③ 同 vid 回退重发的 `resolving` 不把用户已收起的播放面重新顶开（`overlay: same ? p.overlay : true`）；④ `yt-error` 后宿主补发的 `stopped` 不再把 `phase=error` 冲掉（错误面板保留）；⑤ 启动窗口 `center: true`（避免窗口落到屏外） | `crates/nemo-kernel/src/mpv.rs` / `src-tauri/src/{state.rs,domain/player.rs,bridge.rs}` / `web/src/store/state.ts` / `src-tauri/tauri.conf.json` |
+| 设计闸门 | `tokens.lint.js` FILES 纳入 `content.css`（undef/rawHex/offFont/offRadius/overlongDur/offCurve/offGridSpace 全 0）；`icons.lint` 图标 68 名；`contract.lint` 5 条全 0 | `tools/design/design-gates/tokens.lint.js` |
+| 快捷键 | `⌘F` 聚焦顶栏搜索框；`R` 按页刷新（首页换一批/搜索重跑/频道重载/其它 refreshCurrent）；其余 ⌘K/⌘⇧V/⌘,/?/Space/←→/F/M/Esc 不变 | `App.tsx` / `components/shortcuts.ts` |
+
+**验收记录（2026-12-23，macOS arm64，打包 69M / codesign valid）**：
+- `scripts/verify.sh` 全绿：kernel 6+9 + contract、ipc-contract、nemotube `--lib` 105 passed / 2 ignored、tsc、web npm test 8/8、vite build、sync-tokens/sync-icons、tokens.lint、skin-palette 24/24、icons.lint、contract.lint。
+- 真机（pid 50102/52777/55990 多轮）：首页 4 列真封面网格 + `imgcache` 34 张落地；观看页 `geom l=76 t=60 r=380 b=278 -> frame=(76,278 824x463)` 视画面/信息区/相关推荐三块不重叠；点画面暂停（中心徽标像素验证）→ 时间停住，空格同效；倍速菜单 7 档、画质菜单 8 档（选 720p 后 `max_height=720 start_at=Some(...)`）；字幕加载出真实中文 cue；评论抽屉真数据（5 条、热门/最新、没有更多了）；相关推荐点击切换；顶栏返回/Esc 回首页 + 迷你条（点击重开）；全屏 F：`geom 0,0,0,0 frame=(0,0 1710x1073)`、壳层隐藏、退出恢复 1280×801；顶栏搜索「jazz piano」→ 20 条结果 + 三行筛选 + 空态引导；频道页头部 + 复制频道链接 + 网格；订阅页 10 源/1580 条/193 新；历史 13 条带进度；收藏空态；设置面板外观页；Dock 切页自动收起观看层。
+- 已知限制：直连引擎（EDL）部分视频 15s 无首帧或 `end-file -16` → 自动回退 ytdlp（同会话 2 次后停用 direct），个别长视频起播 10–25s；失败时保留错误面板可重试。

@@ -53,6 +53,8 @@ pub struct Session {
     /// 首帧已到（= 起播成功；history 已写）。
     pub first_frame_seen: bool,
     pub first_frame_ms: Option<u32>,
+    /// 本次播放请求的画质上限（0 = best；direct 失败回退 ytdlp 时沿用，避免「选了 720p 回退成 1080p」）。
+    pub max_height: i64,
     pub last_time_emit: Option<Instant>,
     pub last_history_write: Option<Instant>,
 }

@@ -247,3 +247,14 @@ vrail 64 / rail 300 / topbar 52 **两边一致**（1440×900 实测）；nowbar 
 **变更流程**：① 先改本文件（并写一句为什么）；② 同 PR 改代码（JSX + CSS + 闸门白名单一起动，**先改契约再改码**）；③ 文件头升 `vN`；④ 改类名必须一次只动一族（C-1 与 C-2 分 PR），并做 `grep -c` 前后计数对账。
 
 **边界（本契约不覆盖）**：后端口与 IPC 契约（`docs/IPC.md`、`docs/KERNEL-CONTRACT.md`）、数据模型（`docs/DATA-MODEL.md`）、色板与图标数据（`docs/reviews/align-architect.md` 的同步脚本与闸门）。
+
+---
+
+## 2026-12-23 增补 · 内容客户端重做（MyDouyin 对齐）
+
+- 壳层：`.side-dock`（左侧 76px Dock）+ `.topbar.tb2`（顶栏：返回/标题/大搜索/账号）+ `.stage-wrap > .page`（内容页：`.page-scroll > .page-in`）+ `.watch` 覆盖层（`play.overlay` 驱动，不是 Page）。旧五区（vrail/rail/topbar-old/stage/nowbar）组件保留但不再挂载。
+- 观看页：`.watch > .watch-main（.watch-screen + .watch-info）+ .watch-side`；画面区类名只看 `.watch-screen`（**不得**再挂 `.screen`：`panels.css` 的 `.screen{position:absolute;inset:0}` 会盖掉布局）。透明壳仍走 `html.native body.po-on`：`.page{visibility:hidden}`、`.watch/.watch-screen` 透明；全屏 `body.fs-on` 隐藏 `.side-dock/.topbar`，`.watch{position:fixed;inset:0}`、信息区与相关推荐 `display:none`。
+- HUD：`.playbar.watch-hud`（`.hide` 或 `opacity:0`）+ `.pb-seek(-buf/-fill/-knob)` + `.hud-time(-sep)` + `.hud-txt-btn(.on)` + `.hud-menu-wrap > .hud-pop > .hud-pop-item(.on)` + `.hud-ico-btn.on` + `.cap-layer > .cap-text(.cap-hint)` + `.watch-top(.hide)` + `.play-state(.show) > .badge`。
+- 网格/卡片：`.v-grid`（auto-fill minmax(248px,1fr)）> `.vcardx(-cover/-body/-title/-chan/-cname/-sub/-prog)`；封面 `.nt-thumb`（`ntimg://localhost/v/<vid>`，失败回落 `.nt-thumb-glyph`）+ `.nt-dur(.live)` + `.nt-badge`。
+- 其余新增块：`.filters/.filter-row/.filter-lbl/.pill(.on)`；`.ch-banner/.ch-head/.ch-av/.ch-info/.ch-name/.ch-meta/.ch-desc`；`.subs-layout/.subs-side/.sub-list/.sub-src/.subs-main`；`.minibar/.mb-open/.mb-txt`；`.page-head/.page-err/.page-empty/.inline-err/.page-foot`。
+- 设计闸门：`content.css` 纳入 tokens.lint FILES（圆角仅 `--radius-*` / `--radius-xs`，字号只许 `var(--text-*)` 或 11/12/13/14/15/17/18/22，间距 2px 网格，动效 ≤180ms + `--ease-out`）。

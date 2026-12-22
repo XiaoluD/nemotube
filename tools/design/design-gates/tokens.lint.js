@@ -26,6 +26,7 @@ const FILES = [
   { rel: 'web/src/styles/tokens.css', label: 'tokens' },
   { rel: 'web/src/styles/tokens-ext.css', label: 'tokens-ext' },
   { rel: 'web/src/styles/app.css', label: 'app' },
+  { rel: 'web/src/styles/content.css', label: 'content' },
   { rel: 'web/src/styles/panels.css', label: 'panels' },
   { rel: 'web/src/styles/panels2.css', label: 'panels2' },
 ];

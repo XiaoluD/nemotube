@@ -378,6 +378,93 @@ export interface CommentsRepliesResult {
   cursor: string | null;
 }
 
+
+/* ══════════════ 内容发现（InnerTube 直连 · 首页 / 搜索 / 详情 / 频道 / 字幕） ══════════════ */
+
+/** 首页 / 搜索 / 相关推荐 / 频道页共用的视频条目（后端 `feed::feed_items`） */
+export interface FeedVideo {
+  vid: string;
+  title: string;
+  channel: string;
+  channel_id: string;
+  /** 时长秒；0 = 直播或未知 */
+  dur: number;
+  live: boolean;
+  /** 原样英文文本（"1,234 views" / "2 days ago"），缺省为空串 */
+  views_text: string;
+  published_text: string;
+  /** 角标文本（"New" / "Live" / "4K" …），缺省为空串 */
+  badge: string;
+}
+
+export interface HomeFeedResult {
+  items: FeedVideo[];
+}
+
+export interface SearchPageResult {
+  items: FeedVideo[];
+  cursor: string | null;
+}
+
+export interface CaptionTrack {
+  lang: string;
+  name: string;
+}
+
+export interface WatchDetail {
+  vid: string;
+  title: string;
+  channel: string;
+  channel_id: string;
+  handle: string;
+  subs_text: string;
+  avatar: string;
+  views_text: string;
+  published_text: string;
+  description: string;
+  likes: number | null;
+  likes_text: string;
+  duration: number;
+  heights: number[];
+  captions: CaptionTrack[];
+  related: FeedVideo[];
+}
+
+export interface ChannelPageResult {
+  id: string;
+  name: string;
+  handle: string;
+  avatar: string;
+  banner: string;
+  subs_text: string;
+  videos_text: string;
+  description: string;
+  items: FeedVideo[];
+  cursor: string | null;
+}
+
+export interface CaptionCue {
+  /** 起始毫秒 */
+  t: number;
+  /** 时长毫秒 */
+  d: number;
+  text: string;
+}
+
+export interface CaptionsResult {
+  lang: string;
+  cues: CaptionCue[];
+}
+
+export interface SpeedResult {
+  speed: number;
+}
+
+export interface QualityResult {
+  applied: boolean;
+  height: number;
+}
+
 /* ══════════════ 事件载荷（IPC.md §5 · 7 个 yt-* 事件） ══════════════ */
 
 export type PlayPhase = "resolving" | "playing" | "paused" | "stopped";

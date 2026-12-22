@@ -131,3 +131,15 @@ export function clamp(v: number, lo: number, hi: number): number {
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+/** 远程头像 / 频道图 → ntimg:// 协议地址（URL-safe base64 无填充；Rust domain/imgcache.rs 宽松解码 + 主机白名单）。
+ *  空 / 非法 URL 返回 null（调用方回落到首字头像）。 */
+export function imgSrc(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const b64 = btoa(url).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `ntimg://localhost/g/${b64}`;
+  } catch {
+    return null;
+  }
+}

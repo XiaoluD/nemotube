@@ -1,6 +1,6 @@
 //! NemoTube 后端（Tauri 2 + Rust + `nemo-kernel`(libmpv) + yt-dlp 子进程）。
 //!
-//! - 37 条 `yt_*` 命令（`commands.rs`，IPC.md §2 逐一对应）；7 个 `yt-*` 域事件由 `bridge.rs` / domain 发出；
+//! - 45 条 `yt_*` 命令（`commands.rs`，IPC.md §2 逐一对应）；7 个 `yt-*` 域事件由 `bridge.rs` / domain 发出；
 //! - `setup`：`AppState::init`（建 data_root、加载/补建 4 个 JSON、尝试起 libmpv、起内核事件桥线程）→ `manage`；
 //! - 内核桥事件 `kernel:*` 只在 `bridge.rs` 内部消费，前端永不订阅。
 
@@ -43,9 +43,38 @@ fn ensure_tool_path() {
     std::env::set_var("PATH", head.join(":"));
 }
 
+/// `ntimg://localhost/...` 缩略图 / 头像缓存协议（`domain::imgcache`）：200 + 图片字节 / 404。
+fn ntimg_response(app: &tauri::AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
+    let got = app
+        .try_state::<AppState>()
+        .and_then(|st| domain::imgcache::handle(&st.core, path));
+    match got {
+        Some((bytes, mime)) => tauri::http::Response::builder()
+            .status(200)
+            .header("Content-Type", mime)
+            .header("Cache-Control", "public, max-age=604800")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(bytes)
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        None => tauri::http::Response::builder()
+            .status(404)
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Vec::new())
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+    }
+}
+
 pub fn run() {
     ensure_tool_path();
     tauri::Builder::default()
+        // 缩略图 / 头像：自定义协议走 Rust curl + 磁盘缓存（webview 直连不走 tube.proxy 会裂图）
+        .register_asynchronous_uri_scheme_protocol("ntimg", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_string();
+            std::thread::spawn(move || {
+                responder.respond(ntimg_response(&app, &path));
+            });
+        })
         .setup(|app| {
             let state = AppState::init(app.handle().clone());
             app.manage(state);
@@ -97,7 +126,15 @@ pub fn run() {
             yt_account_add_watch_later,
             // H · 评论（2）
             yt_comments_list,
-            yt_comments_replies
+            yt_comments_replies,
+            // I · 内容发现（7）
+            yt_home_feed,
+            yt_search_page,
+            yt_watch_detail,
+            yt_channel_page,
+            yt_captions,
+            yt_set_speed,
+            yt_set_quality
         ])
         .run(tauri::generate_context!())
         .expect("error while running NemoTube");

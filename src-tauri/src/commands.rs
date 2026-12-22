@@ -1,4 +1,4 @@
-//! 37 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
+//! 45 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
 //!
 //! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
 //! **不 throw**：域逻辑全部进 `spawn_blocking`（不阻塞主线程）；**dev（unwind）下 `catch_unwind` 兜底，
@@ -418,21 +418,110 @@ pub async fn yt_account_add_watch_later(state: State<'_, AppState>, vid: String)
 /// #36 `yt_comments_list{vid, cursor?, sort?}` → `{items, cursor, total?}`
 #[tauri::command(rename_all = "snake_case")]
 pub async fn yt_comments_list(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     vid: String,
     cursor: Option<String>,
     sort: Option<String>,
 ) -> Result<Value, Value> {
-    run(move || domain::comments::list(&vid, cursor.as_deref(), sort.as_deref())).await
+    let core = state.core.clone();
+    run(move || domain::comments::list(&core, &vid, cursor.as_deref(), sort.as_deref())).await
 }
 
 /// #37 `yt_comments_replies{vid, cid, cursor?}` → `{items, cursor}`
 #[tauri::command(rename_all = "snake_case")]
 pub async fn yt_comments_replies(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     vid: String,
     cid: String,
     cursor: Option<String>,
 ) -> Result<Value, Value> {
-    run(move || domain::comments::replies(&vid, &cid, cursor.as_deref())).await
+    let core = state.core.clone();
+    run(move || domain::comments::replies(&core, &vid, &cid, cursor.as_deref())).await
+}
+
+// ---------------------------------------------------------------------------
+// I · 内容发现（7 · InnerTube 直连：首页 / 搜索 / 详情 / 频道 / 字幕 / 倍速 / 画质）
+// ---------------------------------------------------------------------------
+
+/// #39 `yt_home_feed{}` → `{items: FeedVideo[]}`（browse `FEwhat_to_watch`）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_home_feed(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::home_feed(&domain::effective_proxy(&core))).await
+}
+
+/// #40 `yt_search_page{q, sort?, upload?, kind?, cursor?}` → `{items, cursor}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_search_page(
+    state: State<'_, AppState>,
+    q: String,
+    sort: Option<String>,
+    upload: Option<String>,
+    kind: Option<String>,
+    cursor: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || {
+        domain::feed::search_page(
+            &domain::effective_proxy(&core),
+            &q,
+            sort.as_deref(),
+            upload.as_deref(),
+            kind.as_deref(),
+            cursor.as_deref(),
+        )
+    })
+    .await
+}
+
+/// #41 `yt_watch_detail{vid}` → watch 页详情（标题 / 频道 / 简介 / 点赞 / 相关推荐 / 画质档 / 字幕轨）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_watch_detail(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::watch_detail(&domain::effective_proxy(&core), &vid)).await
+}
+
+/// #42 `yt_channel_page{cid, cursor?}` → 频道页（头部 + 视频网格）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_channel_page(
+    state: State<'_, AppState>,
+    cid: String,
+    cursor: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || {
+        domain::feed::channel_page(&domain::effective_proxy(&core), &cid, cursor.as_deref())
+    })
+    .await
+}
+
+/// #43 `yt_captions{vid, lang?}` → `{lang, cues:[{t,d,text}]}`（timedtext json3，毫秒）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_captions(
+    state: State<'_, AppState>,
+    vid: String,
+    lang: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::captions(&domain::effective_proxy(&core), &vid, lang.as_deref())).await
+}
+
+/// #44 `yt_set_speed{speed}` → `{speed}`（0.25–4.0）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_set_speed(state: State<'_, AppState>, speed: f64) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::player::set_speed(&core, speed)).await
+}
+
+/// #45 `yt_set_quality{height, pos?, paused?}` → `{applied, height}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_set_quality(
+    state: State<'_, AppState>,
+    height: f64,
+    pos: Option<f64>,
+    paused: Option<bool>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let h = if height.is_finite() { height as i64 } else { 0 };
+    run(move || domain::player::set_quality(&core, h, pos, paused)).await
 }

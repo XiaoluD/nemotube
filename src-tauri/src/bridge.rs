@@ -507,9 +507,16 @@ fn on_load_failed(app: &AppHandle, core: &Core, code: KernelError, detail: &str)
             return;
         }
         s.active = false;
-        (s.vid.clone(), s.title.clone(), s.proxy_set, s.engine.clone())
+        (
+            s.vid.clone(),
+            s.title.clone(),
+            s.proxy_set,
+            s.engine.clone(),
+            s.max_height,
+            if s.pos > 1.0 || s.first_frame_seen { Some(s.pos) } else { None },
+        )
     };
-    let (vid, title, proxy_set, engine) = snap;
+    let (vid, title, proxy_set, engine, max_height, resume_pos) = snap;
     // D-19 运行时保底：direct 失败（load-failed / 无首帧）→ 同一 vid 自动用 ytdlp 重播一次；
     // 连续 2 次 fallback → 本进程后续播放直接走 ytdlp（不改 settings.json）。
     if engine == "direct" {
@@ -524,7 +531,7 @@ fn on_load_failed(app: &AppHandle, core: &Core, code: KernelError, detail: &str)
             if tripped {
                 logline!("[yt] direct engine disabled for this session (2 consecutive fallbacks)");
             }
-            match player::play_fallback_ytdlp(core, v) {
+            match player::play_fallback_ytdlp(core, v, max_height, resume_pos) {
                 Ok(_) => return,
                 Err(e) => {
                     let clean = sanitize_detail(&e.detail.clone().unwrap_or_default(), DETAIL_MAX_CHARS);

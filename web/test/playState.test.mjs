@@ -167,3 +167,25 @@ test("play/error → error 且 overlay=false；play/clearError 回 idle；escape
   assert.equal(cleared.play.vid, null);
   assert.equal(cleared.play.error, null);
 });
+
+test("失败面板不被尾随的 stopped 冲掉；回退重发的 resolving 不重新顶开已收起的播放面", () => {
+  // 起播失败：yt-error → phase=error overlay=false（ErrorPanel 条件）→ 宿主再补一条 stopped
+  let s = initialState();
+  s = reducer(s, { type: "play/prepare", vid: "v1", title: "标题", channel: "频道", dur: 100 });
+  s = reducer(s, { type: "play/error", error: { code: "YTDLP_FAIL_UNKNOWN", detail: "x" } });
+  assert.equal(s.play.phase, "error");
+  assert.equal(s.play.overlay, false);
+  const afterStopped = reducer(s, { type: "play/state", ev: { phase: "stopped", vid: "v1" } });
+  assert.equal(afterStopped, s);
+
+  // 用户已返回列表（overlay=false）时，同一 vid 的再次 resolving（direct→ytdlp 回退）不得顶开播放面
+  let t = initialState();
+  t = reducer(t, { type: "play/prepare", vid: "v2", title: "B", channel: null, dur: 10 });
+  t = reducer(t, { type: "play/overlay", on: false });
+  t = reducer(t, { type: "play/state", ev: { phase: "resolving", vid: "v2" } });
+  assert.equal(t.play.overlay, false);
+  // 换新 vid 的 resolving 仍然打开播放面
+  let u = reducer(initialState(), { type: "play/state", ev: { phase: "resolving", vid: "v3" } });
+  assert.equal(u.play.overlay, true);
+  assert.equal(u.play.vid, "v3");
+});

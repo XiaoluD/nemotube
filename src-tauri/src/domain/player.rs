@@ -140,25 +140,65 @@ fn emit_error_and_stopped(core: &Core, code: &'static str, detail: &str, vid: &s
     core.emit(EV_PLAY_STATE, stopped);
 }
 
+/// `play_inner` 的覆盖项（切画质重播 / 直连保底重播共用）。
+#[derive(Debug, Clone, Copy)]
+pub struct PlayOpts {
+    /// 强制走 ytdlp 主链路（direct 失败后的保底重播）。
+    pub fallback_ytdlp: bool,
+    /// 覆盖 `settings.tube.max_height`（切画质）。
+    pub max_height: Option<i64>,
+    /// 覆盖续播位置（切画质保位 / 重播）。
+    pub seek_to: Option<f64>,
+    /// 起播后立即暂停（切画质时保持暂停态）。
+    pub paused: bool,
+}
+
+impl Default for PlayOpts {
+    fn default() -> Self {
+        Self {
+            fallback_ytdlp: false,
+            max_height: None,
+            seek_to: None,
+            paused: false,
+        }
+    }
+}
+
 /// `yt_play{vid?, url?}` → `{started: true}`。
 pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Value, AppError> {
-    play_inner(core, vid, url, false)
+    play_inner(core, vid, url, PlayOpts::default())
 }
 
 /// 直连失败后的保底重播（D-19）：同一个 vid 强制走 ytdlp 主链路一次（不弹错误、不改 settings.json）。
 ///
 /// 由 `bridge::on_load_failed` 在 `session.engine == "direct"` 时调用；`play_inner` 会先
 /// `kernel.stop()` 再建立新 session（`engine = "ytdlp"`），旧 load 的迟到事件按 epoch 丢弃。
-pub fn play_fallback_ytdlp(core: &Core, vid: &str) -> Result<Value, AppError> {
-    play_inner(core, Some(vid.to_string()), None, true)
+pub fn play_fallback_ytdlp(
+    core: &Core,
+    vid: &str,
+    max_height: i64,
+    seek_to: Option<f64>,
+) -> Result<Value, AppError> {
+    play_inner(
+        core,
+        Some(vid.to_string()),
+        None,
+        PlayOpts {
+            fallback_ytdlp: true,
+            max_height: if max_height > 0 { Some(max_height) } else { None },
+            seek_to,
+            ..PlayOpts::default()
+        },
+    )
 }
 
 fn play_inner(
     core: &Core,
     vid: Option<String>,
     url: Option<String>,
-    fallback_ytdlp: bool,
+    opts: PlayOpts,
 ) -> Result<Value, AppError> {
+    let fallback_ytdlp = opts.fallback_ytdlp;
     // 串行化 play / stop 序列（P1-4）：连点两次 play 不得并发两个 load 序列；
     // 也保证下面 `next_load_epoch()` 的 peek 与 `kernel.play()` 的递增之间不被插进一次 stop。
     let _play_guard = lock(&core.play_lock);
@@ -170,7 +210,9 @@ fn play_inner(
     let proxy = sysproxy::effective_proxy(&settings::tube_str(&s, "proxy"));
     let proxy_set = !proxy.trim().is_empty();
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
-    let max_height = settings::tube_i64(&s, "max_height", 1080);
+    let max_height = opts
+        .max_height
+        .unwrap_or_else(|| settings::tube_i64(&s, "max_height", 1080));
     let engine_cfg = settings::tube_str(&s, "engine");
 
     // ② 代理 preflight ≤1s（缓存 60s）→ 失败 PROXY_UNREACHABLE
@@ -229,9 +271,10 @@ fn play_inner(
         .map(|v| v.title.trim().to_string())
         .filter(|t| !t.is_empty());
     let lib_dur = lib_video.as_ref().map(|v| v.dur).unwrap_or(0);
-    let start_at = hist
-        .as_ref()
-        .and_then(|h| resume_start_at(h.watched_s, h.dur, lib_dur));
+    let start_at = opts.seek_to.or_else(|| {
+        hist.as_ref()
+            .and_then(|h| resume_start_at(h.watched_s, h.dur, lib_dur))
+    });
 
     let spec = match &direct {
         Some(r) => build_direct_spec(&r.url, start_at, title.clone(), &proxy),
@@ -260,6 +303,7 @@ fn play_inner(
         let mut sess = lock(&core.session);
         *sess = Session::begin(&vid11, title.clone(), engine, proxy_set);
         sess.epoch = epoch;
+        sess.max_height = max_height;
     }
     logline!(
         "[mpv] loadfile {} vid={} engine={} ytdlp={} start_at={:?} proxy={} max_height={} epoch={}",
@@ -296,7 +340,13 @@ fn play_inner(
                 let mut sess = lock(&core.session);
                 if sess.epoch == epoch && sess.vid.as_deref() == Some(vid11.as_str()) {
                     sess.active = true;
+                    sess.paused = opts.paused;
                 }
+            }
+            // 新一次播放：倍速归 1.0（mpv 的 speed 是实例级属性，不重置会带到下一个视频）；切画质带暂停态
+            let _ = bridge::dispatch_op(&kernel, "set_option", json!({ "key": "speed", "value": "1.00" }));
+            if opts.paused {
+                let _ = bridge::dispatch_op(&kernel, "pause", json!({ "paused": true }));
             }
             Ok(json!({ "started": true }))
         }
@@ -392,6 +442,56 @@ pub fn seek(core: &Core, pos: f64) -> Result<Value, AppError> {
     };
     bridge::dispatch_op(&kernel, "seek", json!({ "pos": clamped }))?;
     Ok(json!({ "applied": true }))
+}
+
+/// `yt_set_speed{speed}` → `{speed}`：倍速 0.25–4.0（内核 `set_option key=speed`，mpv 属性即时生效）。
+pub fn set_speed(core: &Core, speed: f64) -> Result<Value, AppError> {
+    if !speed.is_finite() {
+        return Err(AppError::with_detail(codes::URL_INVALID, "speed must be finite"));
+    }
+    let v = (speed.clamp(0.25, 4.0) * 100.0).round() / 100.0;
+    let Some(kernel) = core.kernel() else {
+        return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
+    };
+    bridge::dispatch_op(&kernel, "set_option", json!({ "key": "speed", "value": format!("{v:.2}") }))?;
+    Ok(json!({ "speed": v }))
+}
+
+/// `yt_set_quality{height, pos?, paused?}` → `{applied, height}`：按新高度上限重新取流并从
+/// `pos` 续播（direct 走 EDL 选轨 / ytdlp 走 `ytdl-format`，两条路都吃 `max_height`）。
+pub fn set_quality(
+    core: &Core,
+    height: i64,
+    pos: Option<f64>,
+    paused: Option<bool>,
+) -> Result<Value, AppError> {
+    if !(0..=4320).contains(&height) {
+        return Err(AppError::with_detail(codes::URL_INVALID, "height out of range"));
+    }
+    let (vid, cur_pos, cur_dur) = {
+        let s = lock(&core.session);
+        (s.vid.clone(), s.pos, s.duration)
+    };
+    let Some(vid) = vid else {
+        return Ok(json!({ "applied": false, "height": height }));
+    };
+    let at = pos
+        .filter(|p| p.is_finite() && *p >= 0.0)
+        .unwrap_or(cur_pos)
+        .max(0.0);
+    let at = if cur_dur > 0.0 { at.min(cur_dur) } else { at };
+    play_inner(
+        core,
+        Some(vid),
+        None,
+        PlayOpts {
+            max_height: Some(height),
+            seek_to: Some(at),
+            paused: paused.unwrap_or(false),
+            ..PlayOpts::default()
+        },
+    )?;
+    Ok(json!({ "applied": true, "height": height }))
 }
 
 /// `yt_set_volume{volume}` → `{}`：clamp 0–100 → `kernel.set_volume` → 写 `tube.volume`。

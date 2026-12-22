@@ -4,7 +4,7 @@
 
 pub const SCHEMA: &str = "nemo-kernel-contract/1";
 pub const CONTRACT_VERSION: &str = "1.0";
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 
 /// 10 个 op（全现役；墓碑 op 见 `TOMBSTONES`）。
 pub const OPS: [&str; 10] = [
@@ -58,7 +58,7 @@ pub const MPV_OPTIONS_ALLOWLIST: [&str; 4] = [
 ];
 
 /// `set_option` / `get_option` 白名单（与 `mpv_options` 互不通用）。
-pub const SET_OPTION_ALLOWLIST: [&str; 4] = ["hwdec", "vf", "ytdl-format", "cache-secs"];
+pub const SET_OPTION_ALLOWLIST: [&str; 5] = ["hwdec", "vf", "ytdl-format", "cache-secs", "speed"];
 
 /// 墓碑 op（Nemo 兼容残留，不进契约；调用一律 Err）。
 pub const TOMBSTONES: [&str; 4] = ["render", "fullscreen", "logo", "rect"];

@@ -1,16 +1,16 @@
-// App：P01 五区壳 —— vrail 64（≥961）/ 0（≤960）· rail 300（≤960 为 236）· topbar 52 · stage 弹性
-// （+ 覆盖态 / ErrorPanel / 评论抽屉）· nowbar 60
+// App：MyDouyin 式内容客户端壳 —— 左浮动 Dock + 顶栏（返回 / 标题 / 居中大搜索 / 账号）+ 内容页
+//   + 观看页（play.overlay 覆盖）+ 评论抽屉（真 InnerTube 评论）+ 错误面板 + 迷你播放条 + 各类弹层
 // 全局快捷键（展示表 = components/shortcuts.ts 的 SHORTCUT_GROUPS，两边必须一致）：
-//   ⌘K 搜索面板 · ⌘F 过滤订阅源 · ⌘⇧V 粘贴播放 · ⌘, 设置(开关) · Esc 关闭/返回 · ? 快捷键浮层
-//   裸键（输入框/可编辑元素聚焦时不触发）：Space 播放暂停 · ←/→ ∓10s · F 全屏 · M 静音 · R 刷新当前视图
+//   ⌘K 搜索面板 · ⌘F 聚焦顶栏搜索框 · ⌘⇧V 粘贴播放 · ⌘, 设置(开关) · Esc 关闭/返回 · ? 快捷键浮层
+//   裸键（输入框/可编辑元素聚焦时不触发）：Space 播放暂停 · ←/→ ∓10s · F 全屏 · M 静音 · R 刷新当前页
 import { useEffect } from "react";
 import { useStore } from "./store/store";
-import { Vrail } from "./components/Vrail";
-import { Rail } from "./components/Rail";
-import { Topbar } from "./components/Topbar";
-import { Stage } from "./components/Stage";
-import { Nowbar } from "./components/Nowbar";
-import { PlayerOverlay } from "./components/PlayerOverlay";
+import { SideDock } from "./components/SideDock";
+import { HeadBar } from "./components/HeadBar";
+import { HomePage, SearchPage, ChannelPage } from "./components/ContentPages";
+import { ListPage } from "./components/ListPage";
+import { WatchPage } from "./components/WatchPage";
+import { MiniBar } from "./components/MiniBar";
 import { ErrorPanel } from "./components/ErrorPanel";
 import { CommentDrawer } from "./components/CommentDrawer";
 import { SettingsSheet } from "./components/SettingsSheet";
@@ -58,13 +58,13 @@ export function App() {
         void actions.playFromClipboard();
         return;
       }
-      // ⌘F / Ctrl+F：聚焦侧栏过滤框（压掉浏览器自带「页内查找」）
+      // ⌘F / Ctrl+F：聚焦顶栏搜索框（压掉浏览器自带「页内查找」）
       if (mod && !e.altKey && !e.shiftKey && key === "f") {
         e.preventDefault();
-        if (!e.repeat) actions.focusRailSearch();
+        if (!e.repeat) actions.openSearch();
         return;
       }
-      // ⌘, / Ctrl+,：设置开关（基准 ⌘, 进设置；再按一次回播放）
+      // ⌘, / Ctrl+,：设置开关
       if (mod && !e.altKey && !e.shiftKey && e.key === ",") {
         if (hasDialog) return;
         e.preventDefault();
@@ -73,7 +73,7 @@ export function App() {
         else actions.openSettings("appearance");
         return;
       }
-      // Esc：按 store 的优先级逐层关闭（DRAWER_IDS → ? 浮层 → 覆盖态 → 错误；输入框里也生效）
+      // Esc：按 store 的优先级逐层关闭（DRAWER_IDS → ? 浮层 → 覆盖态 → 页面返回 → 错误；输入框里也生效）
       if (e.key === "Escape") {
         actions.escape();
         return;
@@ -91,7 +91,7 @@ export function App() {
         return;
       }
 
-      // 弹层打开时只响应 Esc / ⌘K / ?（关闭）
+      // 弹层打开时只响应 Esc / ⌘K / ?
       if (hasDialog || hasMenu || ui.paletteOpen || ui.addOpen || settingsOpen || ui.shortcutsOpen) return;
 
       // Space：播放 / 暂停（焦点在按钮 / 视频行上时交给它自己处理，避免双触发）
@@ -121,24 +121,26 @@ export function App() {
         if (!e.repeat) actions.toggleMute();
         return;
       }
-      // R：刷新当前视图（频道/播放列表 → 当前源；全部更新 → 全部；历史/收藏 → 重载）
+      // R：刷新当前页（首页 → 推荐；列表 → 订阅源/历史收藏；搜索 → 重搜）
       if (key === "r") {
         e.preventDefault();
-        if (!e.repeat) void actions.refreshCurrent();
+        if (e.repeat) return;
+        if (ui.page === "home") actions.openHome(true);
+        else if (ui.page === "search" && state.search.q) void actions.runSearch(state.search.q);
+        else if (ui.page === "ytchannel" && state.ytchannel.cid) actions.openChannel(state.ytchannel.cid);
+        else void actions.refreshCurrent();
         return;
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actions, hasDialog, hasMenu, settingsOpen, ui.paletteOpen, ui.addOpen, ui.shortcutsOpen]);
+  }, [actions, hasDialog, hasMenu, settingsOpen, ui.paletteOpen, ui.addOpen, ui.shortcutsOpen, ui.page, state.search.q, state.ytchannel.cid]);
 
   const hasPlay = !!play.vid && play.phase !== "idle" && play.phase !== "error";
-  const showNowbar = hasPlay;
   const showOverlay = hasPlay && play.overlay;
   const showError = play.phase === "error" && !!play.error && !play.overlay;
 
-  // 原生壳透明洞：播放覆盖态给 <body> 挂 po-on（CSS 让出 body 洗色 → .screen 露出垫在
-  // webview 下面的视频视图；列表态摘掉，body 照旧不透明、桌面不会透出来）。
+  // 原生壳透明洞：观看页给 <body> 挂 po-on（CSS 让出 body 洗色 → .screen 露出垫在 webview 下的视频视图）
   useEffect(() => {
     document.body.classList.toggle("po-on", showOverlay);
     return () => {
@@ -146,7 +148,7 @@ export function App() {
     };
   }, [showOverlay]);
 
-  // 全屏（覆盖态 + 窗口全屏）：藏三区壳（双轨 / 顶栏 / 底栏），画面铺满整窗 —— 基准 body.fs-mode
+  // 全屏（观看页 + 窗口全屏）：藏壳层（Dock / 顶栏），画面铺满整窗
   useEffect(() => {
     const on = showOverlay && ui.fullscreen;
     document.body.classList.toggle("fs-on", on);
@@ -157,19 +159,28 @@ export function App() {
 
   return (
     <div className="app">
-      <Vrail />
-      <Rail />
+      <SideDock />
       <div className="main">
-        <Topbar />
+        <HeadBar />
         <div className="stage-wrap">
-          {/* Stage 始终挂载：覆盖态 / 错误面板 / 评论抽屉都只是盖在它上面 → 返回列表时滚动位置保留 */}
-          <Stage />
+          {/* 内容页常驻挂载：观看页只盖在它上面 → 返回时滚动位置保留 */}
+          <div className="page" hidden={showError}>
+            {ui.page === "home" ? (
+              <HomePage />
+            ) : ui.page === "search" ? (
+              <SearchPage />
+            ) : ui.page === "ytchannel" ? (
+              <ChannelPage />
+            ) : (
+              <ListPage />
+            )}
+          </div>
           {showError && <ErrorPanel />}
-          {showOverlay && <PlayerOverlay />}
-          {/* 契约 §4：弹层常驻挂载、开合只翻 hidden（CommentDrawer 内部读 open → hidden） */}
+          {showOverlay && <WatchPage />}
+          {/* 契约 §4：评论抽屉常驻挂载、开合只翻 hidden（CommentDrawer 内部读 open → hidden） */}
           <CommentDrawer key={play.vid ?? ""} vid={play.vid ?? ""} open={ui.commentOpen && showOverlay} />
+          {!showOverlay && <MiniBar />}
         </div>
-        {showNowbar && <Nowbar />}
       </div>
 
       {/* 契约 §4：搜索面板 / 添加源 / 设置 三壳常驻挂载（组件内部读 state 并 hidden={!open}），不按 open 条件挂载 */}

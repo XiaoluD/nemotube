@@ -5,15 +5,15 @@ use nemo_kernel::ffi;
 use nemo_kernel::spec::{validate_set_option, MediaSpec, PlayerConfig};
 
 #[test]
-fn contract_cardinalities_match_r3() {
+fn contract_cardinalities_match_r4() {
     assert_eq!(contract::SCHEMA, "nemo-kernel-contract/1");
     assert_eq!(contract::CONTRACT_VERSION, "1.0");
-    assert_eq!(contract::REVISION, 3);
+    assert_eq!(contract::REVISION, 4);
     assert_eq!(contract::OPS.len(), 10);
     assert_eq!(contract::EVENTS.len(), 8);
     assert_eq!(contract::ERRORS.len(), 4);
     assert_eq!(contract::MPV_OPTIONS_ALLOWLIST.len(), 4);
-    assert_eq!(contract::SET_OPTION_ALLOWLIST.len(), 4);
+    assert_eq!(contract::SET_OPTION_ALLOWLIST.len(), 5);
     assert_eq!(contract::TOMBSTONES.len(), 4);
     assert_eq!(LIMITS.first_frame_timeout_ms, 15_000);
     assert_eq!(LIMITS.time_pos_hz, 4);

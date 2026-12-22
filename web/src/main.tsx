@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles/tokens.css"; // 生成物（小丑鱼 theme.css token 区，勿手改；tools/design/sync-tokens.mjs）
 import "./styles/tokens-ext.css"; // NemoTube 自有扩展（手写）
 import "./styles/app.css";
+import "./styles/content.css"; /* MyDouyin 式内容客户端（Dock / 顶栏 / 网格 / 观看页 / HUD） */
 import "./styles/panels.css";
 import "./styles/panels2.css";
 import { StoreProvider } from "./store/store";

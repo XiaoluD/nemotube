@@ -65,7 +65,13 @@ const LOCAL_ICONS = {
   ),
   dot: <circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" />,
 
-  /* 导航（rail） */
+  /* 导航（rail / 底部 Dock） */
+  home: (
+    <>
+      <path d="M4 10.6L12 4l8 6.6V19a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 19z" />
+      <path d="M9.6 20.6v-6h4.8v6" />
+    </>
+  ),
   inbox: (
     <>
       <path d="M3.5 13.2l2.7-7.6a1.6 1.6 0 0 1 1.5-1.1h8.6a1.6 1.6 0 0 1 1.5 1.1l2.7 7.6v4.6a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z" />
@@ -101,6 +107,12 @@ const LOCAL_ICONS = {
     </>
   ),
   shrink: <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />,
+  captions: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="3" />
+      <path d="M10.6 10.4a2.6 2.6 0 1 0 0 3.2M17.2 10.4a2.6 2.6 0 1 0 0 3.2" />
+    </>
+  ),
 
   /* 账号 / 互动 */
   comment: <path d="M20 11.8a8 8 0 0 1-11.7 7.1L4 20l1.1-4.1A8 8 0 1 1 20 11.8z" />,

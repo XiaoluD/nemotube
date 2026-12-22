@@ -28,6 +28,9 @@ import type {
   ViewMode,
   AppIcon,
   SkipEvent,
+  ChannelPageResult,
+  FeedVideo,
+  WatchDetail,
 } from "../core/types";
 
 /* ══════════════ 枚举标签 ══════════════ */
@@ -121,6 +124,51 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
 /* ══════════════ 视图 / 播放 / UI 形状 ══════════════ */
 
 export type ViewKind = "inbox" | "history" | "favorites" | "channel" | "playlist";
+/** 内容页路由（MyDouyin 式内容客户端）：首页 / 列表（订阅·历史·收藏，走 view）/ 搜索 / YouTube 频道页。
+ *  观看页不在这里：它由 play.overlay 驱动（覆盖在内容页之上，返回即可回到原页面与滚动位置）。 */
+export type Page = "home" | "list" | "search" | "ytchannel";
+
+export interface HomeSlice {
+  items: FeedVideo[];
+  loading: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export interface SearchSlice {
+  q: string;
+  sort: string;
+  upload: string;
+  kind: string;
+  items: FeedVideo[];
+  cursor: string | null;
+  loading: boolean;
+  loadingMore: boolean;
+  error: AppError | null;
+  searched: boolean;
+}
+
+export interface ChannelSlice {
+  cid: string;
+  data: ChannelPageResult | null;
+  items: FeedVideo[];
+  cursor: string | null;
+  loading: boolean;
+  loadingMore: boolean;
+  error: AppError | null;
+}
+
+export interface WatchSlice {
+  vid: string | null;
+  detail: WatchDetail | null;
+  loading: boolean;
+  error: AppError | null;
+  descOpen: boolean;
+  speed: number;
+  /** 0 = 自动（跟随设置 max_height / 最高档）；否则为选中的高度档（如 720） */
+  quality: number;
+  liked: boolean;
+}
 export type UiPhase = "idle" | "resolving" | "playing" | "paused" | "stopped" | "error";
 /** 设置页分页（'shortcuts' = 设置 › 快捷键，读 components/shortcuts.ts） */
 export type SettingsTab = "appearance" | "playback" | "shortcuts" | "network" | "account" | "about";
@@ -233,6 +281,12 @@ export interface UiState {
   railFocusTick: number;
   /** 侧栏收起（rail-head 图钉键；收起 = 宽 0） */
   railCollapsed: boolean;
+  /** 当前内容页（首页 / 列表 / 搜索 / 频道） */
+  page: Page;
+  /** 返回栈（一层）：从首页进搜索 / 频道页时记下来处 */
+  backPage: Page | null;
+  /** ⌘F / 打开搜索页：每次 +1 当信号用（顶栏搜索框 focus） */
+  searchTick: number;
 }
 
 /** DRAWER_IDS 里的某一项当前是否开着（Esc / hideAll / anyOpen 共用同一份判据）。 */
@@ -300,6 +354,10 @@ export interface AppState {
   menu: SourceMenuState | null;
   /** 「现在」（UTC 秒）：每 30 秒推进一次，驱动「2 小时前」这类相对时间文案 */
   nowTick: number;
+  home: HomeSlice;
+  search: SearchSlice;
+  ytchannel: ChannelSlice;
+  watch: WatchSlice;
 }
 
 export function initialState(): AppState {
@@ -332,6 +390,9 @@ export function initialState(): AppState {
       railQuery: "",
       railFocusTick: 0,
       railCollapsed: false,
+      page: "home",
+      backPage: null,
+      searchTick: 0,
     },
     toasts: [],
     skip: null,
@@ -339,6 +400,10 @@ export function initialState(): AppState {
     dialog: null,
     menu: null,
     nowTick: nowSec(),
+    home: { items: [], loading: false, loaded: false, error: null },
+    search: { q: "", sort: "", upload: "", kind: "", items: [], cursor: null, loading: false, loadingMore: false, error: null, searched: false },
+    ytchannel: { cid: "", data: null, items: [], cursor: null, loading: false, loadingMore: false, error: null },
+    watch: { vid: null, detail: null, loading: false, error: null, descOpen: false, speed: 1, quality: 0, liked: false },
   };
 }
 
@@ -394,7 +459,23 @@ export type Msg =
   | { type: "dialog"; dialog: DialogState | null }
   | { type: "menu"; menu: SourceMenuState | null }
   | { type: "tick"; now: number }
-  | { type: "escape" };
+  | { type: "escape" }
+  | { type: "page"; page: Page; back: Page | null }
+  | { type: "home/start" }
+  | { type: "home/ok"; items: FeedVideo[] }
+  | { type: "home/err"; error: AppError }
+  | { type: "search/start"; q: string; sort: string; upload: string; kind: string }
+  | { type: "search/more" }
+  | { type: "search/ok"; items: FeedVideo[]; cursor: string | null; append: boolean }
+  | { type: "search/err"; error: AppError; append: boolean }
+  | { type: "search/ui"; patch: Partial<Pick<SearchSlice, "sort" | "upload" | "kind">> }
+  | { type: "channel/start"; cid: string; append: boolean }
+  | { type: "channel/ok"; data: ChannelPageResult | null; items: FeedVideo[]; cursor: string | null; append: boolean }
+  | { type: "channel/err"; error: AppError; append: boolean }
+  | { type: "watch/start"; vid: string }
+  | { type: "watch/ok"; detail: WatchDetail }
+  | { type: "watch/err"; error: AppError }
+  | { type: "watch/ui"; patch: Partial<Pick<WatchSlice, "descOpen" | "speed" | "quality" | "liked">> };
 
 /* ══════════════ 小工具 ══════════════ */
 
@@ -406,12 +487,27 @@ function mergeSources(list: Source[], add: Source[]): Source[] {
   return Array.from(map.values());
 }
 
+function mergeFeed(base: FeedVideo[], add: FeedVideo[]): FeedVideo[] {
+  if (base.length === 0) return add;
+  const seen = new Set(base.map((i) => i.vid));
+  const out = [...base];
+  for (const it of add) {
+    if (!seen.has(it.vid)) {
+      seen.add(it.vid);
+      out.push(it);
+    }
+  }
+  return out;
+}
+
 function applyPlayState(state: AppState, ev: PlayEv, ended: boolean): AppState {
   const p = state.play;
 
   if (ev.phase === "stopped") {
     // 旧 vid 的迟到 stopped（切行竞态）一律丢弃
     if (ev.vid !== p.vid) return state;
+    // 失败链路：宿主先发 yt-error 再补一条 stopped（EOF 之外）——错误态保留，错误面板不得被冲掉
+    if (p.phase === "error" && !ended) return state;
     const duration = ev.media?.duration ?? p.duration;
     const rawPos = typeof ev.pos === "number" ? ev.pos : p.pos;
     const pos = ended ? (duration > 0 ? Math.max(rawPos, duration) : rawPos) : rawPos;
@@ -441,7 +537,8 @@ function applyPlayState(state: AppState, ev: PlayEv, ended: boolean): AppState {
       durHint: same ? p.durHint : 0,
       first_frame_ms: same ? p.first_frame_ms : undefined,
       error: null,
-      overlay: true,
+      // 同一 vid 的再次 resolving（直连失败回退 ytdlp 会重发一次）不得把用户已收起的播放面重新顶开
+      overlay: same ? p.overlay : true,
     };
     return { ...state, play, ui: same ? state.ui : { ...state.ui, commentOpen: false } };
   }
@@ -575,7 +672,17 @@ export function reducer(state: AppState, msg: Msg): AppState {
         overlay: true,
         target: null,
       };
-      return { ...state, play, ui: { ...state.ui, commentOpen: false } };
+      const sameVid = msg.vid && msg.vid === state.watch.vid;
+      const watch: WatchSlice = {
+        ...state.watch,
+        vid: msg.vid || state.watch.vid,
+        detail: sameVid ? state.watch.detail : null,
+        loading: sameVid ? state.watch.loading : false,
+        error: null,
+        descOpen: sameVid ? state.watch.descOpen : false,
+        liked: false,
+      };
+      return { ...state, play, watch, ui: { ...state.ui, commentOpen: false } };
     }
 
     case "play/state":
@@ -651,6 +758,98 @@ export function reducer(state: AppState, msg: Msg): AppState {
       if (state.play.phase === "error") return { ...state, play: idlePlay() };
       return state;
     }
+
+    case "page":
+      return { ...state, ui: { ...state.ui, page: msg.page, backPage: msg.back } };
+
+    case "home/start":
+      return { ...state, home: { ...state.home, loading: true, error: null } };
+
+    case "home/ok":
+      return { ...state, home: { items: msg.items, loading: false, loaded: true, error: null } };
+
+    case "home/err":
+      return { ...state, home: { ...state.home, loading: false, loaded: true, error: msg.error } };
+
+    case "search/start":
+      return {
+        ...state,
+        search: {
+          ...state.search,
+          q: msg.q,
+          sort: msg.sort,
+          upload: msg.upload,
+          kind: msg.kind,
+          items: [],
+          cursor: null,
+          loading: true,
+          loadingMore: false,
+          error: null,
+          searched: true,
+        },
+      };
+
+    case "search/more":
+      return { ...state, search: { ...state.search, loadingMore: true, error: null } };
+
+    case "search/ok": {
+      const s = state.search;
+      const items = msg.append ? mergeFeed(s.items, msg.items) : msg.items;
+      return { ...state, search: { ...s, items, cursor: msg.cursor, loading: false, loadingMore: false, error: null } };
+    }
+
+    case "search/err":
+      return { ...state, search: { ...state.search, loading: false, loadingMore: false, error: msg.error } };
+
+    case "search/ui":
+      return { ...state, search: { ...state.search, ...msg.patch } };
+
+    case "channel/start": {
+      const c = state.ytchannel;
+      if (msg.append) return { ...state, ytchannel: { ...c, loadingMore: true, error: null } };
+      return { ...state, ytchannel: { cid: msg.cid, data: null, items: [], cursor: null, loading: true, loadingMore: false, error: null } };
+    }
+
+    case "channel/ok": {
+      const c = state.ytchannel;
+      const items = msg.append ? mergeFeed(c.items, msg.items) : msg.items;
+      return {
+        ...state,
+        ytchannel: { ...c, data: msg.data ?? c.data, items, cursor: msg.cursor, loading: false, loadingMore: false, error: null },
+      };
+    }
+
+    case "channel/err":
+      return { ...state, ytchannel: { ...state.ytchannel, loading: false, loadingMore: false, error: msg.error } };
+
+    case "watch/start": {
+      const w = state.watch;
+      const sameVid = w.vid === msg.vid;
+      return {
+        ...state,
+        watch: {
+          ...w,
+          vid: msg.vid,
+          detail: sameVid ? w.detail : null,
+          loading: !sameVid || !w.detail,
+          error: null,
+          descOpen: sameVid ? w.descOpen : false,
+          liked: false,
+        },
+      };
+    }
+
+    case "watch/ok": {
+      const w = state.watch;
+      if (w.vid && w.vid !== msg.detail.vid) return state; // 旧 vid 迟到响应
+      return { ...state, watch: { ...w, vid: msg.detail.vid, detail: msg.detail, loading: false, error: null } };
+    }
+
+    case "watch/err":
+      return { ...state, watch: { ...state.watch, loading: false, error: msg.error } };
+
+    case "watch/ui":
+      return { ...state, watch: { ...state.watch, ...msg.patch } };
 
     default:
       return state;

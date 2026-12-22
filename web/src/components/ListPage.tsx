@@ -1,0 +1,272 @@
+// ListPage：订阅 / 观看历史 / 收藏 三张列表页（page === "list"，由 view 区分）
+//  · 订阅：左侧频道列表（真实 Source/派生源，右键或 ⋯ 出菜单：刷新 / 重命名 / 删除）+ 右侧视频网格
+//  · 历史：网格 + 观看进度条 + 清空历史
+//  · 收藏：网格
+// 数据仍走既有 library 命令（yt_list_videos / yt_history_list / yt_fav_list），封面走 ntimg://。
+import { useMemo, type MouseEvent as ReactMouseEvent, type ReactElement } from "react";
+import { Icon } from "./Icon";
+import { useStore } from "../store/store";
+import { filterStageRows, selectRail } from "../store/selectors";
+import { fmtRelative, fmtViews } from "../core/format";
+import { FeedGrid, GridSkeleton, PageEmpty, type GridItem } from "./FeedGrid";
+import type { StageRow } from "../store/state";
+
+function rowItem(r: StageRow, mode: "subs" | "history" | "favorites", now: number): GridItem {
+  const v = r.video;
+  const dur = v.dur || r.hist_dur || 0;
+  const when = mode === "subs" ? v.pub : r.at ?? v.pub;
+  const progress =
+    mode === "history" && r.hist_dur && r.hist_dur > 0 && r.watched_s != null
+      ? Math.min(100, Math.round((r.watched_s / r.hist_dur) * 100))
+      : undefined;
+  return {
+    vid: v.vid,
+    title: v.title,
+    channel: v.channel,
+    dur,
+    live: v.live,
+    views_text: fmtViews(v.view_count) ?? "",
+    published_text: when ? fmtRelative(when, now) : "",
+    badge: v.unread ? "新" : undefined,
+    progress,
+  };
+}
+
+export function ListPage() {
+  const { state, actions } = useStore();
+  const { view, stage, ui, auth, catalog, knownSources, playlistTotals, nowTick } = state;
+  const rail = useMemo(
+    () => selectRail({ catalog, knownSources, playlistTotals }),
+    [catalog, knownSources, playlistTotals],
+  );
+  const q = ui.railQuery;
+  const rows = useMemo(() => filterStageRows(stage.rows, q), [stage.rows, q]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+
+  /* ── 观看历史 ── */
+  if (view === "history") {
+    return (
+      <div className="page-scroll">
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>观看历史</h1>
+              <div className="page-sub">{stage.total > 0 ? `共 ${stage.total} 条 · 仅保存在本机` : "仅保存在本机"}</div>
+            </div>
+            <div className="page-tools">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void actions.clearHistory()} disabled={stage.total === 0}>
+                <Icon name="close" size={14} />
+                清空历史
+              </button>
+            </div>
+          </div>
+          {stage.loading && stage.rows.length === 0 ? (
+            <GridSkeleton n={10} />
+          ) : rows.length === 0 ? (
+            <PageEmpty
+              icon="clock"
+              title="还没有观看记录"
+              sub="看过的视频会出现在这里，方便接着看"
+              action={{ label: "回首页逛逛", onClick: () => actions.openHome() }}
+            />
+          ) : (
+            <FeedGrid items={rows.map((r) => rowItem(r, "history", nowTick))} onPlay={play} />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ── 收藏 ── */
+  if (view === "favorites") {
+    return (
+      <div className="page-scroll">
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>收藏</h1>
+              <div className="page-sub">{stage.total > 0 ? `共 ${stage.total} 条 · 存在本机收藏夹` : "存在本机收藏夹"}</div>
+            </div>
+          </div>
+          {stage.loading && stage.rows.length === 0 ? (
+            <GridSkeleton n={10} />
+          ) : rows.length === 0 ? (
+            <PageEmpty
+              icon="star"
+              title="还没有收藏"
+              sub="播放页点「收藏」即可把视频存到这里"
+              action={{ label: "回首页逛逛", onClick: () => actions.openHome() }}
+            />
+          ) : (
+            <FeedGrid items={rows.map((r) => rowItem(r, "favorites", nowTick))} onPlay={play} />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ── 订阅（全部更新 / 单个频道 / 播放列表） ── */
+  const curSrc = rail.sources.find((s) => s.id === state.srcId) ?? null;
+  const title = curSrc ? curSrc.name : "全部订阅";
+  const sub = curSrc
+    ? `共 ${stage.total} 条${curSrc.unread > 0 ? ` · ${curSrc.unread} 个未看` : ""}`
+    : stage.total > 0
+      ? `共 ${stage.total} 条 · ${rail.sourceCount} 个源${rail.unreadTotal > 0 ? ` · ${rail.unreadTotal} 个新视频` : ""}`
+      : `${rail.sourceCount} 个源`;
+
+  const openMenuAt = (srcId: string, e: ReactMouseEvent<HTMLElement>): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    actions.openMenu(srcId, e.clientX, e.clientY);
+  };
+
+  const renderSrc = (s: (typeof rail.sources)[number]): ReactElement => {
+    const on = state.srcId === s.id;
+    return (
+      <div key={s.id} className={`sub-src${on ? " on" : ""}${s.unread > 0 ? " hasnew" : ""}`}>
+        <button
+          type="button"
+          className="sub-src-main"
+          onClick={() => actions.selectView(s.kind === "channel" ? "channel" : "playlist", s.id)}
+          onContextMenu={(e) => openMenuAt(s.id, e)}
+          title={s.name}
+        >
+          <span className={`av av-xs ${s.kind === "playlist" ? "a3" : "a5"}`} aria-hidden="true">
+            <Icon name={s.kind === "playlist" ? "list" : "tube"} size={14} />
+          </span>
+          <span className="sub-src-name">{s.name}</span>
+          {s.unread > 0 ? <span className="cnt">{s.unread}</span> : null}
+        </button>
+        <button
+          type="button"
+          className="sub-src-more"
+          aria-label={`${s.name} 的操作`}
+          title="更多操作"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            actions.openMenu(s.id, r.left - 160, r.bottom + 4);
+          }}
+        >
+          <Icon name="more" size={16} />
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div className="subs-layout">
+      <aside className="subs-side" aria-label="订阅频道">
+        <div className="subs-side-head">
+          <span className="subs-side-t">订阅</span>
+          <span className="cnt">{rail.sourceCount}</span>
+          <button
+            type="button"
+            className="iconbtn"
+            onClick={() => actions.openAddSource()}
+            title="添加订阅源"
+            aria-label="添加订阅源"
+          >
+            <Icon name="plus" size={16} />
+          </button>
+        </div>
+        <div className="subs-filter">
+          <Icon name="search" size={14} />
+          <input
+            className="subs-filter-in"
+            value={q}
+            onChange={(e) => actions.setRailQuery(e.target.value)}
+            placeholder="筛选频道 / 视频"
+            aria-label="筛选订阅频道与视频"
+          />
+          {q ? (
+            <button type="button" className="iconbtn" onClick={() => actions.setRailQuery("")} aria-label="清除筛选" title="清除筛选">
+              <Icon name="close" size={12} />
+            </button>
+          ) : null}
+        </div>
+        <div className="subs-list">
+          <button
+            type="button"
+            className={`sub-src-main sub-all${state.srcId === null && (view === "inbox") ? " on" : ""}`}
+            onClick={() => actions.selectView("inbox")}
+          >
+            <span className="av av-xs a1" aria-hidden="true">
+              <Icon name="inbox" size={14} />
+            </span>
+            <span className="sub-src-name">全部更新</span>
+            {rail.unreadTotal > 0 ? <span className="cnt">{rail.unreadTotal}</span> : null}
+          </button>
+          {rail.channels.map(renderSrc)}
+          {rail.playlists.length > 0 ? <div className="subs-grp">播放列表</div> : null}
+          {rail.playlists.map(renderSrc)}
+          {rail.sources.length === 0 ? (
+            <div className="subs-empty">
+              <b>还没有订阅</b>
+              <span>添加频道 / 播放列表链接，或登录 YouTube 导入订阅</span>
+              <button type="button" className="btn btn-sm ok" onClick={() => actions.openAddSource()}>
+                添加订阅源
+              </button>
+            </div>
+          ) : null}
+        </div>
+        <div className="subs-side-foot">
+          <button type="button" className="btn btn-sm" onClick={() => void actions.refreshAll()} disabled={ui.refreshing} aria-busy={ui.refreshing}>
+            <Icon name="refresh" size={14} />
+            {ui.refreshing ? "刷新中…" : "刷新全部"}
+          </button>
+          {auth.logged_in ? (
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void actions.importSubs()} title="从 YouTube 账号导入订阅频道">
+              <Icon name="users" size={14} />
+              导入订阅
+            </button>
+          ) : null}
+        </div>
+      </aside>
+
+      <section className="subs-main">
+        <div className="subs-main-head">
+          <div className="page-head-t">
+            <h1>{title}</h1>
+            <div className="page-sub">{sub}</div>
+          </div>
+          <div className="page-tools">
+            {view === "channel" || view === "playlist" ? (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => actions.selectView("inbox")}>
+                <Icon name="arrowLeft" size={14} />
+                全部订阅
+              </button>
+            ) : null}
+            <div className="seg" role="group" aria-label="筛选未读">
+              <button type="button" className={!state.unreadOnly ? "on" : ""} aria-pressed={!state.unreadOnly} onClick={() => actions.setUnreadOnly(false)}>
+                全部
+              </button>
+              <button type="button" className={state.unreadOnly ? "on" : ""} aria-pressed={state.unreadOnly} onClick={() => actions.setUnreadOnly(true)}>
+                仅看未读
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {stage.loading && rows.length === 0 ? (
+          <GridSkeleton n={12} />
+        ) : rows.length === 0 ? (
+          <PageEmpty
+            icon={q ? "search" : "inbox"}
+            title={q ? "没有匹配的视频" : "这里还没有视频"}
+            sub={q ? "换个关键词试试" : state.unreadOnly ? "已经全部看完了，切回「全部」看看" : "添加订阅源，或点「刷新全部」拉取最新视频"}
+            action={
+              q
+                ? { label: "清除筛选", onClick: () => actions.setRailQuery("") }
+                : { label: "添加订阅源", onClick: () => actions.openAddSource() }
+            }
+          />
+        ) : (
+          <FeedGrid items={rows.map((r) => rowItem(r, "subs", nowTick))} onPlay={play} />
+        )}
+      </section>
+    </div>
+  );
+}

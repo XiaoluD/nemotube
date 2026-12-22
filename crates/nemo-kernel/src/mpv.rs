@@ -354,6 +354,8 @@ struct Shared {
     render_active: bool,
     /// 本次 load 已经真正渲染出过至少一帧视频画面（FirstFrame 的闸门：纯音频不算）。
     video_ok: AtomicBool,
+    /// 渲染线程回报首帧用的事件发送端（Mutex 只为 Sync；Sender 本身可多线程 clone 使用）。
+    tx: Mutex<Sender<TaggedEvent>>,
 }
 
 /// `Shared.load` 加锁（中毒用 `into_inner()` 恢复）。
@@ -498,6 +500,7 @@ impl MpvPlayer {
             loaded: AtomicBool::new(false),
             render_active,
             video_ok: AtomicBool::new(false),
+            tx: Mutex::new(tx.clone()),
         });
 
         // 事件线程：mpv_wait_event → KernelEvent（只由宿主 bridge 消费）
@@ -710,7 +713,7 @@ impl MpvPlayer {
         let _ = set_prop(&self.api, ctx, "volume", &format!("{v:.1}"));
     }
 
-    /// `set_option(key, value)`（白名单 4 key：hwdec / vf / ytdl-format / cache-secs）。
+    /// `set_option(key, value)`（白名单 5 key：hwdec / vf / ytdl-format / cache-secs / speed）。
     pub fn set_option(&self, key: &str, value: &str) -> Result<(), KernelError> {
         validate_set_option(key, value).map_err(|_| KernelError::BadMedia)?;
         let ctx = self.ctx as MpvHandle;
@@ -924,6 +927,23 @@ fn render_loop(
                         "[mpv] render: first video frame {}x{} (src {}x{})",
                         w, h, src_w, src_h
                     );
+                    // 真实视频帧已上屏 = 首帧（时间轴不走 time-pos 的暂停态也能确认，例如暂停中切画质；
+                    // 普通播放也早于「第 2 次 time-pos」，起播状态更跟手）
+                    if !shared.first_frame_done.swap(true, Ordering::SeqCst) {
+                        let epoch = load_state(&shared).epoch;
+                        if epoch != 0 {
+                            let ms = shared
+                                .started
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g)
+                                .map(|s| s.elapsed().as_millis() as u32)
+                                .unwrap_or(0);
+                            if let Ok(tx) = shared.tx.lock() {
+                                let _ = tx.send(TaggedEvent::new(epoch, KernelEvent::FirstFrame { ms }));
+                            }
+                        }
+                    }
                 }
                 set_render_ready(true);
             }

@@ -84,7 +84,7 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 | `pause` | `bool` | `Paused` | – |
 | `seek` | `f64`（秒） | – | **r2 新增**：续播、赞助跳段、撤销回看都要它；越界由内核 clamp |
 | `set_volume` | `f64 0–100` | – | – |
-| `set_option` | `key, value` | – | 白名单 key：`hwdec` / `vf` / `ytdl-format` / `cache-secs`；未知 key → `BadMedia` |
+| `set_option` | `key, value` | – | 白名单 key：`hwdec` / `vf` / `ytdl-format` / `cache-secs` / `speed`（r4 新增，播放倍速 0.25–4.0，`mpv set_property speed` 即时生效）；未知 key → `BadMedia` |
 | `get_option` | `key` | `Option<String>` | 验证选项是否生效（与 `set_option` 同白名单） |
 | `media` | – | `MediaSnapshot{ duration, width, height, vcodec, acodec, pos, paused }` | 请求式快照（替代轮询属性） |
 | `geometry` | `{ l, t, r, b, host_w, host_h, epoch }` | `GeometryAck{ epoch }` | 画面内缩唯一入口；epoch 防乱序（沿用 Nemo） |
@@ -103,7 +103,7 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 
 规则（逐条可检查）：
 
-1. **白名单锁定**：key 不在上表 → 整次 `play` 返回 `BadMedia`（不静默忽略）；`set_option` 的白名单与这 4 个无关，互不通用。
+1. **白名单锁定**：key 不在上表 → 整次 `play` 返回 `BadMedia`（不静默忽略）；`set_option` 的白名单（5 个 key，r4 起含 `speed`）与这 4 个无关，互不通用。
 2. **只对本次 load 生效**：内核在 `loadfile` 前以 file-local 方式下发，`stop` / 下一次 `play` 时先清空；**不得**改全局属性。
 3. **不做语义解析**：内核只校验「值 ≤ 2048 字符、不含 `\n` / `\r` / NUL」，原样下发（`ytdl-raw-options` 里怎么拼是域的事）。
 4. **红线由域保证**：凡 `mpv_options` 出现 `http-proxy`，域必须同时给 `ytdl-raw-options` 含 `proxy=`（闸门：`tools/test/player-args.test.*` 断言两者同进同出）。
@@ -179,5 +179,6 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 12-21 | r1 | 设计报告 v2 §3 初稿（10 op · 7 事件 · 4 错误码） |
+| 12-23 | r4 | `set_option` 白名单 4→**5**（+ `speed`，播放倍速；`yt_set_speed` 用），其余不变；见 `docs/ADR-003-speed-option.md` |
 | 12-22 | r2 | 事件 7→**8**（补 `kernel:load-failed`）；`MediaSpec` 增 `mpv_options`（白名单 4 key，file-local）；`set_option` 白名单写死 4 key；`detail` 取样规则（§6.1）；`stop` 清 file-local 选项；owner 补为 Sean；错误码映射移入 `IPC.md` §4.2（内核不映射） |
 | 12-22 | r2 注记 | **只加注记、不改语义、不改 `kernel-contract.json`、不动 `revision`（仍 2）**：§2 `MediaSpec.ytdl` 行 + §4 加「M1 说明」——M1 内核不消费 `ytdl`（ytdl_hook 恒加载；`direct` 路线由宿主承担），见 `docs/ADR-001-m1-contract-notes.md`（ADR-001-A） |

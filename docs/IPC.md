@@ -2,13 +2,13 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.2 · 2026-12-22**（v1.0 冻结；v1.1 追加账号域 + 评论：+10 命令 / +1 事件 / +2 错误码；v1.2 = D-21 口径变更：sidecar → 进程内引擎 `crates/nemo-yt`，命令 / 事件 / 错误码 / 入参出参**零改动**，见 §8） |
+| 版本 | **v1.4 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；**v1.4 = 内容发现域 I**：+7 命令（首页 / 搜索页 / watch 详情 / 频道页 / 字幕 / 倍速 / 画质），评论两条改真实现（入参出参不变），见 §8） |
 | 地位 | 命令名 / 入参 / 出参 / 事件 / 错误码的**唯一清单**。开发公约 §3.2 指向本文；plan §3.8、设计报告 v2 §8.3、P01 §05 与本文冲突的，**以本文为准** |
 | 来源 | plan §3.8 + 报告 v2 §8.3 + P01 定稿 v0.2（22 控件）+ 2026-12-22 拍板（见 `DECISIONS.md` D-01…D-17）；v1.1 追加 = D-19（账号域 + 双引擎 + 评论，`DECISIONS.md` §8） |
 | 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
 | 维护 | owner：Sean。加/改命令 = 改本文 + `web/src/core/ipc.ts` + `src-tauri/src/commands.rs` + `tools/test/ipc-contract.test.js`，四处缺一不可 |
 
-**规模：37 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
+**规模：45 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
 
 | 域 | 命令数 | 版本 |
 |---|---|---|
@@ -20,6 +20,7 @@
 | F 增强层与图标 | 2 | v1.0 |
 | **G 账号（TV OAuth · 标准档）** | **8** | **v1.1** |
 | **H 评论（只读）** | **2** | **v1.1** |
+| **I 内容发现（直连 InnerTube）** | **7** | **v1.4** |
 
 ---
 
@@ -42,7 +43,7 @@
 
 ---
 
-## 2. 命令全表（38）
+## 2. 命令全表（45）
 
 > 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
 
@@ -153,6 +154,48 @@
 1. **token 不进 JSON / 日志 / 事件**：`yt_auth_status` 出参无 token；日志只打 `[yt] auth logged_in name=…`；错误 detail 不得含 token。
 2. **未登录一律 `AUTH_REQUIRED`（不是 `AUTH_FAILED`）**：`AUTH_FAILED` 只表示「有凭据但被拒」（401/403 / refresh 被撤销）。refresh 失败时自动清 Keychain + emit `yt-auth-changed{state:"expired"}`，本条命令回 `AUTH_FAILED`。
 3. **评论不影响播放状态机**：抽屉开关 / 分页 / 失败重试都不发 `yt-play-state`、不写 `history.json`。
+
+
+### I · 内容发现（7 · v1.4 新增 · InnerTube 直连，走 `tube.proxy` / 系统代理）
+
+> 全部走 `domain/feed.rs`（VISIONOS 匿名客户端，同一 UA / 客户端参数，与 `engine::resolve` 同源）；
+> **不落盘**（会话内）；失败一律 `NETWORK`（页面内联重试；搜索可由前端降级 `yt_search`）。
+> 缩略图 / 头像不走这些命令：webview 用自定义协议 `ntimg://localhost/v/<vid>` / `ntimg://localhost/g/<b64url>`
+> （Rust 侧 `/usr/bin/curl` + `<data_root>/imgcache` 7 天磁盘缓存，`domain/imgcache.rs`）。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 39 | `yt_home_feed` | `{}` | `{ items: FeedVideo[] }` | 首页推荐网格 | `browse FEwhat_to_watch` → `compactVideoRenderer`（≤20 条首页 60+，按出现顺序）；无条目 → `NETWORK` |
+| 40 | `yt_search_page` | `{ q: string, sort?: "rating"\|"date"\|"views", upload?: "hour"\|"today"\|"week"\|"month"\|"year", kind?: "video"\|"channel"\|"playlist", cursor?: string }` | `{ items: FeedVideo[], cursor: string \| null }` | 搜索页 + 筛选条 | `POST /search`；筛选编码进 `params`（protobuf，见 `feed::search_params`）；`q` 空 → `URL_INVALID`；硬超时 15s |
+| 41 | `yt_watch_detail` | `{ vid: string }` | `WatchDetail`（见下） | watch 页（标题 / 频道 / 简介 / 点赞 / 相关推荐 / 画质档 / 字幕轨） | `next{videoId}` + `player{videoId}`（后者失败可缺省：heights/captions 回空数组）；`related` 为 `next` 里除当前 vid 外的全部视频条目 |
+| 42 | `yt_channel_page` | `{ cid: string, cursor?: string }` | `{ id, name, handle, avatar, banner, subs_text, videos_text, description, items: FeedVideo[], cursor: string \| null }` | 频道页 | `browse{browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA"}`（视频 tab，最新）；`cid` 为空 → `URL_INVALID` |
+| 43 | `yt_captions` | `{ vid: string, lang?: string }` | `{ lang: string, cues: { t: number, d: number, text: string }[] }` | watch 字幕浮层 | `player` 取 `captionTracks[].baseUrl` → `&fmt=json3` → `events[].segs`；`t`/`d` 毫秒；无字幕轨 → `{ lang: "", cues: [] }`（正常返回）；硬超时 12s |
+| 44 | `yt_set_speed` | `{ speed: number }` | `{ speed: number }` | watch HUD 倍速菜单 | clamp 0.25–4.0（保留 2 位）；内核 `set_option key=speed`（内核契约 r4，见 `docs/ADR-003-speed-option.md`）；内核不可用 → `MPV_UNAVAILABLE`；新一次 `yt_play` 起播自动归 1.00 |
+| 45 | `yt_set_quality` | `{ height: number, pos?: number, paused?: boolean }` | `{ applied: boolean, height: number }` | watch HUD 画质菜单 | 按 `height` 覆盖 `max_height` 重新取流 + 从 `pos`（缺省当前会话位置）续播；`paused:true` 起播即暂停；无当前会话 → `applied:false`；越界（>4320）→ `URL_INVALID` |
+| — | 错误分支（#36 #37） |  |  |  | v1.4：`yt_comments_list` / `yt_comments_replies` **改真实现**（入参 / 出参 / 错误码不变）；VISIONOS 只给「查看全部回复」面板参数时 `yt_comments_replies` 回 `{ items: [], cursor: null }`（不报错） |
+
+**`FeedVideo` 结构（`web/src/core/types.ts` 镜像）**
+
+```
+{ vid: string, title: string, channel: string, channel_id: string,
+  dur: number,              // 时长秒；0 = 直播或未知
+  live: boolean,
+  views_text: string,       // 原样英文（"1,234 views"），可空
+  published_text: string,   // 原样英文（"2 days ago"），可空
+  badge: string }           // 角标文本（"LIVE" / "New" …），可空
+```
+
+**`WatchDetail` 结构**
+
+```
+{ vid, title, channel, channel_id, handle, subs_text, avatar,
+  views_text, published_text, description,
+  likes: number | null, likes_text: string,
+  duration: number,          // 秒
+  heights: number[],         // 可用视频高度（降序，如 [1080,720,480,360]）；空 = 只知默认
+  captions: { lang, name }[],
+  related: FeedVideo[] }
+```
 
 ---
 
@@ -303,4 +346,5 @@
 | **v1.1** | 2026-12-22 | D-19 落字（账号域 + 双引擎 + 评论只读）：**+10 命令**（G 账号 8 条 #28–#35、H 评论 2 条 #36–#37）→ **37 命令**；**+1 事件** `yt-auth-changed` → **7 事件**；**+2 错误码** `AUTH_REQUIRED` / `AUTH_FAILED` → **12 码**；+动作枚举 `login`；§3.1 双引擎分支（`engine: ytdlp\|direct`）；§7 加引擎三条超时；配套 `docs/SIDECAR.md`（v2 起为 `docs/ENGINE.md`，D-21）、`docs/P01-COMMENTS.md`、`DATA-MODEL.md` settings.tube 增 `engine` + `account`。**`KERNEL-CONTRACT` 不改** |
 | **v1.2** | 2026-12-22 | **D-21 口径变更（非功能变更）**：`sidecar` → 进程内引擎模块 `crates/nemo-yt`（`docs/ENGINE.md` v2 取代 `docs/SIDECAR.md` v1）；37 命令 / 7 事件 / 12 错误码 / 全部入参出参**不变**；仅 §2 G/H 说明列与 §3.1 §4 §7 的实现指向由 `sidecar /…` 改为引擎方法名 |
 | **v1.3** | 2026-12-22 | **M1.5 W3 内嵌画面**：**+1 命令** `#38 yt_player_geometry`（前端上报 `.po-screen` 内缩量 → 内核 `geometry` op → 原生 mpv 视图）→ **38 命令**；7 事件 / 12 错误码 / 内核 10 op 8 事件**不变**；`docs/DESIGN.md` §6 画面矩形口径不变 |
+| **v1.4** | 2026-12-23 | **内容发现域 I**：+7 命令（#39 `yt_home_feed` / #40 `yt_search_page` / #41 `yt_watch_detail` / #42 `yt_channel_page` / #43 `yt_captions` / #44 `yt_set_speed` / #45 `yt_set_quality`）→ **45 命令**；评论 #36/#37 由 M1 占位改真实现（形状不变）；7 事件 / 12 错误码不变；内核契约 r4（`set_option` + `speed`，ADR-003） |
 | **v1.2 注记** | 2026-12-22 | **ADR-001-C（只加注记，不改字段名 / 不改出参形状，不升 v1.3）**：#29 备注写明「出参不含 `device_code`」；#30 备注写明「入参 `device_code` 字段名沿用 v1.2，值 = #29 的 `user_code`，后端以它查内存 pending flow」——见 `docs/ADR-001-m1-contract-notes.md`。闸门 `tools/test/ipc-contract.test.js` 增补契约面断言（入参键名 / 事件载荷键名 / 映射表 / 信封 / emit 核查） |

@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · core/ipc.ts —— 38 条 yt_* 命令的唯一 TS 封装（IPC.md v1.3 §2）
+// NemoTube · core/ipc.ts —— 45 条 yt_* 命令的唯一 TS 封装（IPC.md v1.4 §2）
 //
 // 约定：
 //  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
@@ -12,6 +12,8 @@ import { mockInvoke } from "./mock";
 import type {
   AddSourceResult,
   AddWatchLaterResult,
+  CaptionsResult,
+  ChannelPageResult,
   AppError,
   AppIcon,
   AuthLoginStartResult,
@@ -24,23 +26,28 @@ import type {
   EnhanceResult,
   FavListResult,
   HistoryListResult,
+  HomeFeedResult,
   ImportSubsResult,
   KernelInfo,
   ListVideosArgs,
   ListVideosResult,
   ParsedUrl,
   ProbeResult,
+  QualityResult,
   RefreshSourceResult,
   Result,
+  SearchPageResult,
   SearchResult,
   SetAppIconResult,
   SetLikeResult,
   Settings,
   SettingsSection,
   SettingsSetResult,
+  SpeedResult,
   Source,
   SubtitleResult,
   SummarizeResult,
+  WatchDetail,
 } from "./types";
 
 /** 当前是否运行在 Tauri WebView 里（Tauri 2 注入 __TAURI_INTERNALS__）。 */
@@ -300,6 +307,43 @@ export function ytCommentsList(args: { vid: string; cursor?: string; sort?: Comm
 /** #37 yt_comments_replies { vid, cid, cursor? } → { items, cursor }（≤20 条/页） */
 export function ytCommentsReplies(args: { vid: string; cid: string; cursor?: string }): Promise<Result<CommentsRepliesResult>> {
   return call<CommentsRepliesResult>("yt_comments_replies", { ...args });
+}
+
+// ───────────────────────── I · 内容发现（7） ─────────────────────────
+
+/** #39 yt_home_feed {} → { items }（首页推荐 browse FEwhat_to_watch） */
+export function ytHomeFeed(): Promise<Result<HomeFeedResult>> {
+  return call<HomeFeedResult>("yt_home_feed");
+}
+
+/** #40 yt_search_page { q, sort?, upload?, kind?, cursor? } → { items, cursor } */
+export function ytSearchPage(args: { q: string; sort?: string; upload?: string; kind?: string; cursor?: string }): Promise<Result<SearchPageResult>> {
+  return call<SearchPageResult>("yt_search_page", { ...args });
+}
+
+/** #41 yt_watch_detail { vid } → watch 页详情（标题 / 频道 / 简介 / 点赞 / 相关推荐 / 画质档 / 字幕轨） */
+export function ytWatchDetail(vid: string): Promise<Result<WatchDetail>> {
+  return call<WatchDetail>("yt_watch_detail", { vid });
+}
+
+/** #42 yt_channel_page { cid, cursor? } → 频道页（头部 + 视频网格） */
+export function ytChannelPage(cid: string, cursor?: string): Promise<Result<ChannelPageResult>> {
+  return call<ChannelPageResult>("yt_channel_page", { cid, cursor });
+}
+
+/** #43 yt_captions { vid, lang? } → { lang, cues }（timedtext json3，毫秒） */
+export function ytCaptions(vid: string, lang?: string): Promise<Result<CaptionsResult>> {
+  return call<CaptionsResult>("yt_captions", { vid, lang });
+}
+
+/** #44 yt_set_speed { speed } → { speed }（0.25–4.0） */
+export function ytSetSpeed(speed: number): Promise<Result<SpeedResult>> {
+  return call<SpeedResult>("yt_set_speed", { speed });
+}
+
+/** #45 yt_set_quality { height, pos?, paused? } → { applied, height } */
+export function ytSetQuality(height: number, pos?: number, paused?: boolean): Promise<Result<QualityResult>> {
+  return call<QualityResult>("yt_set_quality", { height, pos, paused });
 }
 
 /** 调试 / 测试用：把任意异常对象规整成 AppError。 */

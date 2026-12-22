@@ -78,6 +78,29 @@ export interface Actions {
   setViewMode(mode: ViewMode): void;
   clearHistory(): Promise<void>;
 
+  /* 内容页（MyDouyin 式：首页 / 搜索 / 频道 / 观看页数据） */
+  openHome(refresh?: boolean): void;
+  openSubs(): void;
+  openHistory(): void;
+  openFavorites(): void;
+  openSearch(): void;
+  goBack(): void;
+  leaveWatch(): void;
+  loadHome(): Promise<void>;
+  /** 顶栏搜索框提交：11 位 ID / YouTube 链接 → 直接播；频道链接 → 频道页；其它 → 搜索页 */
+  submitSearch(q: string): Promise<void>;
+  runSearch(q: string, opts?: { sort?: string; upload?: string; kind?: string }): Promise<void>;
+  searchMore(): Promise<void>;
+  setSearchFilter(patch: { sort?: string; upload?: string; kind?: string }): Promise<void>;
+  openChannel(cid: string, name?: string | null): void;
+  channelMore(): Promise<void>;
+  loadWatchDetail(vid: string): Promise<void>;
+  setWatchUi(patch: { descOpen?: boolean }): void;
+  setSpeed(speed: number): Promise<void>;
+  setQuality(height: number): Promise<void>;
+  toggleLike(vid: string): Promise<void>;
+  addWatchLater(vid: string): Promise<void>;
+
   /* 播放 */
   playVideo(t: PlayTargetInfo): Promise<void>;
   playUrl(url: string): Promise<void>;
@@ -179,6 +202,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let stageSeq = 0;
   let countSeq = 0;
   let toastSeq = 0;
+  let homeSeq = 0;
+  let searchSeq = 0;
+  let chanSeq = 0;
+  let watchSeq = 0;
   let refreshingAll = false;
   let autoplayTimer: number | null = null;
   /** 最近一次 startPlay 的目标（重播用；play/prepare 会把 state 里的 target 清空，只有 error 才写回） */
@@ -496,20 +523,77 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     await startPlay(match, { title: p.title, channel: p.channel, dur: p.durHint });
   };
 
+  /* ────────────── 内容发现（首页 / 搜索 / 频道 / 观看详情） ────────────── */
+
+  const loadHome = async (): Promise<void> => {
+    const seq = ++homeSeq;
+    dispatch({ type: "home/start" });
+    const r = await api.ytHomeFeed();
+    if (seq !== homeSeq) return;
+    if (r.ok) dispatch({ type: "home/ok", items: r.value.items });
+    else dispatch({ type: "home/err", error: r.error });
+  };
+
+  const loadWatchDetail = async (vid: string): Promise<void> => {
+    if (!vid) return;
+    const w = get().watch;
+    if (w.vid === vid && (w.loading || (w.detail && w.detail.vid === vid))) return;
+    const seq = ++watchSeq;
+    dispatch({ type: "watch/start", vid });
+    const r = await api.ytWatchDetail(vid);
+    if (seq !== watchSeq) return;
+    if (r.ok) dispatch({ type: "watch/ok", detail: r.value });
+    else dispatch({ type: "watch/err", error: r.error });
+  };
+
+  const loadChannel = async (cid: string, append: boolean): Promise<void> => {
+    if (!cid) return;
+    const cur = get().ytchannel;
+    const seq = ++chanSeq;
+    dispatch({ type: "channel/start", cid, append });
+    const r = await api.ytChannelPage(cid, append ? cur.cursor ?? undefined : undefined);
+    if (seq !== chanSeq) return;
+    if (r.ok) {
+      dispatch({
+        type: "channel/ok",
+        data: append ? null : r.value,
+        items: r.value.items,
+        cursor: r.value.cursor,
+        append,
+      });
+    } else {
+      dispatch({ type: "channel/err", error: r.error, append });
+    }
+  };
+
   /* ────────────── 连播（P01 §02：eof 后停在结尾 3 秒 toast → 自动播下一条） ────────────── */
 
   const handleEnded = (): void => {
     const cur = get();
     void refreshCounts();
     if (!cur.settings.tube.autoplay_next) return;
-    const rows = cur.stage.rows;
-    const idx = rows.findIndex((r) => r.video.vid === cur.play.vid);
-    if (idx < 0) return; // 不在当前列表里（搜索/粘贴起播）：不续播
-    const nextRow = rows.slice(idx + 1).find((r) => !r.missing);
-    if (!nextRow) return; // 已是最后一行：不续播，回 stopped
-    const v = nextRow.video;
+    let next: { vid: string; title: string; channel: string; dur: number } | null = null;
+    // ① 相关推荐第一条（观看页真正「接下来播放」）
+    const w = cur.watch;
+    if (w.vid === cur.play.vid && w.detail) {
+      const rel = w.detail.related.find((x) => x.vid !== cur.play.vid);
+      if (rel) next = { vid: rel.vid, title: rel.title, channel: rel.channel, dur: rel.dur };
+    }
+    // ② 回退当前列表的下一行
+    if (!next) {
+      const rows = cur.stage.rows;
+      const idx = rows.findIndex((r) => r.video.vid === cur.play.vid);
+      if (idx >= 0) {
+        const nextRow = rows.slice(idx + 1).find((r) => !r.missing);
+        if (nextRow) {
+          const v = nextRow.video;
+          next = { vid: v.vid, title: v.title, channel: v.channel, dur: v.dur };
+        }
+      }
+    }
+    if (!next) return; // 没有下一条：不续播，回 stopped
     const deadline = Date.now() + 3000;
-    const pending: AutoplayPending = { vid: v.vid, title: v.title, channel: v.channel, dur: v.dur, deadline };
+    const pending: AutoplayPending = { ...next, deadline };
     dispatch({ type: "autoplay", pending });
     if (autoplayTimer != null) window.clearTimeout(autoplayTimer);
     autoplayTimer = window.setTimeout(() => {
@@ -545,6 +629,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         void syncLibrary();
         void loadStage();
         void refreshCounts();
+      }
+      if ((ev.phase === "playing" || ev.phase === "resolving") && ev.vid) {
+        void loadWatchDetail(ev.vid);
       }
     },
 
@@ -650,6 +737,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       void refreshAuth();
       void refreshCounts();
       void syncLibrary();
+      void loadHome();
       await loadStage();
       // 启动静默刷新：只刷「已知 last_refresh 且 > 30min」的源（派生源不猜，等用户手动刷新）
       const rail = selectRail(get());
@@ -687,6 +775,191 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     setUnreadOnly: (on) => {
       dispatch({ type: "unreadOnly", on });
       void loadStage({ unreadOnly: on });
+    },
+
+    /* 内容页（Dock 切页 = 真正的导航：正在观看时先收起播放面，保留后台播放走迷你条） */
+    openHome: (refresh) => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "home", back: null });
+      if (refresh || !get().home.loaded) void loadHome();
+    },
+
+    openSubs: () => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "list", back: null });
+      actions.selectView("inbox");
+    },
+
+    openHistory: () => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "list", back: null });
+      actions.selectView("history");
+    },
+
+    openFavorites: () => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "list", back: null });
+      actions.selectView("favorites");
+    },
+
+    openSearch: () => {
+      actions.leaveWatch();
+      const cur = get();
+      dispatch({ type: "page", page: "search", back: cur.ui.page === "search" ? cur.ui.backPage : cur.ui.page });
+      dispatch({ type: "ui", patch: { searchTick: cur.ui.searchTick + 1 } });
+    },
+
+    /** 收起观看覆盖层（不暂停播放；内容页会显示迷你播放条） */
+    leaveWatch: () => {
+      const cur = get();
+      if (cur.play.overlay) dispatch({ type: "play/overlay", on: false });
+      if (cur.ui.commentOpen) dispatch({ type: "ui", patch: { commentOpen: false } });
+    },
+
+    goBack: () => {
+      const cur = get();
+      if (cur.play.overlay) {
+        actions.backToList();
+        return;
+      }
+      if (cur.ui.backPage) {
+        dispatch({ type: "page", page: cur.ui.backPage, back: null });
+        return;
+      }
+      if (cur.ui.page !== "home") dispatch({ type: "page", page: "home", back: null });
+    },
+
+    loadHome,
+
+    submitSearch: async (q) => {
+      const text = q.trim();
+      if (!text) return;
+      const cur = get();
+      if (cur.ui.page !== "search") dispatch({ type: "page", page: "search", back: cur.ui.page });
+      if (/^[A-Za-z0-9_-]{11}$/.test(text)) {
+        await playVideo({ vid: text });
+        return;
+      }
+      if (/youtube\.com|youtu\.be/i.test(text)) {
+        const p = await api.ytParseUrl(text);
+        if (p.ok) {
+          const k = p.value.kind;
+          if ((k === "video" || k === "shorts" || k === "live") && p.value.id) {
+            await playVideo({ vid: p.value.id });
+            return;
+          }
+          if (k === "channel" && p.value.id) {
+            actions.openChannel(p.value.id);
+            return;
+          }
+        }
+      }
+      actions.leaveWatch();
+      await actions.runSearch(text);
+    },
+
+    runSearch: async (q, opts) => {
+      const clean = q.trim();
+      if (!clean) return;
+      const prev = get().search;
+      const sort = opts?.sort ?? prev.sort;
+      const upload = opts?.upload ?? prev.upload;
+      const kind = opts?.kind ?? prev.kind;
+      const seq = ++searchSeq;
+      dispatch({ type: "search/start", q: clean, sort, upload, kind });
+      const r = await api.ytSearchPage({
+        q: clean,
+        sort: sort || undefined,
+        upload: upload || undefined,
+        kind: kind || undefined,
+      });
+      if (seq !== searchSeq) return;
+      if (r.ok) dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: false });
+      else dispatch({ type: "search/err", error: r.error, append: false });
+    },
+
+    searchMore: async () => {
+      const s = get().search;
+      if (!s.q || !s.cursor || s.loading || s.loadingMore) return;
+      const seq = ++searchSeq;
+      dispatch({ type: "search/more" });
+      const r = await api.ytSearchPage({
+        q: s.q,
+        sort: s.sort || undefined,
+        upload: s.upload || undefined,
+        kind: s.kind || undefined,
+        cursor: s.cursor,
+      });
+      if (seq !== searchSeq) return;
+      if (r.ok) dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: true });
+      else dispatch({ type: "search/err", error: r.error, append: true });
+    },
+
+    setSearchFilter: async (patch) => {
+      const next = { ...get().search, ...patch };
+      dispatch({ type: "search/ui", patch });
+      if (next.q) await actions.runSearch(next.q, { sort: next.sort, upload: next.upload, kind: next.kind });
+    },
+
+    openChannel: (cid, _name) => {
+      if (!cid) return;
+      actions.leaveWatch();
+      const cur = get();
+      const back = cur.ui.page === "ytchannel" ? cur.ui.backPage : cur.ui.page;
+      dispatch({ type: "page", page: "ytchannel", back });
+      void loadChannel(cid, false);
+    },
+
+    channelMore: async () => {
+      const c = get().ytchannel;
+      if (!c.cid || !c.cursor || c.loading || c.loadingMore) return;
+      await loadChannel(c.cid, true);
+    },
+
+    loadWatchDetail,
+
+    setWatchUi: (patch) => dispatch({ type: "watch/ui", patch }),
+
+    setSpeed: async (speed) => {
+      const v = Math.min(4, Math.max(0.25, Math.round(speed * 100) / 100));
+      const r = await api.ytSetSpeed(v);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      dispatch({ type: "watch/ui", patch: { speed: typeof r.value.speed === "number" ? r.value.speed : v } });
+    },
+
+    setQuality: async (height) => {
+      const p = get().play;
+      const h = height > 0 ? height : 0;
+      const r = await api.ytSetQuality(h, p.pos > 0 ? p.pos : undefined, p.phase === "paused" ? true : undefined);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      dispatch({ type: "watch/ui", patch: { quality: h } });
+      toast(h > 0 ? `画质：${h}p` : "画质：自动", { kind: "ok" });
+    },
+
+    toggleLike: async (vid) => {
+      const liked = get().watch.liked;
+      const r = await api.ytAccountSetLike(vid, !liked);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      dispatch({ type: "watch/ui", patch: { liked: !liked } });
+      toast(!liked ? "已点赞" : "已取消点赞", { kind: "ok" });
+    },
+
+    addWatchLater: async (vid) => {
+      const r = await api.ytAccountAddWatchLater(vid);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      toast("已加入「稍后观看」（YouTube）", { kind: "ok" });
     },
 
     setViewMode: (mode) => {
@@ -1133,6 +1406,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       const overlayUiOpen = DRAWER_IDS.some((id) => isDrawerOpen(cur, id)) || cur.ui.shortcutsOpen;
       if (!overlayUiOpen && cur.ui.fullscreen) {
         void setFullscreen(false);
+        return;
+      }
+      if (!overlayUiOpen && !cur.play.overlay && cur.play.phase !== "error" && cur.ui.page !== "home") {
+        actions.goBack();
         return;
       }
       dispatch({ type: "escape" });

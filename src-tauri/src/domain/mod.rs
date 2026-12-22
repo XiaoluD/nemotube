@@ -16,8 +16,10 @@ pub mod b64;
 pub mod comments;
 pub mod engine;
 pub mod enhance;
+pub mod feed;
 pub mod favorites;
 pub mod history;
+pub mod imgcache;
 pub mod keychain;
 pub mod library;
 pub mod player;
@@ -28,6 +30,12 @@ pub mod sysproxy;
 pub mod url;
 pub mod ytapi;
 pub mod ytdlp;
+
+/// 当前生效的 YouTube 出网代理（`tube.proxy` 为空 → 系统代理；`scutil` 解析）。
+pub fn effective_proxy(core: &crate::state::Core) -> String {
+    let snap = core.settings_snapshot();
+    sysproxy::effective_proxy(&settings::tube_str(&snap, "proxy"))
+}
 
 /// 分页边界：`offset` 负值按 0；`limit` ≤0 用默认值、超过上限截到上限。
 pub fn page_bounds(offset: i64, limit: i64, default_limit: usize, max_limit: usize) -> (usize, usize) {
