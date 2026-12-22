@@ -33,7 +33,8 @@ const HOME_URL: &str = "https://www.youtube.com/?hl=en&gl=US";
 const WATCH_BASE: &str = "https://www.youtube.com/watch";
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 /// VISIONOS 客户端 UA（yt-dlp `visionos` 同款；web 系客户端现在都要 PO Token，这个不要）。
-const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// **取流也必须带同一个 UA**：googlevideo 直链按 UA 签名，mpv 默认 libmpv UA 会 403。
+pub const DIRECT_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const CLIENT_NAME_NUM: &str = "101";
 const CLIENT_VERSION: &str = "1.02";
 const DEVICE_MODEL: &str = "RealityDevice17,1";
@@ -299,7 +300,7 @@ pub fn pick_stream(doc: &Value, max_height: i64) -> Result<Resolved, AppError> {
 /// 取 `visitorData`：先首页（风控时 `/watch` 会 302 到 sorry 页，首页不会），失败再试 watch 页。
 fn fetch_visitor_data(vid: &str, proxy: &str) -> Result<String, AppError> {
     let hdrs = [
-        ("User-Agent", UA.to_string()),
+        ("User-Agent", DIRECT_UA.to_string()),
         ("Cookie", CONSENT_COOKIE.to_string()),
     ];
     let home = ytapi::curl_json("GET", HOME_URL, &hdrs, None, proxy, TIMEOUT)?;
@@ -335,7 +336,7 @@ pub fn resolve(vid: &str, proxy: &str, max_height: i64) -> Result<Resolved, AppE
         "deviceModel": DEVICE_MODEL,
         "osName": "visionOS",
         "osVersion": OS_VERSION,
-        "userAgent": UA,
+        "userAgent": DIRECT_UA,
         "hl": "en",
         "gl": "US",
     });
@@ -350,7 +351,7 @@ pub fn resolve(vid: &str, proxy: &str, max_height: i64) -> Result<Resolved, AppE
     });
     let hdrs = [
         ("Content-Type", "application/json".to_string()),
-        ("User-Agent", UA.to_string()),
+        ("User-Agent", DIRECT_UA.to_string()),
         ("X-YouTube-Client-Name", CLIENT_NAME_NUM.to_string()),
         ("X-YouTube-Client-Version", CLIENT_VERSION.to_string()),
         ("X-Goog-Visitor-Id", visitor),

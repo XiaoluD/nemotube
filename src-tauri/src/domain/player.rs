@@ -77,6 +77,11 @@ pub fn build_direct_spec(
     let mut spec = MediaSpec::new(url.to_string(), false);
     spec.start_at = start_at;
     spec.title = title;
+    // VISIONOS 的 googlevideo 直链按 UA 签名：mpv 默认 libmpv UA 会 403（2026-12-22 实测
+    // 无 UA 时 0.25s 就 `[curl] HTTP error 403` → `no audio or video data played`）。
+    // 走 `headers`（内核合并进 `http-header-fields`），不动 `mpv_options` 白名单。
+    spec.headers
+        .push(("User-Agent".to_string(), engine::DIRECT_UA.to_string()));
     let p = proxy.trim();
     if !p.is_empty() {
         spec.mpv_options.push(("http-proxy".to_string(), p.to_string()));
