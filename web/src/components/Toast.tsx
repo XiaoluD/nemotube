@@ -12,6 +12,12 @@ const SKIP_LABEL: Record<string, string> = {
   interaction: "互动提醒",
   outro: "片尾",
   music_offtopic: "非音乐片段",
+  preview: "预览片段",
+  padding: "填充片段",
+  poi_highlight: "精彩片段",
+  filler: "凑数片段",
+  exclusive_access: "会员推广",
+  jumpscare: "惊吓片段",
 };
 
 function AutoplayToast() {

@@ -1,9 +1,10 @@
-// ListPage：订阅 / 观看历史 / 收藏 三张列表页（page === "list"，由 view 区分）
+// ListPage：订阅 / 观看历史 / 收藏 / 稍后看 四张列表页（page === "list"，由 view 区分）
 //  · 订阅：左侧频道列表（真实 Source/派生源，右键或 ⋯ 出菜单：刷新 / 重命名 / 删除）+ 右侧视频网格
-//  · 历史：网格 + 观看进度条 + 清空历史
-//  · 收藏：网格
-// 数据仍走既有 library 命令（yt_list_videos / yt_history_list / yt_fav_list），封面走 ntimg://。
-import { useEffect, useMemo, type MouseEvent as ReactMouseEvent, type ReactElement, type UIEvent } from "react";
+//  · 历史：登录态 = 账号观看记录（FEhistory，带进度）；未登录 = 本机历史 + 清空历史
+//  · 收藏：登录态默认 = 赞过的视频（VLLL），可切回本机收藏；未登录 = 本机收藏
+//  · 稍后看：账号「稍后观看」（VLWL），卡片菜单可移除
+// 数据走 yt_list_videos / yt_history_list / yt_fav_list（本机）与 yt_library_feed（账号），封面走 ntimg://。
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode, type UIEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { filterStageRows, selectRail } from "../store/selectors";
@@ -11,7 +12,7 @@ import { fmtRelative, fmtViews, localAgo, localViews } from "../core/format";
 import { errorToastText } from "../core/errors";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
 import type { StageRow } from "../store/state";
-import type { FeedVideo } from "../core/types";
+import type { FeedVideo, LibraryKind } from "../core/types";
 
 function rowItem(r: StageRow, mode: "subs" | "history" | "favorites", now: number): GridItem {
   const v = r.video;
@@ -46,6 +47,7 @@ function feedItem(v: FeedVideo): GridItem {
     views_text: localViews(v.views_text),
     published_text: localAgo(v.published_text),
     badge: v.badge || undefined,
+    progress: v.progress && v.progress > 0 ? Math.min(100, v.progress) : undefined,
   };
 }
 
@@ -150,7 +152,15 @@ function AccountSubs() {
                 </button>
               </div>
             ) : null}
-            <FeedGrid items={subs.items.map(feedItem)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            <FeedGrid
+              items={subs.items.map(feedItem)}
+              onPlay={play}
+              onChannel={(cid, name) => actions.openChannel(cid, name)}
+              onHide={(it) => void actions.hideVideo(it.vid)}
+              onHideChannel={(it) => {
+                if (it.channel_id || it.channel) void actions.hideChannel(it.channel_id ?? "", it.channel);
+              }}
+            />
             {subs.cursor ? (
               <div className="page-foot">
                 <button
@@ -175,6 +185,118 @@ function AccountSubs() {
   );
 }
 
+/** 账号媒体库（yt_library_feed）：稍后观看 / 赞过的视频 / 观看记录；分页 + 刷新 + 卡片菜单 */
+function AccountLib({
+  kind,
+  title,
+  sub,
+  emptyIcon,
+  emptyTitle,
+  emptySub,
+  extra,
+}: {
+  kind: LibraryKind;
+  title: string;
+  sub: string;
+  emptyIcon: "clock" | "star";
+  emptyTitle: string;
+  emptySub: string;
+  /** 头部工具区附加按钮（登录态切回本机列表） */
+  extra?: ReactNode;
+}) {
+  const { state, actions } = useStore();
+  const lib = state.lib;
+  const active = lib.kind === kind;
+
+  useEffect(() => {
+    if (!active || (!lib.loaded && !lib.loading)) void actions.loadLib(kind, false);
+  }, [active, kind, lib.loaded, lib.loading, actions]);
+
+  const items = active ? lib.items : [];
+  const loading = active && lib.loading;
+  const loadingMore = active && lib.loadingMore;
+  const error = active ? lib.error : null;
+  const cursor = active ? lib.cursor : "";
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!cursor || loading || loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.libMore();
+  };
+
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>{title}</h1>
+            <div className="page-sub">
+              {sub}
+              {items.length > 0 ? ` · 已加载 ${items.length} 条` : ""}
+            </div>
+          </div>
+          <div className="page-tools">
+            {extra}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void actions.loadLib(kind, false)}
+              disabled={loading}
+              aria-busy={loading}
+            >
+              <Icon name="refresh" size={14} />
+              {loading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </div>
+
+        {items.length === 0 && loading ? (
+          <GridSkeleton n={12} />
+        ) : items.length === 0 && error ? (
+          <PageError text={errorToastText(error)} onRetry={() => void actions.loadLib(kind, false)} />
+        ) : items.length === 0 ? (
+          <PageEmpty icon={emptyIcon} title={emptyTitle} sub={emptySub} action={{ label: "回首页逛逛", onClick: () => actions.openHome() }} />
+        ) : (
+          <>
+            {error ? (
+              <div className="inline-err" role="alert">
+                <Icon name="warn" size={14} />
+                <span>刷新失败：{errorToastText(error)}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void actions.loadLib(kind, false)}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+            <FeedGrid
+              items={items.map(feedItem)}
+              onPlay={play}
+              onChannel={(cid, name) => actions.openChannel(cid, name)}
+              onHide={kind === "watch_later" || kind === "liked" ? (it) => void actions.hideVideo(it.vid) : undefined}
+              onHideChannel={kind === "watch_later" || kind === "liked" ? (it) => {
+                if (it.channel_id || it.channel) void actions.hideChannel(it.channel_id ?? "", it.channel);
+              } : undefined}
+              onRemoveWatchLater={kind === "watch_later" ? (it) => void actions.removeWatchLater(it.vid) : undefined}
+            />
+            <div className="page-foot">
+              {cursor ? (
+                <button type="button" className="btn btn-sm" onClick={() => void actions.libMore()} disabled={loadingMore} aria-busy={loadingMore}>
+                  {loadingMore ? "加载中…" : "加载更多"}
+                </button>
+              ) : (
+                <span className="page-end">没有更多了</span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ListPage() {
   const { state, actions } = useStore();
   const { view, stage, ui, auth, catalog, knownSources, playlistTotals, nowTick } = state;
@@ -184,12 +306,71 @@ export function ListPage() {
   );
   const q = ui.railQuery;
   const rows = useMemo(() => filterStageRows(stage.rows, q), [stage.rows, q]);
+  /** 登录态下切回「本机历史 / 本机收藏」的临时开关（切 view 自动复位） */
+  const [localTab, setLocalTab] = useState<"history" | "favorites" | null>(null);
+  useEffect(() => {
+    setLocalTab(null);
+  }, [view]);
 
   const play = (it: GridItem): void => {
     void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
   };
 
-  /* ── 观看历史 ── */
+  /* ── 稍后观看（账号 VLWL；需登录） ── */
+  if (view === "watchlater") {
+    if (!auth.logged_in) {
+      return (
+        <div className="page-scroll">
+          <div className="page-in">
+            <div className="page-head">
+              <div className="page-head-t">
+                <h1>稍后观看</h1>
+                <div className="page-sub">YouTube 账号的「稍后观看」列表</div>
+              </div>
+            </div>
+            <PageEmpty
+              icon="clock"
+              title="登录后查看稍后观看"
+              sub="登录 YouTube 账号即可同步你在 YouTube 里加入「稍后观看」的视频"
+              action={{ label: "去登录", onClick: () => actions.openSettings("account") }}
+            />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <AccountLib
+        kind="watch_later"
+        title="稍后观看"
+        sub="来自 YouTube 账号 · 点卡片「⋯」可移出列表"
+        emptyIcon="clock"
+        emptyTitle="稍后观看是空的"
+        emptySub="在观看页点「稍后看」，视频会出现在这里"
+      />
+    );
+  }
+
+  /* ── 观看历史（登录态 = 账号观看记录 FEhistory；可切回本机历史） ── */
+  if (view === "history" && auth.logged_in && localTab !== "history") {
+    return (
+      <AccountLib
+        kind="history"
+        title="观看历史"
+        sub="来自 YouTube 账号的观看记录 · 卡片带观看进度"
+        emptyIcon="clock"
+        emptyTitle="还没有观看记录"
+        emptySub="你在 YouTube 上看过的视频会出现在这里"
+        extra={
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLocalTab("history")}>
+            <Icon name="history" size={14} />
+            本机历史
+          </button>
+        }
+      />
+    );
+  }
+
+  /* ── 本机观看历史 ── */
   if (view === "history") {
     return (
       <div className="page-scroll">
@@ -200,6 +381,12 @@ export function ListPage() {
               <div className="page-sub">{stage.total > 0 ? `共 ${stage.total} 条 · 仅保存在本机` : "仅保存在本机"}</div>
             </div>
             <div className="page-tools">
+              {auth.logged_in ? (
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLocalTab(null)}>
+                  <Icon name="tube" size={14} />
+                  账号观看记录
+                </button>
+              ) : null}
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => void actions.clearHistory()} disabled={stage.total === 0}>
                 <Icon name="close" size={14} />
                 清空历史
@@ -223,7 +410,27 @@ export function ListPage() {
     );
   }
 
-  /* ── 收藏 ── */
+  /* ── 赞过的视频（账号 VLLL；登录态默认展示，可切回本机收藏） ── */
+  if (view === "favorites" && auth.logged_in && localTab !== "favorites") {
+    return (
+      <AccountLib
+        kind="liked"
+        title="赞过的视频"
+        sub="来自 YouTube 账号的点赞视频 · 与观看页的赞同步"
+        emptyIcon="star"
+        emptyTitle="还没有赞过的视频"
+        emptySub="在观看页点「赞」，视频会出现在这里"
+        extra={
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLocalTab("favorites")}>
+            <Icon name="star" size={14} />
+            本机收藏
+          </button>
+        }
+      />
+    );
+  }
+
+  /* ── 本机收藏 ── */
   if (view === "favorites") {
     return (
       <div className="page-scroll">
@@ -233,6 +440,14 @@ export function ListPage() {
               <h1>收藏</h1>
               <div className="page-sub">{stage.total > 0 ? `共 ${stage.total} 条 · 存在本机收藏夹` : "存在本机收藏夹"}</div>
             </div>
+            {auth.logged_in ? (
+              <div className="page-tools">
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLocalTab(null)}>
+                  <Icon name="thumbsUp" size={14} />
+                  赞过的视频
+                </button>
+              </div>
+            ) : null}
           </div>
           {stage.loading && stage.rows.length === 0 ? (
             <GridSkeleton n={10} />

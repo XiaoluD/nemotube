@@ -160,8 +160,9 @@ export function WatchPage() {
     setMenu(null);
   }, [vid]);
 
-  /* ── 字幕：点字幕键才拉 yt_captions（json3 → cues）；新视频自动重拉 ── */
+  /* ── 字幕：点字幕键才拉 yt_captions（json3 → cues）；「译」键加 translate=true 译成中文；新视频自动重拉 ── */
   const [capOn, setCapOn] = useState(false);
+  const [capTr, setCapTr] = useState(false);
   const [caps, setCaps] = useState<CaptionsResult | null>(null);
   const [capLoading, setCapLoading] = useState(false);
   const [capErr, setCapErr] = useState<string | null>(null);
@@ -171,7 +172,7 @@ export function WatchPage() {
     setCapLoading(true);
     setCapErr(null);
     setCaps(null);
-    void api.ytCaptions(vid).then((r) => {
+    void api.ytCaptions(vid, undefined, capTr || undefined).then((r) => {
       if (dead) return;
       setCapLoading(false);
       if (r.ok) setCaps(r.value);
@@ -180,7 +181,7 @@ export function WatchPage() {
     return () => {
       dead = true;
     };
-  }, [capOn, vid]);
+  }, [capOn, capTr, vid]);
 
   /* ── 音量：拖动中先改状态，松手才落盘 yt_set_volume ── */
   const [volDraft, setVolDraft] = useState<number | null>(null);
@@ -340,6 +341,7 @@ export function WatchPage() {
           {capOn && !stopped && (
             <div className="cap-layer" aria-live="off">
               {cue ? <span className="cap-text">{cue}</span> : capLoading || capErr ? <span className="cap-text cap-hint">{capErr ?? "字幕加载中…"}</span> : null}
+              {caps?.translated ? <span className="cap-tr" title="字幕已自动翻译为中文">译为中文</span> : null}
             </div>
           )}
 
@@ -486,6 +488,21 @@ export function WatchPage() {
               <Icon name="captions" size={24} />
             </button>
 
+            <button
+              type="button"
+              className={`hud-txt-btn${capTr ? " on" : ""}`}
+              onClick={() => {
+                if (!capOn) setCapOn(true);
+                setCapTr((v) => !v);
+              }}
+              disabled={noCaption}
+              aria-pressed={capTr}
+              title={noCaption ? "此视频没有字幕" : capTr ? "关闭中文翻译" : "字幕翻译成中文"}
+              aria-label={noCaption ? "此视频没有字幕" : capTr ? "关闭字幕中文翻译" : "字幕翻译成中文"}
+            >
+              译
+            </button>
+
             <div className="hud-menu-wrap" ref={menu === "quality" ? menuRef : undefined}>
               <button
                 type="button"
@@ -566,7 +583,19 @@ export function WatchPage() {
             </div>
             <div className="wc-acts">
               {detail?.channel_id ? (
-                <button type="button" className="btn btn-sm ok" onClick={() => actions.openChannel(detail.channel_id)}>
+                <button
+                  type="button"
+                  className={`btn btn-sm${watch.subscribed ? "" : " ok"}`}
+                  aria-pressed={watch.subscribed}
+                  title={watch.subscribed ? "已订阅（点击取消订阅）" : "订阅该频道（需登录 YouTube 账号）"}
+                  onClick={() => void actions.toggleSubscribe(detail.channel_id, watch.subscribed)}
+                >
+                  <Icon name={watch.subscribed ? "check" : "plus"} size={14} />
+                  {watch.subscribed ? "已订阅" : "订阅"}
+                </button>
+              ) : null}
+              {detail?.channel_id ? (
+                <button type="button" className="btn btn-sm" onClick={() => actions.openChannel(detail.channel_id)}>
                   <Icon name="tube" size={14} />
                   查看频道
                 </button>
@@ -579,7 +608,7 @@ export function WatchPage() {
               type="button"
               className={`act-pill${watch.liked ? " on" : ""}`}
               aria-pressed={watch.liked}
-              title="点赞（需登录 YouTube 账号）"
+              title={watch.liked ? "已点赞（点击取消）" : "点赞（需登录 YouTube 账号）"}
               onClick={() => void actions.toggleLike(vid)}
             >
               <Icon name="thumbsUp" size={16} />
@@ -597,12 +626,13 @@ export function WatchPage() {
             </button>
             <button
               type="button"
-              className="act-pill"
-              title="加入 YouTube「稍后观看」（需登录）"
+              className={`act-pill${watch.addedWL ? " on" : ""}`}
+              aria-pressed={watch.addedWL}
+              title={watch.addedWL ? "已在 YouTube「稍后观看」" : "加入 YouTube「稍后观看」（需登录）"}
               onClick={() => void actions.addWatchLater(vid)}
             >
-              <Icon name="clock" size={16} />
-              稍后看
+              <Icon name={watch.addedWL ? "check" : "clock"} size={16} />
+              {watch.addedWL ? "已稍后看" : "稍后看"}
             </button>
             <button
               type="button"

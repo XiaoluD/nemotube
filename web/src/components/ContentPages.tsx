@@ -20,6 +20,7 @@ function toGrid(items: FeedVideo[]): GridItem[] {
     views_text: localViews(v.views_text),
     published_text: localAgo(v.published_text),
     badge: v.badge || undefined,
+    progress: v.progress && v.progress > 0 ? Math.min(100, v.progress) : undefined,
   }));
 }
 
@@ -47,7 +48,7 @@ export function HomePage() {
     home.source === "account"
       ? "按你的账号观看兴趣推荐 · 自动避开刚看过的 · 下滑自动加载更多"
       : home.source === "topic"
-        ? "音乐 · 新闻 · 课程 · 体育 混排 · 在「设置 → 账号」登录后变成个性化推荐"
+        ? "音乐 · 新闻 · 课程 · 体育 · 直播 混排 · 在「设置 → 账号」登录后变成个性化推荐"
         : "点击封面立即播放";
 
   return (
@@ -94,7 +95,15 @@ export function HomePage() {
                 </button>
               </div>
             ) : null}
-            <FeedGrid items={toGrid(home.items)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            <FeedGrid
+              items={toGrid(home.items)}
+              onPlay={play}
+              onChannel={(cid, name) => actions.openChannel(cid, name)}
+              onHide={(it) => void actions.hideVideo(it.vid)}
+              onHideChannel={(it) => {
+                if (it.channel_id || it.channel) void actions.hideChannel(it.channel_id ?? "", it.channel);
+              }}
+            />
             {home.cursor ? (
               <div className="page-foot">
                 <button
@@ -140,6 +149,7 @@ const KINDS: { v: string; l: string }[] = [
   { v: "video", l: "视频" },
   { v: "channel", l: "频道" },
   { v: "playlist", l: "播放列表" },
+  { v: "live", l: "直播" },
 ];
 
 export function SearchPage() {
@@ -217,7 +227,15 @@ export function SearchPage() {
           <PageEmpty icon="search" title="没有找到结果" sub="换个关键词，或放宽时间 / 类型筛选试试" />
         ) : (
           <>
-            <FeedGrid items={toGrid(s.items)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            <FeedGrid
+              items={toGrid(s.items)}
+              onPlay={play}
+              onChannel={(cid, name) => actions.openChannel(cid, name)}
+              onHide={(it) => void actions.hideVideo(it.vid)}
+              onHideChannel={(it) => {
+                if (it.channel_id || it.channel) void actions.hideChannel(it.channel_id ?? "", it.channel);
+              }}
+            />
             <div className="page-foot">
               {s.error ? (
                 <div className="inline-err" role="alert">
@@ -298,6 +316,16 @@ export function ChannelPage() {
               <div className="ch-acts">
                 <button
                   type="button"
+                  className={`btn${c.subscribed ? "" : " ok"}`}
+                  aria-pressed={c.subscribed}
+                  title={c.subscribed ? "已订阅（点击取消订阅）" : "订阅该频道（需登录 YouTube 账号）"}
+                  onClick={() => void actions.toggleSubscribe(d.id, c.subscribed)}
+                >
+                  <Icon name={c.subscribed ? "check" : "plus"} size={14} />
+                  {c.subscribed ? "已订阅" : "订阅"}
+                </button>
+                <button
+                  type="button"
                   className="btn"
                   onClick={() => {
                     const url = d.id ? `https://www.youtube.com/channel/${d.id}` : "";
@@ -323,7 +351,7 @@ export function ChannelPage() {
               <PageEmpty icon="film" title="这个频道还没有视频" sub="稍后再来看看" />
             ) : (
               <>
-                <FeedGrid items={toGrid(c.items)} onPlay={play} />
+                <FeedGrid items={toGrid(c.items)} onPlay={play} onHide={(it) => void actions.hideVideo(it.vid)} />
                 <div className="page-foot">
                   {c.cursor ? (
                     <button type="button" className="btn" onClick={() => void actions.channelMore()} disabled={c.loadingMore} aria-busy={c.loadingMore}>

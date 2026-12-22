@@ -434,6 +434,30 @@ pub fn account_add_watch_later(core: &Core, vid: &str) -> Result<Value, AppError
     Ok(json!({ "added": true }))
 }
 
+/// `yt_account_remove_watch_later{vid}` → `{removed: true}`：TVHTML5 `browse/edit_playlist`
+/// 从 `WL` 移除一条（`ACTION_REMOVE_VIDEO_BY_VIDEO_ID`；对齐 MyDouyin `RemoveFromWatchLater`）。
+pub fn account_remove_watch_later(core: &Core, vid: &str) -> Result<Value, AppError> {
+    let v = check_vid(vid)?;
+    let body = json!({
+        "playlistId": "WL",
+        "actions": [{ "removedVideoId": v, "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID" }],
+    });
+    write_action(core, "browse/edit_playlist", body, "remove_watch_later")?;
+    Ok(json!({ "removed": true }))
+}
+
+/// `yt_set_subscribed{cid, subscribed}` → `{subscribed}`：TVHTML5 `subscription/subscribe` |
+/// `subscription/unsubscribe`（`{channelIds:[cid]}`；对齐 MyDouyin `SetSubscribed`）。未登录 → `AUTH_REQUIRED`。
+pub fn set_subscribed(core: &Core, cid: &str, subscribed: bool) -> Result<Value, AppError> {
+    let c = cid.trim();
+    if !crate::domain::feed::is_uc(c) {
+        return Err(AppError::with_detail(codes::URL_INVALID, "cid must be UC + 22 chars"));
+    }
+    let ep = if subscribed { "subscription/subscribe" } else { "subscription/unsubscribe" };
+    write_action(core, ep, json!({ "channelIds": [c] }), "set_subscribed")?;
+    Ok(json!({ "subscribed": subscribed }))
+}
+
 /// `yt_ai_summarize{vid}`：
 /// - `tube.ai.base_url` 或 `tube.ai.model` 为空 → `AI_NOT_CONFIGURED`，**不发任何网络请求**；
 /// - 已配置 → 未实现 → `NETWORK`（detail "ai summarize not implemented in v1"）。

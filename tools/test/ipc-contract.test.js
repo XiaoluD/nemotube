@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // IPC 契约闸门（IPC.md 维护责任：加/改命令 = 改本文 + web/src/core/ipc.ts + src-tauri/src/commands.rs + 本文件，四处缺一不可）
 //
-// 检查：① docs/IPC.md §2 的 46 命令 ↔ ② src-tauri/src/commands.rs 的 fn ↔
+// 检查：① docs/IPC.md §2 的 51 命令 ↔ ② src-tauri/src/commands.rs 的 fn ↔
 //       ③ src-tauri/src/lib.rs 的 invoke_handler ↔ ④ web/src/core/ipc.ts 的调用点
 //       ⑤ 12 错误码 ↔ errors.ts / error.rs ⑥ 7 个 yt-* 事件 ↔ events.ts，且 events.ts 不得出现 kernel:
 // 用法：node tools/test/ipc-contract.test.js   （退出码 0 绿 / 1 红）
@@ -37,8 +37,8 @@ for (const line of ipcMd.split('\n')) {
   const m = line.match(/^\|\s*\d+\s*\|\s*`(yt_[a-z_]+)`\s*\|/);
   if (m) commands.push(m[1]);
 }
-console.log('IPC 契约闸门 · 46 命令 / 12 错误码 / 7 事件');
-if (commands.length !== 46) bad(`IPC.md 命令数 = ${commands.length}（应 46）`);
+console.log('IPC 契约闸门 · 51 命令 / 12 错误码 / 7 事件');
+if (commands.length !== 51) bad(`IPC.md 命令数 = ${commands.length}（应 51）`);
 else ok(`IPC.md 命令 ${commands.length} 条`);
 if (new Set(commands).size !== commands.length) bad('IPC.md 命令有重复');
 
@@ -51,7 +51,7 @@ if (!commandsRs) {
   for (const m of commandsRs.matchAll(/fn\s+(yt_[a-z_]+)\s*\(/g)) fns.add(m[1]);
   const missing = commands.filter((c) => !fns.has(c));
   if (missing.length) bad(`commands.rs 缺命令: ${missing.join(', ')}`);
-  else ok(`commands.rs 46 条命令函数齐`);
+  else ok(`commands.rs 51 条命令函数齐`);
   const extra = [...fns].filter((f) => !commands.includes(f));
   if (extra.length) bad(`commands.rs 有 IPC.md 没有的命令: ${extra.join(', ')}`);
 }
@@ -67,7 +67,7 @@ if (!libRs) {
     const listed = new Set([...m[1].matchAll(/(yt_[a-z_]+)/g)].map((x) => x[1]));
     const missing = commands.filter((c) => !listed.has(c));
     if (missing.length) bad(`lib.rs invoke_handler 缺: ${missing.join(', ')}`);
-    else ok('lib.rs invoke_handler 46 条齐');
+    else ok('lib.rs invoke_handler 51 条齐');
     const extra = [...listed].filter((x) => !commands.includes(x));
     if (extra.length) bad(`lib.rs invoke_handler 多出: ${extra.join(', ')}`);
   }
@@ -80,7 +80,7 @@ if (!ipcTs) {
 } else {
   const missing = commands.filter((c) => !new RegExp(`(['"\`])${c}\\1`).test(ipcTs));
   if (missing.length) bad(`ipc.ts 缺命令: ${missing.join(', ')}`);
-  else ok('web/src/core/ipc.ts 46 条齐');
+  else ok('web/src/core/ipc.ts 51 条齐');
   // 反查：ipc.ts 里 invoke 调用用到的 yt_ 名必须在 IPC.md
   const used = new Set([...ipcTs.matchAll(/['"`](yt_[a-z_]+)['"`]/g)].map((x) => x[1]));
   const extra = [...used].filter((c) => !commands.includes(c));
@@ -256,7 +256,7 @@ function readTreeRs(dir) {
     const inner = innerOfFirstBraces((cells[2] || '').replace(/\*\*/g, ''));
     ipcParams.set(cm[1], inner == null ? [] : keysOfObjContent(inner).map((k) => k.key));
   }
-  if (ipcParams.size !== 46) bad(`⑦.1 IPC.md §2 入参列解析到 ${ipcParams.size} 条命令（应 46）`);
+  if (ipcParams.size !== 51) bad(`⑦.1 IPC.md §2 入参列解析到 ${ipcParams.size} 条命令（应 51）`);
 
   // ② commands.rs 形参名（跳过 State 注入参数）
   const rsParams = new Map();
@@ -287,7 +287,7 @@ function readTreeRs(dir) {
     }
   }
   if (mismRs.length) bad(`⑦.1 commands.rs 形参名 ≠ IPC.md §2 入参键名:\n       ${mismRs.join('\n       ')}`);
-  else ok('⑦.1 commands.rs 46 条命令形参名 = IPC.md §2 入参键名');
+  else ok('⑦.1 commands.rs 51 条命令形参名 = IPC.md §2 入参键名');
 
   // ③ ipc.ts invoke 实参键名（字面量对象直接取键；`{...args}` 解析形参类型）
   const typesTs = read(path.join(ROOT, 'web', 'src', 'core', 'types.ts')) || '';
@@ -552,9 +552,10 @@ function readTreeRs(dir) {
 
 // —— ⑦.5 7 事件 emit 核查（常量 + 真有 emit 调用；yt-skip = M1 白名单）——
 {
-  // yt-skip：M1 没有跳段实现，契约名已登记（bridge.rs 常量 EV_SKIP），M2 SponsorBlock 接入后才 emit。
+  // yt-skip：契约名已登记（bridge.rs 常量 EV_SKIP），但 SponsorBlock 跳段由前端本地完成
+  // （yt-time-pos → dispatch({type:"skip"}) 出 toast），Rust 从不 emit，故永久白名单。
   // 这是有意的：闸门要求「其余 6 个事件必须真有 emit 调用」，yt-skip 必须在列表里并附理由。
-  const deferredEmit = new Map([['yt-skip', 'M1 无跳段实现：仅登记契约名（bridge.rs EV_SKIP），M2 接入 SponsorBlock 后 emit']]);
+  const deferredEmit = new Map([['yt-skip', '前端本地 dispatch（SponsorBlock 跳段在 store.tsx maybeSkip 处理），Rust 侧不 emit']]);
   const bridge = read(path.join(ROOT, 'src-tauri', 'src', 'bridge.rs')) || '';
   const constOf = new Map();
   for (const m of bridge.matchAll(/pub\s+const\s+(EV_[A-Z_]+)\s*:\s*&str\s*=\s*"(yt-[a-z-]+)"/g)) constOf.set(m[2], m[1]);

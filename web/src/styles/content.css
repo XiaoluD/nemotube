@@ -1314,3 +1314,81 @@ body.fs-on .watch-side {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- 卡片操作菜单（不感兴趣 / 不看此频道 / 移出稍后观看；v1.6） ---------- */
+.vcardx-titlerow {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.vcardx-titlerow .vcardx-title {
+  flex: 1;
+  min-width: 0;
+}
+.vcardx-ops {
+  position: relative;
+  flex: 0 0 auto;
+}
+.vcardx-more {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-3);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.vcardx-more:hover,
+.vcardx-more[aria-expanded="true"] {
+  background: var(--color-surface-2);
+  color: var(--color-ink);
+}
+.vcardx-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: var(--z-float);
+  min-width: 180px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card-hover);
+}
+.vcardx-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-btn);
+  font-size: var(--text-meta);
+  color: var(--color-ink-2);
+  text-align: left;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.vcardx-pop-item:hover {
+  background: var(--color-surface-2);
+  color: var(--color-ink);
+}
+.vcardx-pop-item svg {
+  flex: 0 0 auto;
+}
+
+/* ---------- 字幕中文翻译标记（v1.6） ---------- */
+.cap-tr {
+  align-self: center;
+  margin-left: 8px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}

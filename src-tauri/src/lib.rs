@@ -1,6 +1,6 @@
 //! NemoTube 后端（Tauri 2 + Rust + `nemo-kernel`(libmpv) + yt-dlp 子进程）。
 //!
-//! - 45 条 `yt_*` 命令（`commands.rs`，IPC.md §2 逐一对应）；7 个 `yt-*` 域事件由 `bridge.rs` / domain 发出；
+//! - 51 条 `yt_*` 命令（`commands.rs`，IPC.md §2 逐一对应）；7 个 `yt-*` 域事件由 `bridge.rs` / domain 发出；
 //! - `setup`：`AppState::init`（建 data_root、加载/补建 4 个 JSON、尝试起 libmpv、起内核事件桥线程）→ `manage`；
 //! - 内核桥事件 `kernel:*` 只在 `bridge.rs` 内部消费，前端永不订阅。
 
@@ -135,7 +135,13 @@ pub fn run() {
             yt_channel_page,
             yt_captions,
             yt_set_speed,
-            yt_set_quality
+            yt_set_quality,
+            // J · 账号媒体库 / 订阅管理 / 推荐屏蔽（v1.6）
+            yt_library_feed,
+            yt_account_remove_watch_later,
+            yt_set_subscribed,
+            yt_hide_video,
+            yt_hide_channel
         ])
         .run(tauri::generate_context!())
         .expect("error while running NemoTube");

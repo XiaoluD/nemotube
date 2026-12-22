@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · core/ipc.ts —— 45 条 yt_* 命令的唯一 TS 封装（IPC.md v1.4 §2）
+// NemoTube · core/ipc.ts —— 51 条 yt_* 命令的唯一 TS 封装（IPC.md v1.6 §2）
 //
 // 约定：
 //  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
@@ -28,6 +28,12 @@ import type {
   HistoryListResult,
   HomeFeedResult,
   SubsFeedResult,
+  HideChannelResult,
+  HideVideoResult,
+  LibraryFeedResult,
+  LibraryKind,
+  RemoveWatchLaterResult,
+  SetSubscribedResult,
   ImportSubsResult,
   KernelInfo,
   ListVideosArgs,
@@ -337,9 +343,9 @@ export function ytChannelPage(cid: string, cursor?: string): Promise<Result<Chan
   return call<ChannelPageResult>("yt_channel_page", { cid, cursor });
 }
 
-/** #43 yt_captions { vid, lang? } → { lang, cues }（timedtext json3，毫秒） */
-export function ytCaptions(vid: string, lang?: string): Promise<Result<CaptionsResult>> {
-  return call<CaptionsResult>("yt_captions", { vid, lang });
+/** #43 yt_captions { vid, lang?, translate? } → { lang, cues, translated }（timedtext json3，毫秒；translate 时译成中文） */
+export function ytCaptions(vid: string, lang?: string, translate?: boolean): Promise<Result<CaptionsResult>> {
+  return call<CaptionsResult>("yt_captions", { vid, lang, translate });
 }
 
 /** #44 yt_set_speed { speed } → { speed }（0.25–4.0） */
@@ -350,6 +356,33 @@ export function ytSetSpeed(speed: number): Promise<Result<SpeedResult>> {
 /** #45 yt_set_quality { height, pos?, paused? } → { applied, height } */
 export function ytSetQuality(height: number, pos?: number, paused?: boolean): Promise<Result<QualityResult>> {
   return call<QualityResult>("yt_set_quality", { height, pos, paused });
+}
+
+// ───────────────────────── J · 账号媒体库 / 订阅管理 / 推荐屏蔽（5 · v1.6） ─────────────────────────
+
+/** #47 yt_library_feed { kind, cursor? } → { items, cursor }（账号稍后观看 / 赞过的视频 / 观看记录；需登录） */
+export function ytLibraryFeed(args: { kind: LibraryKind; cursor?: string }): Promise<Result<LibraryFeedResult>> {
+  return call<LibraryFeedResult>("yt_library_feed", { kind: args.kind, cursor: args.cursor });
+}
+
+/** #48 yt_account_remove_watch_later { vid } → { removed: true } */
+export function ytAccountRemoveWatchLater(vid: string): Promise<Result<RemoveWatchLaterResult>> {
+  return call<RemoveWatchLaterResult>("yt_account_remove_watch_later", { vid });
+}
+
+/** #49 yt_set_subscribed { cid, subscribed } → { subscribed } */
+export function ytSetSubscribed(cid: string, subscribed: boolean): Promise<Result<SetSubscribedResult>> {
+  return call<SetSubscribedResult>("yt_set_subscribed", { cid, subscribed });
+}
+
+/** #50 yt_hide_video { vid, hide } → { videos, channels }（本地屏蔽：首页 / 订阅动态不再出现） */
+export function ytHideVideo(vid: string, hide: boolean): Promise<Result<HideVideoResult>> {
+  return call<HideVideoResult>("yt_hide_video", { vid, hide });
+}
+
+/** #51 yt_hide_channel { cid, name?, hide } → { channels }（本地屏蔽整个频道） */
+export function ytHideChannel(cid: string, hide: boolean, name?: string): Promise<Result<HideChannelResult>> {
+  return call<HideChannelResult>("yt_hide_channel", { cid, name, hide });
 }
 
 /** 调试 / 测试用：把任意异常对象规整成 AppError。 */

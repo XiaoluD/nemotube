@@ -515,3 +515,37 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - 订阅页：「198 个订阅频道 · 最新上传按时间混排 · 已加载 30 条」，频道 chips（全部 / 新官场 / 大刘科普 / 鲁社长直播简报…）；点「大刘科普」→「该频道的最新上传 · 已加载 19 条」；
 - 点赞 → 日志 `[yt] set_like ok`；稍后看 → `[yt] add_watch_later ok` + toast「已加入「稍后观看」」；
 - 直连验证：TVHTML5 `FEwhat_to_watch` 首页 20 tiles / 5 continuation，下一页 20 tiles；`FEsubscriptions` 首屏 45 tiles + 207 tabs，下一页 15 tiles。
+
+## 20. 账号内容功能补齐（对齐 MyDouyin 的剩余功能）：媒体库 / 订阅管理 / 本地屏蔽 / SponsorBlock / 字幕翻译 / 直播（2026-12-23）
+
+**背景**：§19 交付账号内容流后，对照 MyDouyin 仍缺 7 项；本轮全部补齐。
+
+**决策**：
+- **后端（`forge.rs / account.rs / enhance.rs / commands.rs / lib.rs`，IPC v1.6，域 J 新增 5 命令）**：
+  - `yt_library_feed{kind, cursor?}`（#47）：TVHTML5 browse `VLWL`（稍后观看）/ `VLLL`（赞过的视频）/ `FEhistory`（观看记录），解析 `tileRenderer`（含 history 的 `thumbnailOverlayResumePlaybackRenderer.percentDurationWatched` → `progress` 0–100），支持 `nextContinuationData` 翻页；未登录 → `AUTH_REQUIRED`；
+  - `yt_account_remove_watch_later{vid}`（#48）：`browse/edit_playlist` `playlistId:"WL"` + `ACTION_REMOVE_VIDEO_BY_VIDEO_ID`；
+  - `yt_set_subscribed{cid, subscribed}`（#49）：`subscription/subscribe|unsubscribe {channelIds:[cid]}`；
+  - `yt_watch_detail` / `yt_channel_page` 出参补 `subscribed` / `liked`（读 TVHTML5 的 `subscribeButtonRenderer.subscribed` / `likeButtonRenderer.likeStatus`）；
+  - `yt_hide_video{vid, hide}`（#50）/ `yt_hide_channel{cid, name?, hide}`（#51）：本地屏蔽落 `youtube-hidden.json`（`{videos:[vid], channels:[{id,name}]}`，视频上限 1000）；`home_feed` / `subs_feed` / 搜索返回前 `filter_hidden`。**TVHTML5 `tileRenderer` 只有频道名没有 `browseId`（`channel_id=""`）**，故 `hide_channel` 允许 `cid` 传空串按 `name` 兜底（存 `{id:"", name}`），`filter_hidden` 按 id 或频道名匹配；
+  - **SponsorBlock**（`yt_enhance_get`）：`GET https://sponsor.ajay.app/api/skipSegments/<sha256(vid)[0..4] 或 vid>?categories=[sponsor,selfpromo,interaction,intro,outro,preview,filler,poi_highlight,music_offtopic]&actionTypes=[skip,mute,poi,full,chapter]`，4s 超时、404 = 无片段、失败保留旧值；解析后缓存；
+  - **字幕翻译**（`yt_captions{vid, lang?, translate?}`，#43 扩展）：`POST clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN`，每批 24 条合并；已是中文（`is_chinese`：含 CJK 且无假名/谚文为主）不翻，返回 `translated:boolean`；
+  - **直播搜索**：`yt_search` / `search_params` 加 `kind="live"` → `params:"EgJAAQ=="`；`TOPIC_CHANNELS` 第 5 个「直播」（`UC4R8DWoMoI7CAwX8_LjQHig`）在首页主题墙展示；
+- **前端**：
+  - `types.ts` / `ipc.ts` 同步 51 命令（`ytLibraryFeed / ytAccountRemoveWatchLater / ytSetSubscribed / ytHideVideo / ytHideChannel`、`ytCaptions(..., translate)`）；
+  - Dock 新增「稍后看」（`sideDock` + `ViewKind "watchlater"`）；`ListPage` 三个账号列表页（稍后观看 / 观看记录带进度 / 赞过的视频）复用新组件 `AccountLib`（滚动加载、刷新、网格、筛选与空态），本机历史 / 本机收藏页顶部加「账号观看记录 / 赞过的视频」切换；
+  - `FeedGrid` 卡片右上 `⋯` 菜单（`vcardx-ops / vcardx-pop`）：稍后观看列表里「从稍后观看移除」；推荐 / 订阅 / 搜索 / 频道页 / 稍后看 / 赞过里「不感兴趣」「不看此频道：{频道名}」（tile 无 `channel_id` 时按名字屏蔽）；点击后从各列表移除 + toast 可「撤销」；
+  - 观看页：频道行「已订阅 / 订阅」胶囊（`ytSetSubscribed`，与频道页/观看页三处状态同步）、「已稍后看 / 稍后看」态、赞态随详情；字幕 HUD 新增「译」键（`capTr`，自动开字幕）+ 字幕层「译为中文」徽标；
+  - **SponsorBlock 前端**：`play-state` 进 `playing/resolving` 时 `ytEnhanceGet(vid,["sb"])` 取片段排序；`yt-time-pos` 命中 `[start,end)` 且未跳过的片段 → `dispatch({type:"skip", ev})` 出 toast（按 `category` 本地化：赞助/片头/片尾/字幕/互动提醒/自身推广/预览/填充/精彩/凑数/会员推广/惊吓…）+ 8s 内可「撤销」（回到原位置、记入 `sbDone` 不重复跳），`store` 内 `seekAbs(end)`；
+  - `CSS`：`content.css` 追加卡片菜单与 `.cap-tr`（全 token，过 tokens.lint）；`Toast.tsx` 补全 SponsorBlock 类别中文名；
+- 契约：`docs/IPC.md` v1.6（51 命令、域 J 说明、`FeedVideo.progress`、`WatchDetail.subscribed/liked`、`ChannelPageResult.subscribed`、`CaptionsResult.translated`），`ipc-contract.test.js` 46→51（⑦.5 白名单文案更新为「前端本地 dispatch」）。
+
+**验收记录（2026-12-23，macOS arm64，打包 69M / codesign valid）**：
+- `scripts/verify.sh` 全绿：kernel 6+9 + contract、ipc-contract（51/51）、nemotube `--lib` 113 passed / 2 ignored（新增 `hidden_channel_name_only_matches_nameless_tiles`、`hidden_filter_drops_videos_and_channels`、`live_search_and_library_bids`、`tv_account_state_fields`、`translate_reply_and_chinese_detection` 等）、tsc、web npm test 8/8、vite build、sync-tokens/sync-icons、tokens.lint、skin-palette 24/24、icons.lint、contract.lint。
+- 真机（pid 3732 → 5229）：
+  - Dock「稍后看」→「稍后观看 · 来自 YouTube 账号 · 已加载 15 条」，卡片 `⋯` →「从稍后观看移除」→ toast + 15→14 + `[yt] remove_watch_later ok`；
+  - 首页卡片 `⋯` → 菜单出现「不感兴趣 / 不看此频道：xxx」（TVHTML5 tile 无 channel_id 按名兜底）：点「不看此频道」→ 卡片消失 + toast「已屏蔽「xxx」，以后不再推荐」+ `[yt] hide_channel cid= hide=true`，`youtube-hidden.json` 落盘；重启后该频道仍被过滤；点 toast「撤销」→ `hide=false` 落盘移除 + toast「已取消屏蔽频道」；「不感兴趣」同理（`[yt] hide_video vid=… hide=true/false`，文件 `videos` 增减）；
+  - 观看页：频道行「已订阅」→ 点击切换「订阅 / 已订阅」+ toast + `[yt] set_subscribed ok`；「稍后看」胶囊变「已稍后看」+ `add_watch_later ok`；字幕「译」→ 英文 cue 变中文 + 「译为中文」徽标；
+  - SponsorBlock：`[yt] sponsorblock vid=eTChBGvqBos segments=1` + toast「已跳过赞助 56s」+「撤销」→ 回原位置且 `sbDone` 不再重复跳；
+  - 搜索「新闻」→ 19 条 → 类型选「直播」→ 20 条直播结果（卡片带「直播」角标、x,xxx 人正在看）；
+  - Dock「历史」→「观看历史 · 来自 YouTube 账号的观看记录·卡片带观看进度·已加载 15 条」，「本机历史」可切回（共 18 条）；Dock「收藏」→「赞过的视频 · 来自 YouTube 账号 · 已加载 15 条」；
+  - 已知限制：TTML 字幕翻译为逐条文本；SponsorBlock 按完整视频时长拉取片段；频道屏蔽按名兜底时同名频道会一并过滤。

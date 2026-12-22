@@ -1,4 +1,4 @@
-//! 45 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
+//! 51 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
 //!
 //! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
 //! **不 throw**：域逻辑全部进 `spawn_blocking`（不阻塞主线程）；**dev（unwind）下 `catch_unwind` 兜底，
@@ -489,7 +489,12 @@ pub async fn yt_search_page(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn yt_watch_detail(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
     let core = state.core.clone();
-    run(move || domain::feed::watch_detail(&domain::effective_proxy(&core), &vid)).await
+    run(move || {
+        let proxy = domain::effective_proxy(&core);
+        let tok = domain::account::try_token(&core).map(|(t, _)| t);
+        domain::feed::watch_detail(&proxy, &vid, tok.as_deref())
+    })
+    .await
 }
 
 /// #42 `yt_channel_page{cid, cursor?}` → 频道页（头部 + 视频网格）
@@ -501,20 +506,24 @@ pub async fn yt_channel_page(
 ) -> Result<Value, Value> {
     let core = state.core.clone();
     run(move || {
-        domain::feed::channel_page(&domain::effective_proxy(&core), &cid, cursor.as_deref())
+        let proxy = domain::effective_proxy(&core);
+        let tok = domain::account::try_token(&core).map(|(t, _)| t);
+        domain::feed::channel_page(&proxy, &cid, cursor.as_deref(), tok.as_deref())
     })
     .await
 }
 
-/// #43 `yt_captions{vid, lang?}` → `{lang, cues:[{t,d,text}]}`（timedtext json3，毫秒）
+/// #43 `yt_captions{vid, lang?, translate?}` → `{lang, cues:[{t,d,text}], translated}`（timedtext json3，毫秒）
 #[tauri::command(rename_all = "snake_case")]
 pub async fn yt_captions(
     state: State<'_, AppState>,
     vid: String,
     lang: Option<String>,
+    translate: Option<bool>,
 ) -> Result<Value, Value> {
     let core = state.core.clone();
-    run(move || domain::feed::captions(&domain::effective_proxy(&core), &vid, lang.as_deref())).await
+    let tr = translate.unwrap_or(false);
+    run(move || domain::feed::captions(&domain::effective_proxy(&core), &vid, lang.as_deref(), tr)).await
 }
 
 /// #44 `yt_set_speed{speed}` → `{speed}`（0.25–4.0）
@@ -535,4 +544,56 @@ pub async fn yt_set_quality(
     let core = state.core.clone();
     let h = if height.is_finite() { height as i64 } else { 0 };
     run(move || domain::player::set_quality(&core, h, pos, paused)).await
+}
+
+// ---------------------------------------------------------------------------
+// J · 账号媒体库 / 订阅管理 / 推荐屏蔽（v1.6 · 对齐 MyDouyin 媒体库与「不感兴趣」）
+// ---------------------------------------------------------------------------
+
+/// #47 `yt_library_feed{kind, cursor?}` → `{items, cursor}`（账号稍后观看 VLWL / 赞过的视频 VLLL / 观看记录 FEhistory）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_library_feed(
+    state: State<'_, AppState>,
+    kind: String,
+    cursor: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::library_feed(&core, &kind, cursor.as_deref())).await
+}
+
+/// #48 `yt_account_remove_watch_later{vid}` → `{removed: true}`（browse/edit_playlist WL ACTION_REMOVE_VIDEO_BY_VIDEO_ID）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_account_remove_watch_later(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::account_remove_watch_later(&core, &vid)).await
+}
+
+/// #49 `yt_set_subscribed{cid, subscribed}` → `{subscribed}`（subscription/subscribe | unsubscribe）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_set_subscribed(
+    state: State<'_, AppState>,
+    cid: String,
+    subscribed: bool,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::set_subscribed(&core, &cid, subscribed)).await
+}
+
+/// #50 `yt_hide_video{vid, hide}` → `{hidden: string[]}`（本地屏蔽，首页/订阅动态不再出现）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_hide_video(state: State<'_, AppState>, vid: String, hide: bool) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::hide_video(&core, &vid, hide)).await
+}
+
+/// #51 `yt_hide_channel{cid, name?, hide}` → `{channels: {id,name}[]}`（本地屏蔽整个频道）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_hide_channel(
+    state: State<'_, AppState>,
+    cid: String,
+    name: Option<String>,
+    hide: bool,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::hide_channel(&core, &cid, name.as_deref(), hide)).await
 }

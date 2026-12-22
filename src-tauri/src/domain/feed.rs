@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use crate::domain::{account, engine, ytapi};
 use crate::error::{codes, AppError};
 use crate::state::Core;
+use crate::store;
 
 const HOME_URL: &str = "https://www.youtube.com/?hl=en&gl=US";
 const API_BASE: &str = "https://www.youtube.com/youtubei/v1/";
@@ -317,6 +318,16 @@ fn tile_item(r: &Value) -> Option<Value> {
             }
         }
     }
+    // 进度（观看记录卡里才有）：`thumbnailOverlayResumePlaybackRenderer.percentDurationWatched`
+    let mut progress = 0i64;
+    if let Some(hdr) = r.pointer("/header/tileHeaderRenderer") {
+        for p in collect(hdr, "thumbnailOverlayResumePlaybackRenderer") {
+            if let Some(n) = p.get("percentDurationWatched").and_then(Value::as_i64) {
+                progress = n.clamp(0, 100);
+            }
+        }
+    }
+
     // 播放量里带 "No views" 之类时也照样展示；发布时间优先取第 3 条
     if published_text.is_empty() && !views_text.is_empty() && views_text.contains("ago") {
         published_text = std::mem::take(&mut views_text);
@@ -331,6 +342,7 @@ fn tile_item(r: &Value) -> Option<Value> {
         "views_text": views_text,
         "published_text": published_text,
         "badge": "",
+        "progress": progress,
     }))
 }
 
@@ -529,6 +541,7 @@ pub fn feed_items(doc: &Value) -> Vec<Value> {
                 "views_text": views_text,
                 "published_text": published_text,
                 "badge": badge_of(r),
+                "progress": 0,
             }));
         }
     }
@@ -553,16 +566,241 @@ fn next_token(doc: &Value) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// 首页推荐：登录态 = 账号个性化（TVHTML5 FEwhat_to_watch，分页 + 刷新去重）；
-// 匿名 = 主题墙交错（音乐 / 新闻 / 课程 / 体育），不再是通用匿名流
+// 推荐屏蔽（不感兴趣 / 不看此频道）与账号媒体库（稍后观看 / 赞过的视频 / 观看记录）
+// 对齐 MyDouyin `hidden.go` / `client.go::LibraryFeed`
 // ---------------------------------------------------------------------------
 
-/// 匿名首页的主题频道（对齐 MyDouyin `ExploreChannels[:4]`；都是官方频道，匿名可读）。
-const TOPIC_CHANNELS: [(&str, &str); 4] = [
+/// 本地屏蔽列表（`<data_root>/youtube-hidden.json`）：首页推荐 / 订阅动态里过滤掉。
+#[derive(Clone, Debug, Default)]
+struct Hidden {
+    videos: Vec<String>,
+    channels: Vec<(String, String)>, // (id, name)
+}
+
+const HIDDEN_MAX_VIDEOS: usize = 1000;
+
+fn hidden_path(core: &Core) -> Option<std::path::PathBuf> {
+    store::safe_join(&core.data_root, "youtube-hidden.json")
+}
+
+fn load_hidden(core: &Core) -> Hidden {
+    let Some(p) = hidden_path(core) else {
+        return Hidden::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return Hidden::default();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return Hidden::default();
+    };
+    let videos = v
+        .get("videos")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let channels = v
+        .get("channels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let id = c.get("id").and_then(Value::as_str)?.to_string();
+                    let name = c.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    Some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Hidden { videos, channels }
+}
+
+fn save_hidden(core: &Core, h: &Hidden) -> Result<(), AppError> {
+    let Some(p) = hidden_path(core) else {
+        return Err(AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, "hidden path invalid"));
+    };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let channels: Vec<Value> = h
+        .channels
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    let body = json!({ "videos": h.videos, "channels": channels });
+    let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".to_string());
+    std::fs::write(&p, text).map_err(|e| AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, format!("save hidden: {e}")))
+}
+
+/// 纯函数：按屏蔽列表过滤卡片（频道 ID 优先；没有 channel_id 时按频道名兜底）。
+fn filter_hidden(h: &Hidden, items: Vec<Value>) -> Vec<Value> {
+    if h.videos.is_empty() && h.channels.is_empty() {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter(|it| {
+            let vid = it.get("vid").and_then(Value::as_str).unwrap_or("");
+            if h.videos.iter().any(|v| v == vid) {
+                return false;
+            }
+            let cid = it.get("channel_id").and_then(Value::as_str).unwrap_or("");
+            let ch = it.get("channel").and_then(Value::as_str).unwrap_or("");
+            !h.channels.iter().any(|(id, name)| {
+                // 有 id 按 id 比；频道名也兜底（TVHTML5 tile 无 channel_id，按名屏蔽）
+                (!id.is_empty() && id == cid) || (!name.is_empty() && name == ch)
+            })
+        })
+        .collect()
+}
+
+fn hidden_values(h: &Hidden) -> Value {
+    let channels: Vec<Value> = h
+        .channels
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    json!({ "videos": h.videos, "channels": channels })
+}
+
+/// 把 `{items, …}` 响应里的 `items` 过一遍屏蔽列表（其它字段原样保留）。
+fn filter_response(mut v: Value, h: &Hidden) -> Value {
+    if h.videos.is_empty() && h.channels.is_empty() {
+        return v;
+    }
+    if let Some(arr) = v.get("items").and_then(Value::as_array).cloned() {
+        v["items"] = json!(filter_hidden(h, arr));
+    }
+    v
+}
+
+/// `yt_hide_video{vid, hide}` → `{hidden: string[]}`：本地屏蔽（hide=false 撤销）。
+pub fn hide_video(core: &Core, vid: &str, hide: bool) -> Result<Value, AppError> {
+    let v = vid.trim();
+    if !crate::domain::url::is_vid(v) {
+        return Err(AppError::with_detail(codes::URL_INVALID, "vid must be 11 chars [A-Za-z0-9_-]"));
+    }
+    let mut h = load_hidden(core);
+    h.videos.retain(|x| x != v);
+    if hide {
+        h.videos.push(v.to_string());
+        if h.videos.len() > HIDDEN_MAX_VIDEOS {
+            let cut = h.videos.len() - HIDDEN_MAX_VIDEOS;
+            h.videos.drain(0..cut);
+        }
+    }
+    save_hidden(core, &h)?;
+    logline!("[yt] hide_video vid={v} hide={hide} total={}", h.videos.len());
+    Ok(hidden_values(&h))
+}
+
+/// `yt_hide_channel{cid, name?, hide}` → `{channels: {id,name}[]}`：本地屏蔽整个频道（hide=false 撤销）。
+/// TVHTML5 卡片只给频道名、不给频道 ID → 允许 `cid` 为空、按 `name` 兜底屏蔽（存 `(id:"", name)`）。
+pub fn hide_channel(core: &Core, cid: &str, name: Option<&str>, hide: bool) -> Result<Value, AppError> {
+    let c = cid.trim();
+    let nm = name.map(str::trim).unwrap_or("");
+    if c.is_empty() {
+        if nm.is_empty() {
+            return Err(AppError::with_detail(codes::URL_INVALID, "cid or name is required"));
+        }
+    } else if !is_channel_id(c) {
+        return Err(AppError::with_detail(codes::URL_INVALID, "cid must be UC + 22 chars"));
+    }
+    let mut h = load_hidden(core);
+    let same = |id: &str, n: &str| (!c.is_empty() && id == c) || (!nm.is_empty() && n == nm);
+    let old_name = h
+        .channels
+        .iter()
+        .find(|(id, n)| same(id, n))
+        .map(|(_, n)| n.clone())
+        .unwrap_or_default();
+    h.channels.retain(|(id, n)| !same(id, n));
+    if hide {
+        let n = if !nm.is_empty() { nm.to_string() } else { old_name };
+        h.channels.push((c.to_string(), n));
+    }
+    save_hidden(core, &h)?;
+    logline!("[yt] hide_channel cid={c} hide={hide} total={}", h.channels.len());
+    let channels: Vec<Value> = h.channels.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
+    Ok(json!({ "channels": channels }))
+}
+
+fn is_channel_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 24 && b.starts_with(b"UC") && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+}
+
+/// 账号媒体库的 browseId（对齐 MyDouyin `types.go` 常量）。
+fn library_bid(kind: &str) -> Option<&'static str> {
+    match kind {
+        "watch_later" => Some("VLWL"),
+        "liked" => Some("VLLL"),
+        "history" => Some("FEhistory"),
+        _ => None,
+    }
+}
+
+/// `yt_library_feed{kind, cursor?}` → `{items, cursor}`：TVHTML5 读账号的
+/// 稍后观看（`VLWL`）/ 赞过的视频（`VLLL`）/ 观看记录（`FEhistory`）；需登录。
+/// 观看记录卡带 `progress`（0–100）。
+pub fn library_feed(core: &Core, kind: &str, cursor: Option<&str>) -> Result<Value, AppError> {
+    let Some(bid) = library_bid(kind.trim()) else {
+        return Err(AppError::with_detail(codes::URL_INVALID, "kind must be watch_later|liked|history"));
+    };
+    let Some((token, proxy)) = account::try_token(core) else {
+        return Err(AppError::with_detail(codes::AUTH_REQUIRED, "library needs login"));
+    };
+    let cur = cursor.unwrap_or("").trim();
+    let body = if cur.is_empty() {
+        json!({ "browseId": bid })
+    } else {
+        json!({ "continuation": cur })
+    };
+    let doc = ytapi::tv_json(&proxy, &token, "browse", &body, Duration::from_secs(20))?;
+    let items = feed_items(&doc);
+    let cont = tv_cont(&doc).unwrap_or_default();
+    Ok(json!({ "items": items, "cursor": cont }))
+}
+
+/// TVHTML5 响应里该频道是否已订阅（`subscribeButtonRenderer{subscribed, channelId}`）。
+fn tv_subscribed(doc: &Value, cid: &str) -> bool {
+    if cid.is_empty() {
+        return false;
+    }
+    for b in collect(doc, "subscribeButtonRenderer") {
+        if b.get("channelId").and_then(Value::as_str) == Some(cid) {
+            return b.get("subscribed").and_then(Value::as_bool).unwrap_or(false);
+        }
+    }
+    false
+}
+
+/// TVHTML5 响应里该视频是否已点赞（`likeButtonRenderer{target.videoId, likeStatus}`）。
+fn tv_liked(doc: &Value, vid: &str) -> bool {
+    for b in collect(doc, "likeButtonRenderer") {
+        if b.pointer("/target/videoId").and_then(Value::as_str) == Some(vid) {
+            return b.get("likeStatus").and_then(Value::as_str) == Some("LIKE");
+        }
+    }
+    false
+}
+
+/// 标量显示用的频道 ID 校验（`UC` + 22 位）。
+pub fn is_uc(cid: &str) -> bool {
+    is_channel_id(cid.trim())
+}
+
+// ---------------------------------------------------------------------------
+// 首页推荐：登录态 = 账号个性化（TVHTML5 FEwhat_to_watch，分页 + 刷新去重）；
+// 匿名 = 主题墙交错（音乐 / 新闻 / 课程 / 体育 / 直播），不再是通用匿名流
+// ---------------------------------------------------------------------------
+
+/// 匿名首页的主题频道（对齐 MyDouyin `ExploreChannels[:5]`；都是官方频道，匿名可读）。
+const TOPIC_CHANNELS: [(&str, &str); 5] = [
     ("音乐", "UC-9-kyTW8ZkZNDHQJ6FgpwQ"),
     ("新闻", "UCYfdidRxbB8Qhf0Nx7ioOYw"),
     ("课程", "UCtFRv9O2AHqOZjjynzrv-xg"),
     ("体育", "UCEgdi0XIXXZ-qJOFPf4JSKw"),
+    ("直播", "UC4R8DWoMoI7CAwX8_LjQHig"),
 ];
 
 const HOME_KEEP_SEEN: usize = 400;
@@ -755,9 +993,10 @@ pub fn home_feed(core: &Core, cursor: Option<&str>) -> Result<Value, AppError> {
         .unwrap_or("anon")
         .to_string();
     home_seen_reset(&acct);
+    let hidden = load_hidden(core);
     if let Some((token, proxy)) = account::try_token(core) {
         match account_home(&token, &proxy, &cur) {
-            Ok(v) => return Ok(v),
+            Ok(v) => return Ok(filter_response(v, &hidden)),
             Err(e) => {
                 eprintln!("[yt] home account feed failed code={} detail={} -> fallback", e.code, e.detail.as_deref().unwrap_or(""));
             }
@@ -767,7 +1006,7 @@ pub fn home_feed(core: &Core, cursor: Option<&str>) -> Result<Value, AppError> {
         return Ok(json!({ "items": [], "cursor": "", "source": "topic" }));
     }
     let proxy = crate::domain::effective_proxy(core);
-    topic_wall(&proxy)
+    Ok(filter_response(topic_wall(&proxy)?, &hidden))
 }
 
 /// 账号订阅动态：TVHTML5 `browse FEsubscriptions`（所有已订阅频道按时间倒序混排；最新在前）
@@ -794,6 +1033,8 @@ pub fn subs_feed(core: &Core, cursor: Option<&str>, params: Option<&str>) -> Res
     drop_ranked_shelves(&mut doc);
     let items = feed_items(&doc);
     let cont = tv_cont(&doc).unwrap_or_default();
+    let hidden = load_hidden(core);
+    let items = filter_hidden(&hidden, items);
     Ok(json!({ "items": items, "cursor": cont, "channels": channels }))
 }
 
@@ -834,6 +1075,10 @@ fn pb_bytes(field: u32, payload: &[u8]) -> Vec<u8> {
 /// filter 内 `field 1 = upload`（1 小时 2 今天 3 本周 4 本月 5 今年）、`field 2 = kind`（1 视频 2 频道 3 播放列表）、
 /// `field 3 = duration`（1 短 2 长）。与 YouTube 网页的已知常量逐字节一致（见单测）。
 pub fn search_params(sort: Option<&str>, upload: Option<&str>, kind: Option<&str>) -> String {
+    // 「直播」筛选：YouTube 的固定 params（只留直播，不带别的筛选）；对齐 MyDouyin `SearchLive`
+    if kind == Some("live") {
+        return "EgJAAQ==".to_string();
+    }
     let sort_v = match sort.unwrap_or("") {
         "rating" => 1,
         "date" => 2,
@@ -957,7 +1202,8 @@ fn parse_player_meta(player: &Value) -> (i64, Vec<i64>, Vec<Value>) {
 }
 
 /// watch 页详情 → 一个信封（前端一次请求够整页用）。
-pub fn watch_detail(proxy: &str, vid: &str) -> Result<Value, AppError> {
+/// `token` 非空（已登录）：再走一次 TVHTML5 `next` 带账号态，补 `subscribed` / `liked`（可选增强，失败不报错）。
+pub fn watch_detail(proxy: &str, vid: &str, token: Option<&str>) -> Result<Value, AppError> {
     let next = innertube(proxy, "next", json!({ "videoId": vid }))?;
     let player = innertube(
         proxy,
@@ -1067,6 +1313,27 @@ pub fn watch_detail(proxy: &str, vid: &str) -> Result<Value, AppError> {
             .unwrap_or(0);
     }
 
+    // 登录态：TVHTML5 `next` 给账号态（已订阅 / 已点赞；可选增强，失败不报错）
+    let mut subscribed = false;
+    let mut liked = false;
+    let mut tv_likes: Option<i64> = None;
+    if let Some(tok) = token.filter(|t| !t.is_empty()) {
+        if let Ok(tv) = ytapi::tv_json(proxy, tok, "next", &json!({ "videoId": vid }), Duration::from_secs(12)) {
+            subscribed = tv_subscribed(&tv, &channel_id);
+            liked = tv_liked(&tv, vid);
+            for b in collect(&tv, "likeButtonRenderer") {
+                if b.pointer("/target/videoId").and_then(Value::as_str) == Some(vid) {
+                    if let Some(n) = b.get("likeCount").and_then(Value::as_i64) {
+                        tv_likes = Some(n);
+                    }
+                }
+            }
+        }
+    }
+    if likes.is_none() {
+        likes = tv_likes;
+    }
+
     Ok(json!({
         "vid": vid,
         "title": title,
@@ -1080,6 +1347,8 @@ pub fn watch_detail(proxy: &str, vid: &str) -> Result<Value, AppError> {
         "description": description,
         "likes": likes,
         "likes_text": likes_text,
+        "subscribed": subscribed,
+        "liked": liked,
         "duration": duration,
         "heights": heights,
         "captions": captions,
@@ -1091,8 +1360,9 @@ pub fn watch_detail(proxy: &str, vid: &str) -> Result<Value, AppError> {
 // 频道页
 // ---------------------------------------------------------------------------
 
-/// 频道页 → `{ id, name, handle, avatar, banner, subs_text, videos_text, description, items, cursor }`。
-pub fn channel_page(proxy: &str, cid: &str, cursor: Option<&str>) -> Result<Value, AppError> {
+/// 频道页 → `{ id, name, handle, avatar, banner, subs_text, videos_text, description, items, cursor, subscribed }`。
+/// `token` 非空（已登录）且第一页：再走一次 TVHTML5 `browse{cid}` 读订阅状态（对齐 MyDouyin `Channel`）。
+pub fn channel_page(proxy: &str, cid: &str, cursor: Option<&str>, token: Option<&str>) -> Result<Value, AppError> {
     let cid = cid.trim();
     if cid.is_empty() {
         return Err(AppError::with_detail(codes::URL_INVALID, "cid is empty"));
@@ -1129,6 +1399,14 @@ pub fn channel_page(proxy: &str, cid: &str, cursor: Option<&str>) -> Result<Valu
     let subs_text = hdr.map(|h| ptr_text(h, "/subscriberCountText")).unwrap_or_default();
     let videos_text = hdr.map(|h| ptr_text(h, "/videosCountText")).unwrap_or_default();
     let description = hdr.map(|h| ptr_text(h, "/description")).unwrap_or_default();
+    let mut subscribed = false;
+    if cursor.filter(|c| !c.is_empty()).is_none() {
+        if let Some(tok) = token.filter(|t| !t.is_empty()) {
+            if let Ok(tv) = ytapi::tv_json(proxy, tok, "browse", &json!({ "browseId": cid }), Duration::from_secs(15)) {
+                subscribed = tv_subscribed(&tv, cid);
+            }
+        }
+    }
     let items = feed_items(&doc);
     Ok(json!({
         "id": cid,
@@ -1139,18 +1417,113 @@ pub fn channel_page(proxy: &str, cid: &str, cursor: Option<&str>) -> Result<Valu
         "subs_text": subs_text,
         "videos_text": videos_text,
         "description": description,
+        "subscribed": subscribed,
         "items": items,
         "cursor": next_token(&doc),
     }))
 }
 
 // ---------------------------------------------------------------------------
-// 字幕（timedtext json3）
+// 字幕（timedtext json3）+ 字幕翻译（对齐 MyDouyin `translate.go`：clients5 批量 POST）
 // ---------------------------------------------------------------------------
+
+/// 已是中文（大部分汉字、无假名/谚文）→ 不用翻。
+fn is_chinese(s: &str) -> bool {
+    let mut han = 0usize;
+    let mut other = 0usize;
+    for r in s.chars() {
+        let c = r as u32;
+        if (0x3040..=0x30ff).contains(&c) || (0xac00..=0xd7af).contains(&c) {
+            return false; // 假名 / 谚文
+        }
+        if (0x4e00..=0x9fff).contains(&c) {
+            han += 1;
+        } else if r.is_alphanumeric() {
+            other += 1;
+        }
+    }
+    han > 0 && han * 2 >= han + other
+}
+
+/// www-form-urlencoded 的值编码（unreserved 保留，其余 UTF-8 字节 %XX）。
+pub(crate) fn form_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 解析 clients5 批量翻译回包：`[["你好","en"],["世界","en"]]` → `["你好","世界"]`。
+/// 形状不符 / 条数对不上 → `None`（调用方保留原文）。
+fn parse_clients5(body: &str, n: usize) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let arr = v.as_array()?;
+    if arr.len() != n {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n);
+    for it in arr {
+        let s = match it {
+            Value::Array(a) => a.first().and_then(Value::as_str).unwrap_or(""),
+            Value::String(s) => s.as_str(),
+            _ => "",
+        };
+        out.push(s.trim().to_string());
+    }
+    Some(out)
+}
+
+/// 批量把文本翻成中文（clients5 端点；每批 ≤24 条，最多 3 批并发；失败保留原文）。
+fn translate_texts(proxy: &str, texts: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = texts.to_vec();
+    const BATCH: usize = 24;
+    const MAX_BATCHES: usize = 8;
+    let url = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN";
+    let batches: Vec<(usize, usize)> = (0..texts.len())
+        .step_by(BATCH)
+        .take(MAX_BATCHES)
+        .map(|s| (s, (s + BATCH).min(texts.len())))
+        .collect();
+    let results: Vec<(usize, Option<Vec<String>>)> = std::thread::scope(|sc| {
+        let mut hs = Vec::new();
+        for (s, e) in batches {
+            let chunk: Vec<&String> = texts[s..e].iter().collect();
+            hs.push(sc.spawn(move || {
+                let body = chunk.iter().map(|t| format!("q={}", form_encode(t))).collect::<Vec<_>>().join("&");
+                let hdrs = [
+                    ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8".to_string()),
+                    ("User-Agent", engine::DIRECT_UA.to_string()),
+                ];
+                let res = ytapi::curl_json("POST", url, &hdrs, Some(&body), proxy, Duration::from_secs(12))
+                    .ok()
+                    .filter(|r| r.status == 200)
+                    .and_then(|r| parse_clients5(&r.body, chunk.len()));
+                (s, res)
+            }));
+        }
+        hs.into_iter().map(|h| h.join().unwrap_or((0, None))).collect()
+    });
+    for (s, res) in results {
+        if let Some(tr) = res {
+            for (i, t) in tr.into_iter().enumerate() {
+                if !t.is_empty() && s + i < out.len() {
+                    out[s + i] = t;
+                }
+            }
+        }
+    }
+    out
+}
 
 /// 取一条字幕轨的定时文本：优先 `lang`，否则 zh-Hans → zh → en → 第一条。
 /// 返回 `{ lang, cues: [{ t, d, text }] }`（`t`/`d` 毫秒）。
-pub fn captions(proxy: &str, vid: &str, lang: Option<&str>) -> Result<Value, AppError> {
+/// `translate=true`：把非中文的字幕句批量翻成中文，替换 `text`（失败保留原文），`translated` 表示是否真的翻了。
+pub fn captions(proxy: &str, vid: &str, lang: Option<&str>, translate: bool) -> Result<Value, AppError> {
     let player = innertube(
         proxy,
         "player",
@@ -1223,7 +1596,41 @@ pub fn captions(proxy: &str, vid: &str, lang: Option<&str>) -> Result<Value, App
             cues.push(json!({ "t": t, "d": d, "text": text }));
         }
     }
-    Ok(json!({ "lang": picked_lang, "cues": cues }))
+    let mut translated = false;
+    if translate && !cues.is_empty() {
+        // 去重后批量翻（同一句重复出现只翻一次）
+        let mut uniq: Vec<String> = Vec::new();
+        let mut idx: Vec<usize> = Vec::with_capacity(cues.len());
+        for c in &cues {
+            let t = c.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if t.is_empty() || is_chinese(&t) {
+                idx.push(usize::MAX);
+                continue;
+            }
+            match uniq.iter().position(|u| u == &t) {
+                Some(p) => idx.push(p),
+                None => {
+                    uniq.push(t);
+                    idx.push(uniq.len() - 1);
+                }
+            }
+        }
+        if !uniq.is_empty() {
+            let tr = translate_texts(proxy, &uniq);
+            for (i, c) in cues.iter_mut().enumerate() {
+                let k = idx[i];
+                if k != usize::MAX {
+                    if let Some(t) = tr.get(k) {
+                        if !t.is_empty() && t != &uniq[k] {
+                            c["text"] = json!(t);
+                            translated = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!({ "lang": picked_lang, "cues": cues, "translated": translated }))
 }
 
 #[cfg(test)]
@@ -1380,5 +1787,70 @@ mod tests {
         assert!(got.contains(&&json!(1)));
         assert!(got.contains(&&json!(2)));
         assert!(got.contains(&&json!(3)));
+    }
+
+    #[test]
+    fn live_search_and_library_bids() {
+        assert_eq!(search_params(Some("views"), None, Some("live")), "EgJAAQ==");
+        assert_eq!(library_bid("watch_later"), Some("VLWL"));
+        assert_eq!(library_bid("liked"), Some("VLLL"));
+        assert_eq!(library_bid("history"), Some("FEhistory"));
+        assert_eq!(library_bid("nope"), None);
+    }
+
+    #[test]
+    fn tv_account_state_fields() {
+        let doc = json!({
+            "a": {"subscribeButtonRenderer": {"channelId": "UC1234567890123456789012", "subscribed": true}},
+            "b": {"likeButtonRenderer": {"target": {"videoId": "dQw4w9WgXcQ"}, "likeStatus": "LIKE"}},
+            "c": {"likeButtonRenderer": {"target": {"videoId": "aaaaaaaaaaa"}, "likeStatus": "DISLIKE"}}
+        });
+        assert!(tv_subscribed(&doc, "UC1234567890123456789012"));
+        assert!(!tv_subscribed(&doc, "UCother"));
+        assert!(tv_liked(&doc, "dQw4w9WgXcQ"));
+        assert!(!tv_liked(&doc, "aaaaaaaaaaa"));
+        assert!(is_uc("UC1234567890123456789012"));
+        assert!(!is_uc("VLWL"));
+    }
+
+    #[test]
+    fn hidden_filter_drops_videos_and_channels() {
+        let h = Hidden {
+            videos: vec!["dQw4w9WgXcQ".to_string()],
+            channels: vec![("UC1234567890123456789012".to_string(), "不看".to_string())],
+        };
+        let items = vec![
+            json!({"vid": "dQw4w9WgXcQ", "channel_id": "UCaaa", "channel": "A"}),
+            json!({"vid": "aaaaaaaaaaa", "channel_id": "UC1234567890123456789012", "channel": "不看"}),
+            json!({"vid": "bbbbbbbbbbb", "channel_id": "", "channel": "不看"}),
+            json!({"vid": "ccccccccccc", "channel_id": "UCccc", "channel": "C"}),
+        ];
+        let kept = filter_hidden(&h, items);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["vid"], "ccccccccccc");
+    }
+
+    #[test]
+    fn hidden_channel_name_only_matches_nameless_tiles() {
+        let h = Hidden { videos: vec![], channels: vec![(String::new(), "某频道".to_string())] };
+        let items = vec![
+            json!({"vid": "aaaaaaaaaaa", "channel_id": "", "channel": "某频道"}),
+            json!({"vid": "bbbbbbbbbbb", "channel_id": "", "channel": "别的"}),
+        ];
+        let kept = filter_hidden(&h, items);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["vid"], "bbbbbbbbbbb");
+        assert_eq!(hidden_values(&h)["channels"][0]["name"], "某频道");
+    }
+
+    #[test]
+    fn translate_reply_and_chinese_detection() {
+        assert!(is_chinese("你好世界"));
+        assert!(!is_chinese("hello world"));
+        assert!(!is_chinese("こんにちは世界"));
+        let tr = parse_clients5(r#"[["你好世界","en"],["这是测试","en"]]"#, 2).unwrap();
+        assert_eq!(tr, vec!["你好世界".to_string(), "这是测试".to_string()]);
+        assert!(parse_clients5(r#"[["only one","en"]]"#, 2).is_none(), "条数对不上要拒");
+        assert!(parse_clients5("not json", 1).is_none());
     }
 }

@@ -18,11 +18,13 @@ import type {
   AppError,
   AppIcon,
   AuthAccount,
+  LibraryKind,
   ListVideosArgs,
   PlayStateEvent,
   RefreshSourceResult,
   Result,
   ShellSettings,
+  SkipSegment,
   Source,
   TubeSettings,
   ViewMode,
@@ -83,6 +85,8 @@ export interface Actions {
   openSubs(): void;
   openHistory(): void;
   openFavorites(): void;
+  /** 稍后观看（YouTube 账号 VLWL） */
+  openWatchLater(): void;
   openSearch(): void;
   goBack(): void;
   leaveWatch(): void;
@@ -105,6 +109,17 @@ export interface Actions {
   setQuality(height: number): Promise<void>;
   toggleLike(vid: string): Promise<void>;
   addWatchLater(vid: string): Promise<void>;
+  /** 从账号「稍后观看」移除（WL ACTION_REMOVE_VIDEO_BY_VIDEO_ID） */
+  removeWatchLater(vid: string): Promise<void>;
+  /** 订阅 / 取消订阅频道（需登录；未登录引导去登录） */
+  toggleSubscribe(cid: string, current?: boolean): Promise<void>;
+  /** 账号媒体库（稍后观看 / 赞过的视频 / 观看记录） */
+  loadLib(kind: LibraryKind, append?: boolean): Promise<void>;
+  libMore(): Promise<void>;
+  /** 推荐「不感兴趣」：本地屏蔽该视频（首页 / 订阅动态不再出现；可撤销） */
+  hideVideo(vid: string): Promise<void>;
+  /** 推荐「不看此频道」：本地屏蔽整个频道（可撤销） */
+  hideChannel(cid: string, name?: string): Promise<void>;
 
   /* 播放 */
   playVideo(t: PlayTargetInfo): Promise<void>;
@@ -212,6 +227,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let searchSeq = 0;
   let chanSeq = 0;
   let watchSeq = 0;
+  /** SponsorBlock：当前 vid 的跳段表 + 已跳过的段（undo 后不再自动跳回同一段） */
+  let sbVid = "";
+  let sbSegs: SkipSegment[] = [];
+  const sbDone = new Set<string>();
   let refreshingAll = false;
   let autoplayTimer: number | null = null;
   /** 最近一次 startPlay 的目标（重播用；play/prepare 会把 state 里的 target 清空，只有 error 才写回） */
@@ -600,6 +619,56 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     }
   };
 
+  /* ────────────── 账号媒体库（VLWL / VLLL / FEhistory） ────────────── */
+
+  const loadLib = async (kind: LibraryKind, append = false): Promise<void> => {
+    const cur = get();
+    if (append && (!cur.lib.cursor || cur.lib.kind !== kind)) return;
+    const seq = ++libSeq;
+    dispatch({ type: "lib/start", kind, append });
+    const r = await api.ytLibraryFeed({ kind, cursor: append ? cur.lib.cursor : undefined });
+    if (seq !== libSeq) return;
+    if (r.ok) dispatch({ type: "lib/ok", items: r.value.items, cursor: r.value.cursor ?? "", append });
+    else dispatch({ type: "lib/err", error: r.error, append });
+  };
+
+  /* ────────────── SponsorBlock（增强层 yt_enhance_get 拉段 + 到点自动跳过） ────────────── */
+
+  const loadEnhance = async (vid: string): Promise<void> => {
+    if (!vid || vid === sbVid) return;
+    sbVid = vid;
+    sbSegs = [];
+    sbDone.clear();
+    const r = await api.ytEnhanceGet(vid, ["sb"]);
+    if (!r.ok || sbVid !== vid) return;
+    const list = (r.value.sb ?? []).filter((x) => x && x.e > x.s && (!x.action || x.action === "skip"));
+    sbSegs = list.sort((a, b) => a.s - b.s);
+  };
+
+  const clearSkipLater = (ev: { vid: string; category: string; from: number; to: number }): void => {
+    window.setTimeout(() => {
+      const cur = stateRef.current.skip;
+      if (cur && cur.vid === ev.vid && cur.to === ev.to && cur.from === ev.from) dispatch({ type: "skip", ev: null });
+    }, 8000);
+  };
+
+  const maybeSkip = (vid: string, pos: number): void => {
+    if (!sbSegs.length || sbVid !== vid) return;
+    const cur = get();
+    if (cur.play.vid !== vid || cur.play.phase !== "playing") return;
+    for (const seg of sbSegs) {
+      if (pos < seg.s || pos >= seg.e) continue;
+      const key = `${vid}:${seg.s}:${seg.e}`;
+      if (sbDone.has(key)) continue;
+      sbDone.add(key);
+      const ev = { vid, category: seg.category, from: seg.s, to: seg.e };
+      dispatch({ type: "skip", ev });
+      clearSkipLater(ev);
+      void seekAbs(seg.e, true);
+      return;
+    }
+  };
+
   /* ────────────── 连播（P01 §02：eof 后停在结尾 3 秒 toast → 自动播下一条） ────────────── */
 
   const handleEnded = (): void => {
@@ -666,12 +735,16 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       }
       if ((ev.phase === "playing" || ev.phase === "resolving") && ev.vid) {
         void loadWatchDetail(ev.vid);
+        void loadEnhance(ev.vid);
       }
     },
 
     "yt-time-pos": (ev) => {
       // playGuards：拖动进度条（scrubbing）期间丢弃在途的 4Hz 回写
-      if (!shouldDropTimePos(scrubbing.current)) dispatch({ type: "play/timepos", ev });
+      if (!shouldDropTimePos(scrubbing.current)) {
+        dispatch({ type: "play/timepos", ev });
+        maybeSkip(ev.vid, ev.pos);
+      }
     },
 
     "yt-error": (ev) => {
@@ -831,12 +904,21 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("history");
+      if (get().auth.logged_in) void loadLib("history", false);
     },
 
     openFavorites: () => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("favorites");
+      if (get().auth.logged_in) void loadLib("liked", false);
+    },
+
+    openWatchLater: () => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "list", back: null });
+      actions.selectView("watchlater");
+      if (get().auth.logged_in) void loadLib("watch_later", false);
     },
 
     openSearch: () => {
@@ -990,6 +1072,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     toggleLike: async (vid) => {
+      if (!get().auth.logged_in) {
+        toast("需要先登录 YouTube 账号", { kind: "error", actionLabel: "去登录", onAction: () => actions.openSettings("account") });
+        return;
+      }
       const liked = get().watch.liked;
       const r = await api.ytAccountSetLike(vid, !liked);
       if (!r.ok) {
@@ -1001,12 +1087,95 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     addWatchLater: async (vid) => {
+      if (!get().auth.logged_in) {
+        toast("需要先登录 YouTube 账号", { kind: "error", actionLabel: "去登录", onAction: () => actions.openSettings("account") });
+        return;
+      }
       const r = await api.ytAccountAddWatchLater(vid);
       if (!r.ok) {
         toast(errorToastText(r.error), { kind: "error" });
         return;
       }
+      if (get().watch.vid === vid) dispatch({ type: "watch/ui", patch: { addedWL: true } });
       toast("已加入「稍后观看」（YouTube）", { kind: "ok" });
+      if (get().lib.kind === "watch_later") void loadLib("watch_later", false);
+    },
+
+    removeWatchLater: async (vid) => {
+      const r = await api.ytAccountRemoveWatchLater(vid);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      dispatch({ type: "lib/remove", vid });
+      if (get().watch.vid === vid) dispatch({ type: "watch/ui", patch: { addedWL: false } });
+      toast("已从「稍后观看」移除", { kind: "ok" });
+    },
+
+    toggleSubscribe: async (cid, current) => {
+      if (!cid) return;
+      if (!get().auth.logged_in) {
+        toast("需要先登录 YouTube 账号", { kind: "error", actionLabel: "去登录", onAction: () => actions.openSettings("account") });
+        return;
+      }
+      const cur = get();
+      const isCur = cur.watch.detail?.channel_id === cid ? cur.watch.subscribed : cur.ytchannel.cid === cid ? cur.ytchannel.subscribed : !!current;
+      const next = !isCur;
+      const r = await api.ytSetSubscribed(cid, next);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      const applied = typeof r.value.subscribed === "boolean" ? r.value.subscribed : next;
+      const after = get();
+      if (after.watch.detail?.channel_id === cid) dispatch({ type: "watch/ui", patch: { subscribed: applied } });
+      if (after.ytchannel.cid === cid) dispatch({ type: "channel/sub", subscribed: applied });
+      toast(applied ? "已订阅该频道" : "已取消订阅", { kind: "ok" });
+    },
+
+    loadLib,
+    libMore: async () => {
+      const l = get().lib;
+      if (!l.kind) return;
+      await loadLib(l.kind, true);
+    },
+
+    hideVideo: async (vid) => {
+      const r = await api.ytHideVideo(vid, true);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      dispatch({ type: "feed/hide", vid });
+      toast("已标记「不感兴趣」，以后不再推荐", {
+        kind: "ok",
+        actionLabel: "撤销",
+        onAction: () => {
+          void api.ytHideVideo(vid, false).then((x) => {
+            if (x.ok) toast("已撤销「不感兴趣」", { kind: "ok" });
+          });
+        },
+      });
+    },
+
+    hideChannel: async (cid, name) => {
+      if (!cid && !name) return;
+      const r = await api.ytHideChannel(cid, true, name);
+      if (!r.ok) {
+        toast(errorToastText(r.error), { kind: "error" });
+        return;
+      }
+      dispatch({ type: "feed/hide", cid, name });
+      const label = name ? `「${name}」` : "该频道";
+      toast(`已屏蔽${label}，以后不再推荐`, {
+        kind: "ok",
+        actionLabel: "撤销",
+        onAction: () => {
+          void api.ytHideChannel(cid, false, name).then((x) => {
+            if (x.ok) toast("已取消屏蔽频道", { kind: "ok" });
+          });
+        },
+      });
     },
 
     setViewMode: (mode) => {
@@ -1113,7 +1282,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     cancelAutoplay,
 
     undoSkip: (from) => {
+      const ev = get().skip;
+      if (ev) sbDone.add(`${ev.vid}:${ev.from}:${ev.to}`);
       dispatch({ type: "skip", ev: null });
+      dispatch({ type: "play/pos", pos: from });
       void api.ytSeek(from);
       toast("已恢复到跳过前的位置");
     },

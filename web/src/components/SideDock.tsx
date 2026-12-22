@@ -1,11 +1,11 @@
-// SideDock：左侧浮动 Dock（MyDouyin 式）—— 首页 / 订阅 / 搜索 / 历史 / 收藏 + 沉底设置
+// SideDock：左侧浮动 Dock（MyDouyin 式）—— 首页 / 订阅 / 搜索 / 历史 / 收藏 / 稍后看 + 沉底设置
 // 契约：图标 + 11px 文字上下排；`.on` + aria-current="page"；设置键是开关型（.on + aria-pressed）。
 // 不叫 vrail、不用 vbtn（contract.lint 规则 1 只管 Vrail.tsx，这里是全新组件）。
 import { Icon, type IconName } from "./Icon";
 import { useStore } from "../store/store";
 import { Avatar } from "./FeedGrid";
 
-type NavKey = "home" | "subs" | "search" | "history" | "favorites";
+type NavKey = "home" | "subs" | "search" | "history" | "favorites" | "watchlater";
 
 export function SideDock() {
   const { state, actions } = useStore();
@@ -14,7 +14,8 @@ export function SideDock() {
   let active: NavKey | null = null;
   if (ui.page === "home") active = "home";
   else if (ui.page === "search") active = "search";
-  else if (onList) active = view === "history" ? "history" : view === "favorites" ? "favorites" : "subs";
+  else if (onList)
+    active = view === "history" ? "history" : view === "favorites" ? "favorites" : view === "watchlater" ? "watchlater" : "subs";
 
   const items: { key: NavKey; icon: IconName; label: string; go: () => void }[] = [
     { key: "home", icon: "home", label: "首页", go: () => actions.openHome() },
@@ -22,6 +23,7 @@ export function SideDock() {
     { key: "search", icon: "search", label: "搜索", go: () => actions.openSearch() },
     { key: "history", icon: "history", label: "历史", go: () => actions.openHistory() },
     { key: "favorites", icon: "star", label: "收藏", go: () => actions.openFavorites() },
+    { key: "watchlater", icon: "clock", label: "稍后看", go: () => actions.openWatchLater() },
   ];
 
   const settingsOn = ui.settingsTab !== null;

@@ -2,13 +2,13 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.4 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；**v1.4 = 内容发现域 I**：+7 命令（首页 / 搜索页 / watch 详情 / 频道页 / 字幕 / 倍速 / 画质），评论两条改真实现（入参出参不变），见 §8） |
+| 版本 | **v1.6 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；v1.4 = 内容发现域 I；v1.5 = 登录态内容流；**v1.6 = 域 J 账号媒体库 / 订阅管理 / 推荐屏蔽**：+5 命令（#47–#51）+ SponsorBlock 真拉取 + 字幕中文翻译，见 §8） |
 | 地位 | 命令名 / 入参 / 出参 / 事件 / 错误码的**唯一清单**。开发公约 §3.2 指向本文；plan §3.8、设计报告 v2 §8.3、P01 §05 与本文冲突的，**以本文为准** |
 | 来源 | plan §3.8 + 报告 v2 §8.3 + P01 定稿 v0.2（22 控件）+ 2026-12-22 拍板（见 `DECISIONS.md` D-01…D-17）；v1.1 追加 = D-19（账号域 + 双引擎 + 评论，`DECISIONS.md` §8） |
 | 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
 | 维护 | owner：Sean。加/改命令 = 改本文 + `web/src/core/ipc.ts` + `src-tauri/src/commands.rs` + `tools/test/ipc-contract.test.js`，四处缺一不可 |
 
-**规模：46 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
+**规模：51 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
 
 | 域 | 命令数 | 版本 |
 |---|---|---|
@@ -21,6 +21,7 @@
 | **G 账号（TV OAuth · 标准档）** | **8** | **v1.1** |
 | **H 评论（只读）** | **2** | **v1.1** |
 | **I 内容发现（直连 InnerTube）** | **7** | **v1.4** |
+| **J 账号媒体库 / 订阅管理 / 推荐屏蔽** | **5** | **v1.6** |
 
 ---
 
@@ -43,7 +44,7 @@
 
 ---
 
-## 2. 命令全表（46）
+## 2. 命令全表（51）
 
 > 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
 
@@ -166,10 +167,10 @@
 | # | 命令 | 入参 | 出参 | 控件 | 备注 |
 |---|---|---|---|---|---|
 | 39 | `yt_home_feed` | `{ cursor?: string }` | `{ items: FeedVideo[], cursor: string, source: "account"\|"topic" }` | 首页推荐网格 | 已登录：TVHTML5 `browse FEwhat_to_watch`（Bearer）→ 个性化推荐（`tileRenderer` / `compactVideoRenderer` 都解析）+ 刷新去重（记住最近 400 条与最远翻页点，刷新给没看过的）+ `cursor` 接着翻；未登录：音乐 / 新闻 / 课程 / 体育 4 个主题频道交错；无条目 → `NETWORK` |
-| 40 | `yt_search_page` | `{ q: string, sort?: "rating"\|"date"\|"views", upload?: "hour"\|"today"\|"week"\|"month"\|"year", kind?: "video"\|"channel"\|"playlist", cursor?: string }` | `{ items: FeedVideo[], cursor: string \| null }` | 搜索页 + 筛选条 | `POST /search`；筛选编码进 `params`（protobuf，见 `feed::search_params`）；`q` 空 → `URL_INVALID`；硬超时 15s |
-| 41 | `yt_watch_detail` | `{ vid: string }` | `WatchDetail`（见下） | watch 页（标题 / 频道 / 简介 / 点赞 / 相关推荐 / 画质档 / 字幕轨） | `next{videoId}` + `player{videoId}`（后者失败可缺省：heights/captions 回空数组）；`related` 为 `next` 里除当前 vid 外的全部视频条目 |
-| 42 | `yt_channel_page` | `{ cid: string, cursor?: string }` | `{ id, name, handle, avatar, banner, subs_text, videos_text, description, items: FeedVideo[], cursor: string \| null }` | 频道页 | `browse{browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA"}`（视频 tab，最新）；`cid` 为空 → `URL_INVALID` |
-| 43 | `yt_captions` | `{ vid: string, lang?: string }` | `{ lang: string, cues: { t: number, d: number, text: string }[] }` | watch 字幕浮层 | `player` 取 `captionTracks[].baseUrl` → `&fmt=json3` → `events[].segs`；`t`/`d` 毫秒；无字幕轨 → `{ lang: "", cues: [] }`（正常返回）；硬超时 12s |
+| 40 | `yt_search_page` | `{ q: string, sort?: "rating"\|"date"\|"views", upload?: "hour"\|"today"\|"week"\|"month"\|"year", kind?: "video"\|"channel"\|"playlist"\|"live", cursor?: string }` | `{ items: FeedVideo[], cursor: string \| null }` | 搜索页 + 筛选条 | `POST /search`；筛选编码进 `params`（protobuf，见 `feed::search_params`）；`kind:"live"` → `params:"EgJAAQ=="`（只搜直播）；`q` 空 → `URL_INVALID`；硬超时 15s |
+| 41 | `yt_watch_detail` | `{ vid: string }` | `WatchDetail`（见下；v1.6 增 `subscribed` / `liked`） | watch 页（标题 / 频道 / 简介 / 点赞 / 相关推荐 / 画质档 / 字幕轨） | `next{videoId}` + `player{videoId}`（后者失败可缺省：heights/captions 回空数组）；`related` 为 `next` 里除当前 vid 外的全部视频条目；v1.6：登录态再用 TVHTML5 `next` 读 `subscribeButtonRenderer.subscribed` / `likeButtonRenderer.likeStatus`（未登录 / 失败恒 `false`） |
+| 42 | `yt_channel_page` | `{ cid: string, cursor?: string }` | `{ id, name, handle, avatar, banner, subs_text, videos_text, description, items: FeedVideo[], cursor: string \| null, subscribed: boolean }` | 频道页 | `browse{browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA"}`（视频 tab，最新）；`cid` 为空 → `URL_INVALID`；v1.6：首屏且登录态再用 TVHTML5 `browse{browseId: cid}` 读 `subscribeButtonRenderer.subscribed`（匿名 / 续页缺省 `false`） |
+| 43 | `yt_captions` | `{ vid: string, lang?: string, translate?: boolean }` | `{ lang: string, cues: { t: number, d: number, text: string }[], translated: boolean }` | watch 字幕浮层（HUD「译」键） | `player` 取 `captionTracks[].baseUrl` → `&fmt=json3` → `events[].segs`；`t`/`d` 毫秒；无字幕轨 → `{ lang: "", cues: [], translated: false }`（正常返回）；硬超时 12s；v1.6：`translate:true` 时把非中文句批量译成中文（`POST clients5.google.com/translate_a/t`，24 条/批、最多 8 批并发、失败保留原文），`translated` = 是否至少译出一句 |
 | 44 | `yt_set_speed` | `{ speed: number }` | `{ speed: number }` | watch HUD 倍速菜单 | clamp 0.25–4.0（保留 2 位）；内核 `set_option key=speed`（内核契约 r4，见 `docs/ADR-003-speed-option.md`）；内核不可用 → `MPV_UNAVAILABLE`；新一次 `yt_play` 起播自动归 1.00 |
 | 45 | `yt_set_quality` | `{ height: number, pos?: number, paused?: boolean }` | `{ applied: boolean, height: number }` | watch HUD 画质菜单 | 按 `height` 覆盖 `max_height` 重新取流 + 从 `pos`（缺省当前会话位置）续播；`paused:true` 起播即暂停；无当前会话 → `applied:false`；越界（>4320）→ `URL_INVALID` |
 | 46 | `yt_subs_feed` | `{ cursor?: string, params?: string }` | `{ items: FeedVideo[], cursor: string, channels: { id: string, name: string, params: string }[] }` | 订阅页「全部订阅」 | 需登录（未登录 → `AUTH_REQUIRED`，前端退回本地源）；TVHTML5 `browse FEsubscriptions`：摘掉「最相关」货架后按最新混排所有已订阅频道；`channels` 只在第一页返回（每个频道一个 tab，`params` 原样传回 = 只看该频道）；`cursor` 翻页 |
@@ -183,7 +184,8 @@
   live: boolean,
   views_text: string,       // 原样英文（"1,234 views"），可空
   published_text: string,   // 原样英文（"2 days ago"），可空
-  badge: string }           // 角标文本（"LIVE" / "New" …），可空
+  badge: string,            // 角标文本（"LIVE" / "New" …），可空
+  progress: number }        // v1.6：0–100 观看进度（账号观看记录 FEhistory 的 tile 百分比；其它来源恒 0）
 ```
 
 **`WatchDetail` 结构**
@@ -195,8 +197,27 @@
   duration: number,          // 秒
   heights: number[],         // 可用视频高度（降序，如 [1080,720,480,360]）；空 = 只知默认
   captions: { lang, name }[],
-  related: FeedVideo[] }
+  related: FeedVideo[],
+  subscribed: boolean,       // v1.6：是否已订阅该频道
+  liked: boolean }           // v1.6：是否已点赞
 ```
+
+### J · 账号媒体库 / 订阅管理 / 推荐屏蔽（5 · v1.6 新增 · 对齐 MyDouyin 媒体库与「不感兴趣」）
+
+> 账号类命令（#47–#49）需登录：`access_token` 走 TVHTML5 客户端，未登录 → `AUTH_REQUIRED`；
+> 屏蔽类（#50 #51）纯本地：落 `<data_root>/youtube-hidden.json`（`{ videos: string[], channels: { id, name }[] }`），
+> 首页推荐 / 订阅动态 / 搜索页返回前过滤（`videos` 上限 1000 条，超出挤掉最早的）。
+> SponsorBlock（#26 `yt_enhance_get`）：v1.6 起不再只读缓存 —— 缓存缺失 / 过期且开关打开时真拉
+> `GET https://sponsor.ajay.app/api/skipSegments/<key>`（`privacy_hash` 开 → `sha256(vid)` 前 4 位 hex，关 → 完整 vid），
+> 404 = 无片段，网络失败保留旧缓存；返回前按 `tube.enhance.sponsorblock.categories` 过滤；出参 `{ sb, da }` 形状不变。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 47 | `yt_library_feed` | `{ kind: "watch_later"\|"liked"\|"history", cursor?: string }` | `{ items: FeedVideo[], cursor: string }` | 稍后观看 / 赞过的视频 / 观看历史（登录态） | TVHTML5 `browse`：`VLWL` 稍后观看 / `VLLL` 赞过的视频 / `FEhistory` 观看记录（tile 带 `progress` 0–100）；`cursor` 翻页；`kind` 非法 → `URL_INVALID` |
+| 48 | `yt_account_remove_watch_later` | `{ vid: string }` | `{ removed: true }` | 稍后观看卡片菜单「从稍后观看移除」 | `browse/edit_playlist` `{ playlistId: "WL", actions: [{ removedVideoId, action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID" }] }` |
+| 49 | `yt_set_subscribed` | `{ cid: string, subscribed: boolean }` | `{ subscribed: boolean }` | 频道页 / 观看页「订阅 / 已订阅」 | `subscription/subscribe` \| `unsubscribe` `{ channelIds: [cid] }`；`cid` 非 `UC` + 22 位 → `URL_INVALID` |
+| 50 | `yt_hide_video` | `{ vid: string, hide: boolean }` | `{ videos: string[], channels: { id: string, name: string }[] }` | 推荐卡片「不感兴趣」 | 本地屏蔽 / 撤销（`hide:false`）；不触网；`vid` 非 11 位 → `URL_INVALID` |
+| 51 | `yt_hide_channel` | `{ cid: string, name?: string, hide: boolean }` | `{ channels: { id: string, name: string }[] }` | 推荐卡片「不看此频道」 | 本地屏蔽整个频道（过滤按 `channel_id`，缺省按频道名）；TVHTML5 卡片只给频道名 → `cid` 可传空串、按 `name` 兜底（存 `{id:"", name}`）；`cid` 非空且非 `UC` + 22 位 → `URL_INVALID`；`hide:false` 撤销；不触网 |
 
 ---
 
@@ -349,4 +370,5 @@
 | **v1.3** | 2026-12-22 | **M1.5 W3 内嵌画面**：**+1 命令** `#38 yt_player_geometry`（前端上报 `.po-screen` 内缩量 → 内核 `geometry` op → 原生 mpv 视图）→ **38 命令**；7 事件 / 12 错误码 / 内核 10 op 8 事件**不变**；`docs/DESIGN.md` §6 画面矩形口径不变 |
 | **v1.4** | 2026-12-23 | **内容发现域 I**：+7 命令（#39 `yt_home_feed` / #40 `yt_search_page` / #41 `yt_watch_detail` / #42 `yt_channel_page` / #43 `yt_captions` / #44 `yt_set_speed` / #45 `yt_set_quality`）→ **45 命令**；评论 #36/#37 由 M1 占位改真实现（形状不变）；7 事件 / 12 错误码不变；内核契约 r4（`set_option` + `speed`，ADR-003） |
 | **v1.5** | 2026-12-22 | **登录态内容流**：+1 命令 `#46 yt_subs_feed`（账号订阅动态）→ **46 命令**；`#39 yt_home_feed` 入参加 `cursor?`、出参加 `cursor` / `source`（登录 = 账号个性化推荐，匿名 = 主题墙）；`yt_account_set_like` / `yt_account_add_watch_later` 由占位改真实现（形状不变） |
+| **v1.6** | 2026-12-23 | **域 J 账号媒体库 / 订阅管理 / 推荐屏蔽**：+5 命令（#47 `yt_library_feed` / #48 `yt_account_remove_watch_later` / #49 `yt_set_subscribed` / #50 `yt_hide_video` / #51 `yt_hide_channel`）→ **51 命令**；#40 `yt_search_page` 的 `kind` 增 `"live"`（搜索「直播」）；#41 出参增 `subscribed` / `liked`；#42 出参增 `subscribed`；#43 `yt_captions` 入参增 `translate?`、出参增 `translated`（字幕中文翻译）；`FeedVideo` 增 `progress`（观看记录进度）；`yt_enhance_get` 由只读缓存改为真拉 SponsorBlock；7 事件 / 12 错误码不变 |
 | **v1.2 注记** | 2026-12-22 | **ADR-001-C（只加注记，不改字段名 / 不改出参形状，不升 v1.3）**：#29 备注写明「出参不含 `device_code`」；#30 备注写明「入参 `device_code` 字段名沿用 v1.2，值 = #29 的 `user_code`，后端以它查内存 pending flow」——见 `docs/ADR-001-m1-contract-notes.md`。闸门 `tools/test/ipc-contract.test.js` 增补契约面断言（入参键名 / 事件载荷键名 / 映射表 / 信封 / emit 核查） |

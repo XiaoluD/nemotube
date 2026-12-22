@@ -6,7 +6,7 @@
 //   · 骨架 / 空态 / 内联错误（重试）三条状态各一份，页面共用
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
 import { avatarClass, fmtDur, gradientClass, initialOf } from "../core/format";
 
@@ -73,11 +73,32 @@ export function FeedGrid({
   items,
   onPlay,
   onChannel,
+  onHide,
+  onHideChannel,
+  onRemoveWatchLater,
 }: {
   items: GridItem[];
   onPlay: (it: GridItem) => void;
   onChannel?: (cid: string, name: string) => void;
+  /** 卡片菜单「不感兴趣」（本地屏蔽该视频） */
+  onHide?: (it: GridItem) => void;
+  /** 卡片菜单「不看此频道」（本地屏蔽整个频道） */
+  onHideChannel?: (it: GridItem) => void;
+  /** 卡片菜单「从稍后观看移除」（账号稍后观看列表） */
+  onRemoveWatchLater?: (it: GridItem) => void;
 }) {
+  const [menuVid, setMenuVid] = useState<string | null>(null);
+  useEffect(() => {
+    if (!menuVid) return;
+    const onDoc = (e: PointerEvent): void => {
+      if (e.target instanceof Element && e.target.closest(".vcardx-ops")) return;
+      setMenuVid(null);
+    };
+    window.addEventListener("pointerdown", onDoc);
+    return () => window.removeEventListener("pointerdown", onDoc);
+  }, [menuVid]);
+
+  const hasMenu = !!(onHide || onHideChannel || onRemoveWatchLater);
   return (
     <div className="v-grid">
       {items.map((it) => (
@@ -91,9 +112,75 @@ export function FeedGrid({
             ) : null}
           </button>
           <div className="vcardx-body">
-            <button type="button" className="vcardx-title" onClick={() => onPlay(it)} title={it.title}>
-              {it.title}
-            </button>
+            <div className="vcardx-titlerow">
+              <button type="button" className="vcardx-title" onClick={() => onPlay(it)} title={it.title}>
+                {it.title}
+              </button>
+              {hasMenu ? (
+                <div className="vcardx-ops">
+                  <button
+                    type="button"
+                    className="vcardx-more"
+                    aria-label="更多操作"
+                    aria-haspopup="menu"
+                    aria-expanded={menuVid === it.vid}
+                    title="更多操作"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuVid(menuVid === it.vid ? null : it.vid);
+                    }}
+                  >
+                    <Icon name="more" size={16} />
+                  </button>
+                  {menuVid === it.vid ? (
+                    <div className="vcardx-pop" role="menu" aria-label="卡片操作">
+                      {onRemoveWatchLater ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="vcardx-pop-item"
+                          onClick={() => {
+                            setMenuVid(null);
+                            onRemoveWatchLater(it);
+                          }}
+                        >
+                          <Icon name="close" size={14} />
+                          从稍后观看移除
+                        </button>
+                      ) : null}
+                      {onHide ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="vcardx-pop-item"
+                          onClick={() => {
+                            setMenuVid(null);
+                            onHide(it);
+                          }}
+                        >
+                          <Icon name="close" size={14} />
+                          不感兴趣
+                        </button>
+                      ) : null}
+                      {onHideChannel && (it.channel_id || it.channel) ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="vcardx-pop-item"
+                          onClick={() => {
+                            setMenuVid(null);
+                            onHideChannel(it);
+                          }}
+                        >
+                          <Icon name="users" size={14} />
+                          不看此频道{it.channel ? `：${it.channel}` : ""}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
             {it.channel ? (
               it.channel_id && onChannel ? (
                 <button

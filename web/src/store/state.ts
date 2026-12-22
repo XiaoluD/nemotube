@@ -30,6 +30,7 @@ import type {
   SkipEvent,
   ChannelPageResult,
   FeedVideo,
+  LibraryKind,
   SubsChannel,
   WatchDetail,
 } from "../core/types";
@@ -124,7 +125,7 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
 
 /* ══════════════ 视图 / 播放 / UI 形状 ══════════════ */
 
-export type ViewKind = "inbox" | "history" | "favorites" | "channel" | "playlist";
+export type ViewKind = "inbox" | "history" | "favorites" | "watchlater" | "channel" | "playlist";
 /** 内容页路由（MyDouyin 式内容客户端）：首页 / 列表（订阅·历史·收藏，走 view）/ 搜索 / YouTube 频道页。
  *  观看页不在这里：它由 play.overlay 驱动（覆盖在内容页之上，返回即可回到原页面与滚动位置）。 */
 export type Page = "home" | "list" | "search" | "ytchannel";
@@ -163,6 +164,21 @@ export function emptySubs(): SubsSlice {
   return { items: [], cursor: "", channels: [], params: "", channelId: "", loading: false, loadingMore: false, loaded: false, error: null };
 }
 
+/** 账号媒体库（稍后观看 / 赞过的视频 / 观看记录）：当前 kind 的列表 */
+export interface LibSlice {
+  kind: LibraryKind | "";
+  items: FeedVideo[];
+  cursor: string;
+  loading: boolean;
+  loadingMore: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyLib(kind: LibraryKind | "" = ""): LibSlice {
+  return { kind, items: [], cursor: "", loading: false, loadingMore: false, loaded: false, error: null };
+}
+
 export interface SearchSlice {
   q: string;
   sort: string;
@@ -184,6 +200,8 @@ export interface ChannelSlice {
   loading: boolean;
   loadingMore: boolean;
   error: AppError | null;
+  /** 当前账号是否已订阅该频道（来自 yt_channel_page.subscribed） */
+  subscribed: boolean;
 }
 
 export interface WatchSlice {
@@ -196,6 +214,10 @@ export interface WatchSlice {
   /** 0 = 自动（跟随设置 max_height / 最高档）；否则为选中的高度档（如 720） */
   quality: number;
   liked: boolean;
+  /** 是否已订阅该视频频道（来自 yt_watch_detail.subscribed） */
+  subscribed: boolean;
+  /** 本次观看是否已加入「稍后观看」 */
+  addedWL: boolean;
 }
 export type UiPhase = "idle" | "resolving" | "playing" | "paused" | "stopped" | "error";
 /** 设置页分页（'shortcuts' = 设置 › 快捷键，读 components/shortcuts.ts） */
@@ -387,6 +409,7 @@ export interface AppState {
   search: SearchSlice;
   ytchannel: ChannelSlice;
   watch: WatchSlice;
+  lib: LibSlice;
 }
 
 export function initialState(): AppState {
@@ -432,8 +455,9 @@ export function initialState(): AppState {
     home: emptyHome(),
     subs: emptySubs(),
     search: { q: "", sort: "", upload: "", kind: "", items: [], cursor: null, loading: false, loadingMore: false, error: null, searched: false },
-    ytchannel: { cid: "", data: null, items: [], cursor: null, loading: false, loadingMore: false, error: null },
-    watch: { vid: null, detail: null, loading: false, error: null, descOpen: false, speed: 1, quality: 0, liked: false },
+    ytchannel: { cid: "", data: null, items: [], cursor: null, loading: false, loadingMore: false, error: null, subscribed: false },
+    watch: { vid: null, detail: null, loading: false, error: null, descOpen: false, speed: 1, quality: 0, liked: false, subscribed: false, addedWL: false },
+    lib: emptyLib(),
   };
 }
 
@@ -508,7 +532,13 @@ export type Msg =
   | { type: "watch/start"; vid: string }
   | { type: "watch/ok"; detail: WatchDetail }
   | { type: "watch/err"; error: AppError }
-  | { type: "watch/ui"; patch: Partial<Pick<WatchSlice, "descOpen" | "speed" | "quality" | "liked">> };
+  | { type: "watch/ui"; patch: Partial<Pick<WatchSlice, "descOpen" | "speed" | "quality" | "liked" | "subscribed" | "addedWL">> }
+  | { type: "channel/sub"; subscribed: boolean }
+  | { type: "lib/start"; kind: LibraryKind; append: boolean }
+  | { type: "lib/ok"; items: FeedVideo[]; cursor: string; append: boolean }
+  | { type: "lib/err"; error: AppError; append: boolean }
+  | { type: "lib/remove"; vid: string }
+  | { type: "feed/hide"; vid?: string; cid?: string; name?: string };
 
 /* ══════════════ 小工具 ══════════════ */
 
@@ -647,6 +677,7 @@ export function reducer(state: AppState, msg: Msg): AppState {
         // 登录态变了：首页推荐（匿名主题墙 ↔ 账号个性化）与账号订阅动态都要重拉
         home: flip ? emptyHome() : state.home,
         subs: flip ? emptySubs() : state.subs,
+        lib: flip ? emptyLib() : state.lib,
       };
     }
 
@@ -722,6 +753,8 @@ export function reducer(state: AppState, msg: Msg): AppState {
         error: null,
         descOpen: sameVid ? state.watch.descOpen : false,
         liked: false,
+        subscribed: sameVid ? state.watch.subscribed : false,
+        addedWL: sameVid ? state.watch.addedWL : false,
       };
       return { ...state, play, watch, ui: { ...state.ui, commentOpen: false } };
     }
@@ -906,7 +939,7 @@ export function reducer(state: AppState, msg: Msg): AppState {
     case "channel/start": {
       const c = state.ytchannel;
       if (msg.append) return { ...state, ytchannel: { ...c, loadingMore: true, error: null } };
-      return { ...state, ytchannel: { cid: msg.cid, data: null, items: [], cursor: null, loading: true, loadingMore: false, error: null } };
+      return { ...state, ytchannel: { cid: msg.cid, data: null, items: [], cursor: null, loading: true, loadingMore: false, error: null, subscribed: false } };
     }
 
     case "channel/ok": {
@@ -914,7 +947,16 @@ export function reducer(state: AppState, msg: Msg): AppState {
       const items = msg.append ? mergeFeed(c.items, msg.items) : msg.items;
       return {
         ...state,
-        ytchannel: { ...c, data: msg.data ?? c.data, items, cursor: msg.cursor, loading: false, loadingMore: false, error: null },
+        ytchannel: {
+          ...c,
+          data: msg.data ?? c.data,
+          items,
+          cursor: msg.cursor,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          subscribed: msg.data ? !!msg.data.subscribed : c.subscribed,
+        },
       };
     }
 
@@ -934,6 +976,8 @@ export function reducer(state: AppState, msg: Msg): AppState {
           error: null,
           descOpen: sameVid ? w.descOpen : false,
           liked: false,
+          subscribed: sameVid ? w.subscribed : false,
+          addedWL: sameVid ? w.addedWL : false,
         },
       };
     }
@@ -941,7 +985,18 @@ export function reducer(state: AppState, msg: Msg): AppState {
     case "watch/ok": {
       const w = state.watch;
       if (w.vid && w.vid !== msg.detail.vid) return state; // 旧 vid 迟到响应
-      return { ...state, watch: { ...w, vid: msg.detail.vid, detail: msg.detail, loading: false, error: null } };
+      return {
+        ...state,
+        watch: {
+          ...w,
+          vid: msg.detail.vid,
+          detail: msg.detail,
+          loading: false,
+          error: null,
+          liked: !!msg.detail.liked,
+          subscribed: !!msg.detail.subscribed,
+        },
+      };
     }
 
     case "watch/err":
@@ -949,6 +1004,62 @@ export function reducer(state: AppState, msg: Msg): AppState {
 
     case "watch/ui":
       return { ...state, watch: { ...state.watch, ...msg.patch } };
+
+    case "channel/sub":
+      if (state.ytchannel.subscribed === msg.subscribed) return state;
+      return { ...state, ytchannel: { ...state.ytchannel, subscribed: msg.subscribed } };
+
+    case "lib/start":
+      return {
+        ...state,
+        lib: {
+          ...(msg.append ? state.lib : emptyLib(msg.kind)),
+          kind: msg.kind,
+          loading: !msg.append,
+          loadingMore: msg.append,
+          error: null,
+        },
+      };
+
+    case "lib/ok": {
+      const l = state.lib;
+      return {
+        ...state,
+        lib: {
+          ...l,
+          items: msg.append ? mergeFeed(l.items, msg.items) : msg.items,
+          cursor: msg.cursor,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: null,
+        },
+      };
+    }
+
+    case "lib/err":
+      return { ...state, lib: { ...state.lib, loading: false, loadingMore: false, loaded: true, error: msg.error } };
+
+    case "lib/remove":
+      return { ...state, lib: { ...state.lib, items: state.lib.items.filter((i) => i.vid !== msg.vid) } };
+
+    case "feed/hide": {
+      const drop = (list: FeedVideo[]): FeedVideo[] =>
+        list.filter(
+          (i) =>
+            !(
+              (msg.vid && i.vid === msg.vid) ||
+              (msg.cid && i.channel_id === msg.cid) ||
+              (msg.name && i.channel === msg.name)
+            ),
+        );
+      return {
+        ...state,
+        home: { ...state.home, items: drop(state.home.items) },
+        subs: { ...state.subs, items: drop(state.subs.items) },
+        search: { ...state.search, items: drop(state.search.items) },
+      };
+    }
 
     default:
       return state;

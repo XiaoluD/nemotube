@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // NemoTube · core/types.ts
 //
-// 与 docs/DATA-MODEL.md v1.2 和 docs/IPC.md v1.2（37 命令 / 7 事件 / 12 错误码）
+// 与 docs/DATA-MODEL.md v1.2 和 docs/IPC.md v1.6（51 命令 / 7 事件 / 12 错误码）
 // 逐字镜像：字段名一律 snake_case，不转 camel。改这里 = 改契约（四处同改，见 IPC.md 头部）。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -395,6 +395,8 @@ export interface FeedVideo {
   published_text: string;
   /** 角标文本（"New" / "Live" / "4K" …），缺省为空串 */
   badge: string;
+  /** 0–100：观看进度（账号观看记录 FEhistory 的 tile 百分比；其它来源恒 0） */
+  progress?: number;
 }
 
 export interface HomeFeedResult {
@@ -446,6 +448,10 @@ export interface WatchDetail {
   heights: number[];
   captions: CaptionTrack[];
   related: FeedVideo[];
+  /** 是否已订阅该频道（TV `subscribeButtonRenderer.subscribed`；未登录恒 false） */
+  subscribed: boolean;
+  /** 是否已点赞（TV `likeButtonRenderer.likeStatus == "LIKE"`；未登录恒 false） */
+  liked: boolean;
 }
 
 export interface ChannelPageResult {
@@ -459,6 +465,8 @@ export interface ChannelPageResult {
   description: string;
   items: FeedVideo[];
   cursor: string | null;
+  /** 当前账号是否已订阅该频道（首屏且有登录态才读；匿名 / 续页缺省 false） */
+  subscribed?: boolean;
 }
 
 export interface CaptionCue {
@@ -472,6 +480,43 @@ export interface CaptionCue {
 export interface CaptionsResult {
   lang: string;
   cues: CaptionCue[];
+  /** translate=true 且至少有一句被译成中文时为 true */
+  translated?: boolean;
+}
+
+/* ══════════════ J · 账号媒体库 / 订阅管理 / 推荐屏蔽（v1.6） ══════════════ */
+
+/** yt_library_feed 的 kind：稍后观看 VLWL / 赞过的视频 VLLL / 观看记录 FEhistory */
+export type LibraryKind = "watch_later" | "liked" | "history";
+
+export interface LibraryFeedResult {
+  items: FeedVideo[];
+  /** 下一页 token；空串 = 没有更多 */
+  cursor: string;
+}
+
+export interface RemoveWatchLaterResult {
+  removed: true;
+}
+
+export interface SetSubscribedResult {
+  subscribed: boolean;
+}
+
+export interface HiddenChannel {
+  id: string;
+  name: string;
+}
+
+/** yt_hide_video 出参：当前全部本地屏蔽清单 */
+export interface HideVideoResult {
+  videos: string[];
+  channels: HiddenChannel[];
+}
+
+/** yt_hide_channel 出参 */
+export interface HideChannelResult {
+  channels: HiddenChannel[];
 }
 
 export interface SpeedResult {
