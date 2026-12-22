@@ -34,6 +34,10 @@ fn main() {
         ];
         assert!(spec.validate().is_ok(), "spec invalid: {:?}", spec.validate());
         assert!(spec.proxy_pairing_ok(), "proxy pairing red line");
+    } else if !ytdl && !proxy.is_empty() {
+        // direct 路线（`edl://` / HLS / muxed，`ytdl=false`）：只给 http-proxy（不配 ytdl-raw-options）
+        spec.mpv_options = vec![("http-proxy".into(), proxy.clone())];
+        assert!(spec.validate().is_ok(), "spec invalid: {:?}", spec.validate());
     }
     if let Err(e) = player.play(&spec) {
         eprintln!("PLAY FAILED: {e}");

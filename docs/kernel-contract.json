@@ -1,7 +1,7 @@
 {
   "schema": "nemo-kernel-contract/1",
   "contract": "1.0",
-  "revision": 2,
+  "revision": 3,
   "crate_version": "1.0.0",
   "status": "rc",
   "owner": "Sean",

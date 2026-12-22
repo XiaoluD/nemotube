@@ -1,11 +1,20 @@
 //! 直连引擎（`settings.tube.engine = "direct"`，D-19）：**不经 yt-dlp** 取流。
 //!
-//! v0.1 路径（2026-12-22，零 crate 新增，出网复用 `ytapi::curl_json` 的 `/usr/bin/curl`）：
+//! v0.2 路径（2026-12-22，零 crate 新增，出网复用 `ytapi::curl_json` 的 `/usr/bin/curl`）：
 //! 1. `GET /watch?v=<vid>` → 从 ytcfg 里取 `visitorData`（没有它 player 接口会回
 //!    `LOGIN_REQUIRED: Sign in to confirm you're not a bot`）；
 //! 2. `POST /youtubei/v1/player`（**VISIONOS** 客户端，匿名；yt-dlp 同款）→
-//! 3. `streamingData.hlsManifestUrl` 直接交给 mpv（`ytdl=false`，HLS master 自带 1080p 档 + 独立音轨）；
-//!    没有 HLS 的老视频 → 回落 `streamingData.formats` 里 muxed（视频+音频）直链，按 `max_height` 取最高。
+//! 3. `streamingData.adaptiveFormats` 里挑 **video(mp4/avc1 ≤ max_height) + audio(mp4/mp4a)** 两条
+//!    直链，按 mpv 的 EDL 语法拼成 `edl://…!delay_open,media_type=video…;…;!delay_open,media_type=audio…`
+//!    交给 mpv（`ytdl=false`，`http-proxy` 仍由域层下发）；
+//!    没有成对 adaptive → 退回 `hlsManifestUrl`（v0.1 路线）；再没有 → `formats` 里 muxed 直链。
+//!
+//! 为什么是 EDL 而不是 HLS（2026-12-22 真机实测，见 `docs/ADR-002`）：
+//! - VISIONOS 的 player 响应**没有 muxed `formats`**，HLS master 经本机代理起播 6–25s 波动，
+//!   会撞内核 15s 首帧看门狗（`MPV_NO_FIRST_FRAME`）；
+//! - 单独把 googlevideo adaptive 直链给 mpv 会 `HTTP 403`（VISIONOS 直链要求首个请求带有界
+//!   `Range`，mpv 默认不带）；
+//! - 同一条响应改用 EDL（mpv 内部并行拉两条流）实测首帧 0.9–1.5s；契约 r3 因此允许 `edl://`。
 //!
 //! 失败（非 OK / 网络 / 无流）只回 `NETWORK`，由域层 `player.rs` 按 D-19 **自动 fallback ytdlp 一次**；
 //! 本模块不重试、不写盘、不碰 Keychain（token 不进这里，D-19 直连不依赖账号）。
@@ -32,7 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     pub url: String,
-    /// `"hls"` | `"muxed"`（只用于日志 / 排查）
+    /// `"edl"` | `"hls"` | `"muxed"`（只用于日志 / 排查）
     pub kind: &'static str,
 }
 
@@ -61,8 +70,154 @@ pub fn extract_visitor_data(html: &str) -> Option<String> {
     Some(v.to_string())
 }
 
+/// mpv EDL 的 URL 转义：`%<字节长度>%<原文>`（与内置 `ytdl_hook.lua::edl_escape` 一致）。
+fn edl_escape(url: &str) -> String {
+    format!("%{}%{}", url.len(), url)
+}
+
+fn video_codec(mime: &str) -> &'static str {
+    if mime.contains("av01") {
+        "av1"
+    } else if mime.contains("vp9") || mime.contains("vp09") {
+        "vp9"
+    } else {
+        "h264"
+    }
+}
+
+fn audio_codec(mime: &str) -> &'static str {
+    if mime.contains("opus") {
+        "opus"
+    } else {
+        "aac"
+    }
+}
+
+/// 挑视频轨：只认 `https://` 直链；优先 `video/mp4` + `avc1`，同优先级按 (height, bitrate) 取高；
+/// `max_height > 0` 时过滤掉高于它的格式。
+fn pick_video<'a>(adaptive: &'a [Value], max_height: i64) -> Option<&'a Value> {
+    let mut best: Option<(u8, i64, i64, &'a Value)> = None;
+    for f in adaptive {
+        let mt = f.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        if !mt.starts_with("video/") {
+            continue;
+        }
+        let Some(url) = f.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        if !url.starts_with("https://") {
+            continue;
+        }
+        let h = f.get("height").and_then(Value::as_i64).unwrap_or(0);
+        if max_height > 0 && h > max_height {
+            continue;
+        }
+        let br = f.get("bitrate").and_then(Value::as_i64).unwrap_or(0);
+        let rank = if mt.starts_with("video/mp4") && mt.contains("avc1") {
+            2
+        } else if mt.starts_with("video/mp4") {
+            1
+        } else {
+            0
+        };
+        let better = match &best {
+            None => true,
+            Some((r, bh, bb, _)) => (rank, h, br) > (*r, *bh, *bb),
+        };
+        if better {
+            best = Some((rank, h, br, f));
+        }
+    }
+    best.map(|(_, _, _, f)| f)
+}
+
+/// 挑音频轨：优先 `audio/mp4` + `mp4a.40.2`（AAC-LC），同优先级取 bitrate 最高。
+fn pick_audio<'a>(adaptive: &'a [Value]) -> Option<&'a Value> {
+    let mut best: Option<(u8, i64, &'a Value)> = None;
+    for f in adaptive {
+        let mt = f.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        if !mt.starts_with("audio/") {
+            continue;
+        }
+        let Some(url) = f.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        if !url.starts_with("https://") {
+            continue;
+        }
+        let br = f.get("bitrate").and_then(Value::as_i64).unwrap_or(0);
+        let rank = if mt.starts_with("audio/mp4") && mt.contains("mp4a.40.2") {
+            2
+        } else if mt.starts_with("audio/mp4") {
+            1
+        } else {
+            0
+        };
+        let better = match &best {
+            None => true,
+            Some((r, bb, _)) => (rank, br) > (*r, *bb),
+        };
+        if better {
+            best = Some((rank, br, f));
+        }
+    }
+    best.map(|(_, _, f)| f)
+}
+
+/// 秒 → EDL `length=` 文本（整数不带小数点；小数保留 3 位）。
+fn fmt_secs(d: f64) -> String {
+    if (d.fract()).abs() < 1e-3 {
+        format!("{:.0}", d)
+    } else {
+        format!("{:.3}", d)
+    }
+}
+
+/// 时长：`videoDetails.lengthSeconds`（字符串/数字）优先，缺省回落视频轨 `approxDurationMs`。
+fn duration_secs(doc: &Value, video: &Value) -> Option<f64> {
+    let as_num = |v: &Value| -> Option<f64> {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    };
+    if let Some(d) = doc
+        .pointer("/videoDetails/lengthSeconds")
+        .and_then(as_num)
+        .filter(|d| d.is_finite() && *d > 0.0)
+    {
+        return Some(d);
+    }
+    video
+        .get("approxDurationMs")
+        .and_then(as_num)
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .map(|m| m / 1000.0)
+}
+
+/// 把 video + audio 两条直链拼成 mpv EDL（`!delay_open` 音视频分离流，等价 ytdl_hook 对
+/// yt-dlp `requested_formats` 的拼法）。url 不合法返回 `None`。
+fn build_edl(video: &Value, audio: &Value, dur: Option<f64>) -> Option<String> {
+    let vu = video.get("url").and_then(Value::as_str)?;
+    let au = audio.get("url").and_then(Value::as_str)?;
+    if !vu.starts_with("https://") || !au.starts_with("https://") {
+        return None;
+    }
+    let vmt = video.get("mimeType").and_then(Value::as_str).unwrap_or("");
+    let amt = audio.get("mimeType").and_then(Value::as_str).unwrap_or("");
+    let len = dur.map(|d| format!(",length={}", fmt_secs(d))).unwrap_or_default();
+    Some(format!(
+        "edl://!new_stream;!no_clip;!no_chapters;!delay_open,media_type=video,codec={};{}{};!new_stream;!no_clip;!no_chapters;!delay_open,media_type=audio,codec={};{}{}",
+        video_codec(vmt),
+        edl_escape(vu),
+        len,
+        audio_codec(amt),
+        edl_escape(au),
+        len,
+    ))
+}
+
 /// player 响应 → 可播地址。
-/// 规则：`hlsManifestUrl` 优先；否则 `formats`（muxed）里 ≤ `max_height` 最高的那条；都没有 → 错。
+/// 规则：`adaptiveFormats` 音视频成对 → EDL；否则 `hlsManifestUrl`；否则 `formats`（muxed）
+/// 里 ≤ `max_height` 最高的那条；都没有 → 错。
 pub fn pick_stream(doc: &Value, max_height: i64) -> Result<Resolved, AppError> {
     let status = doc
         .pointer("/playabilityStatus/status")
@@ -80,8 +235,23 @@ pub fn pick_stream(doc: &Value, max_height: i64) -> Result<Resolved, AppError> {
         };
         return Err(net(trunc(&detail, 160)));
     }
-    if let Some(u) = doc
-        .pointer("/streamingData/hlsManifestUrl")
+    let sd = doc.get("streamingData");
+    if let Some(ad) = sd
+        .and_then(|s| s.get("adaptiveFormats"))
+        .and_then(Value::as_array)
+    {
+        if let (Some(v), Some(a)) = (pick_video(ad, max_height), pick_audio(ad)) {
+            let dur = duration_secs(doc, v);
+            if let Some(edl) = build_edl(v, a, dur) {
+                return Ok(Resolved {
+                    url: edl,
+                    kind: "edl",
+                });
+            }
+        }
+    }
+    if let Some(u) = sd
+        .and_then(|s| s.get("hlsManifestUrl"))
         .and_then(Value::as_str)
     {
         if u.starts_with("https://") {
@@ -92,7 +262,7 @@ pub fn pick_stream(doc: &Value, max_height: i64) -> Result<Resolved, AppError> {
         }
     }
     let mut best: Option<(i64, String)> = None;
-    if let Some(fs) = doc.pointer("/streamingData/formats").and_then(Value::as_array) {
+    if let Some(fs) = sd.and_then(|s| s.get("formats")).and_then(Value::as_array) {
         for f in fs {
             let Some(u) = f.get("url").and_then(Value::as_str) else {
                 continue;
@@ -192,12 +362,47 @@ mod tests {
     }
 
     #[test]
-    fn pick_stream_prefers_hls() {
+    fn pick_stream_builds_edl_from_adaptive_pair() {
+        let doc = json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"lengthSeconds": "225"},
+            "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/abc/index.m3u8",
+                "adaptiveFormats": [
+                    {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "height": 1080, "bitrate": 3722248, "url": "https://rr1.googlevideo.com/v137"},
+                    {"itag": 399, "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"", "height": 1080, "bitrate": 2880562, "url": "https://rr1.googlevideo.com/v399"},
+                    {"itag": 136, "mimeType": "video/mp4; codecs=\"avc1.4d401f\"", "height": 720, "bitrate": 1028622, "url": "https://rr1.googlevideo.com/v136"},
+                    {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130415, "url": "https://rr1.googlevideo.com/a140"},
+                    {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 165195, "url": "https://rr1.googlevideo.com/a251"}
+                ]
+            }
+        });
+        let r = pick_stream(&doc, 1080).unwrap();
+        assert_eq!(r.kind, "edl");
+        assert!(r.url.starts_with("edl://"));
+        assert!(r.url.contains("!delay_open,media_type=video,codec=h264;"));
+        assert!(r.url.contains("!delay_open,media_type=audio,codec=aac;"));
+        // 同 1080p 选 avc1（rank 高）；音轨选 mp4a.40.2；length 取 lengthSeconds
+        assert!(r.url.contains(&edl_escape("https://rr1.googlevideo.com/v137")));
+        assert!(r.url.contains(&edl_escape("https://rr1.googlevideo.com/a140")));
+        assert!(r.url.contains(",length=225;"));
+        assert!(!r.url.contains("v399"));
+        assert!(!r.url.contains("a251"));
+        // max_height 过滤
+        let r720 = pick_stream(&doc, 720).unwrap();
+        assert!(r720.url.contains(&edl_escape("https://rr1.googlevideo.com/v136")));
+        assert!(!r720.url.contains("v137"));
+    }
+
+    #[test]
+    fn pick_stream_falls_back_to_hls_without_adaptive_pair() {
         let doc = json!({
             "playabilityStatus": {"status": "OK"},
             "streamingData": {
                 "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/abc/index.m3u8",
-                "formats": [{"mimeType": "video/mp4; codecs=\"avc1.4d401e, mp4a.40.2\"", "height": 360, "url": "https://rr1.googlevideo.com/v.mp4"}]
+                "adaptiveFormats": [
+                    {"mimeType": "video/mp4; codecs=\"avc1.640028\"", "height": 1080, "url": "https://rr1.googlevideo.com/onlyvideo"}
+                ]
             }
         });
         let r = pick_stream(&doc, 1080).unwrap();
@@ -236,6 +441,13 @@ mod tests {
         assert_eq!(pick_stream(&empty, 1080).unwrap_err().code, codes::NETWORK);
     }
 
+    #[test]
+    fn edl_escape_uses_byte_length_prefix() {
+        let u = "https://rr1.googlevideo.com/v?x=1&y=%E4%B8%AD";
+        let e = edl_escape(u);
+        assert_eq!(e, format!("%{}%{}", u.len(), u));
+    }
+
     /// 真联网手验（默认 ignored；本机有代理时手动跑）：
     /// `YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube live_direct -- --ignored --nocapture`
     #[test]
@@ -243,8 +455,8 @@ mod tests {
     fn live_direct_resolve_returns_playable_url() {
         let proxy = std::env::var("YT_PROBE_PROXY").unwrap_or_default();
         let r = resolve("-HBuql3KSX4", &proxy, 1080).expect("direct resolve");
-        println!("kind={} host={}", r.kind, r.url.split('/').nth(2).unwrap_or(""));
-        assert!(r.kind == "hls" || r.kind == "muxed");
-        assert!(r.url.starts_with("https://"));
+        println!("kind={} len={}", r.kind, r.url.len());
+        assert!(r.kind == "edl" || r.kind == "hls" || r.kind == "muxed");
+        assert!(r.url.starts_with("https://") || r.url.starts_with("edl://"));
     }
 }

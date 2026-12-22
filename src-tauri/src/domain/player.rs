@@ -137,6 +137,23 @@ fn emit_error_and_stopped(core: &Core, code: &'static str, detail: &str, vid: &s
 
 /// `yt_play{vid?, url?}` → `{started: true}`。
 pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Value, AppError> {
+    play_inner(core, vid, url, false)
+}
+
+/// 直连失败后的保底重播（D-19）：同一个 vid 强制走 ytdlp 主链路一次（不弹错误、不改 settings.json）。
+///
+/// 由 `bridge::on_load_failed` 在 `session.engine == "direct"` 时调用；`play_inner` 会先
+/// `kernel.stop()` 再建立新 session（`engine = "ytdlp"`），旧 load 的迟到事件按 epoch 丢弃。
+pub fn play_fallback_ytdlp(core: &Core, vid: &str) -> Result<Value, AppError> {
+    play_inner(core, Some(vid.to_string()), None, true)
+}
+
+fn play_inner(
+    core: &Core,
+    vid: Option<String>,
+    url: Option<String>,
+    fallback_ytdlp: bool,
+) -> Result<Value, AppError> {
     // 串行化 play / stop 序列（P1-4）：连点两次 play 不得并发两个 load 序列；
     // 也保证下面 `next_load_epoch()` 的 peek 与 `kernel.play()` 的递增之间不被插进一次 stop。
     let _play_guard = lock(&core.play_lock);
@@ -170,7 +187,12 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
     // ④ 引擎选择：direct → 直连引擎 resolve（失败 fallback ytdlp，D-19；不改 settings.json）
     let mut engine: &'static str = "ytdlp";
     let mut direct: Option<engine::Resolved> = None;
-    if engine_cfg == "direct" {
+    let direct_off = { lock(&core.direct_guard).off };
+    if fallback_ytdlp {
+        logline!("[yt] engine=direct fallback → replay with ytdlp vid={vid11}");
+    } else if engine_cfg == "direct" && direct_off {
+        logline!("[yt] engine=direct skipped (session fallback tripped) → ytdlp vid={vid11}");
+    } else if engine_cfg == "direct" {
         match engine::resolve(&vid11, &proxy, max_height) {
             Ok(r) => {
                 logline!("[yt] engine=direct resolved kind={} vid={}", r.kind, vid11);

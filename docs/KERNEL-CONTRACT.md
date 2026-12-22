@@ -2,12 +2,14 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | 契约 **r2 · 2026-12-22**（= 契约 1.0 的修订稿；M1 结束冻结 1.0.0，之后只走 MINOR/PATCH） |
+| 版本 | 契约 **r3 · 2026-12-22**（= 契约 1.0 的修订稿；M1 结束冻结 1.0.0，之后只走 MINOR/PATCH） |
 | owner | **Sean**；契约变更走 ADR（写清 改了什么 / 为什么 / 回退成本） |
 | 唯一真值（机器读） | `docs/kernel-contract.json`（`schema: "nemo-kernel-contract/1"`） |
 | 本文件（人读） | 字段语义、时序、错误码与 `detail` 取样、为什么 |
 | 闸门 | `tools/test/kernel-contract.test.js`：**四方比对** JSON ↔ crate 常量 ↔ 调用点 ↔ 宿主分发，任一方多/少一个 op 或事件即红 |
 | 来源 | 设计报告 v2 §3（r1）+ 2026-12-22 拍板 D-01/D-02/D-03（r2） |
+
+**r3 相对 r2 的一处修订**：`MediaSpec.url` 允许 `edl://`（`docs/ADR-002`）——直连引擎 v0.2 把 `adaptiveFormats` 的视频/音频两条直链拼成 mpv EDL（`!delay_open` 音视频分离流），作为单个 `MediaSpec` 下发（`ytdl=false`）。`http(s)` 规则、`mpv_options` 白名单、事件与错误码均不变；仅 `spec.rs::validate` 开头多认一个 `edl://`，且 `edl://` 只由域层拼装（用户输入永远到不了这里）。
 
 **r2 相对 r1 的三处修订**（原报告 §0/§3 写的「7 事件」全部作废）
 
@@ -40,7 +42,7 @@
 /// 一次播放请求：内核只认这个结构；域逻辑（yt-dlp 怎么跑）留在域里
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaSpec {
-    pub url: String,                       // 已由域规范化好的可播地址（不落盘）
+    pub url: String,                       // 已由域规范化好的可播地址（不落盘；r3 起允许 edl://，见 §4 顶注）
     pub headers: Vec<(String, String)>,    // 透传头（Referer / User-Agent / Cookie 由域决定，内核不解释）
     pub ytdl: bool,                        // 单次 file-local：true 时 loadfile 走 ytdl_hook（每台默认 false）；M1 说明见 §4 注
     pub start_at: Option<f64>,             // 起播秒（续播）
@@ -107,6 +109,8 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 4. **红线由域保证**：凡 `mpv_options` 出现 `http-proxy`，域必须同时给 `ytdl-raw-options` 含 `proxy=`（闸门：`tools/test/player-args.test.*` 断言两者同进同出）。
 5. `PlayerConfig` 不加 `proxy` 字段：代理是**每次播放**的参数，不是启动配置（Phase C 直播域可以完全不带代理）。
 
+> **r3 注（`MediaSpec.url` 允许 `edl://` · `docs/ADR-002`）**：`edl://` 只用于直连引擎（`settings.tube.engine="direct"`）把 VISIONOS `adaptiveFormats` 的视频轨 + 音频轨两条 googlevideo 直链合成一个 mpv EDL 虚拟流（`edl://!new_stream;!delay_open,media_type=video,codec=…;%<len>%<url>,length=…;…`），`MediaSpec.ytdl=false`、`mpv_options` 仍只给 `http-proxy`。实测 VISIONOS 的 googlevideo 直链在 mpv 默认请求下会被 403（无 `Range`），而 EDL（mpv 用 `!delay_open` 内置的并行 HTTP 读取）能正常起播（0.9–1.5s 首帧）；HLS master 经代理起播 6–25s 不稳定（15s 看门狗会误杀）。EDL 字符串由域层拼装（`domain/engine.rs`），不来自用户输入。
+
 > **M1 说明（`MediaSpec.ytdl` · `docs/ADR-001-A`，语义不变、不动 revision）**：M1 的 `apply_load_options()` **不读 `spec.ytdl`**，也不设 mpv 的 `ytdl` 属性 → `ytdl_hook` **恒加载**（实测：`ytdl=false` 的本地 wav 仍出现 `[ytdl_hook]` 行）。字段仍是 `MediaSpec` 必填（保 schema / 闸门 / 序列化形状），**M1 内核对它不产生行为**；「不经 yt-dlp」的 `direct` 路线（`IPC.md` §3.1 / `ENGINE.md`）由**宿主**承担，别指望内核读 `ytdl`。将来若 `direct` 真机实测被 ytdl_hook 拦 → 内核补读 `spec.ytdl`（行为补齐，PATCH/MINOR）并升 `revision`。
 
 ---
@@ -133,7 +137,7 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 | 内核码 | 含义 |
 |---|---|
 | `KERNEL_UNAVAILABLE` | 找不到 / 初始化不了 libmpv（域映射 `MPV_UNAVAILABLE`） |
-| `MEDIA_BAD_SPEC` | `url` 空 / 非 `http(s)` / `mpv_options` key 不在白名单 / 值非法（域映射 `URL_INVALID`，同打 `[yt] bug bad-spec`） |
+| `MEDIA_BAD_SPEC` | `url` 空 / 非 `http(s)` 或 `edl://`（r3）/ `mpv_options` key 不在白名单 / 值非法（域映射 `URL_INVALID`，同打 `[yt] bug bad-spec`） |
 | `MEDIA_LOAD_FAILED` | mpv `end-file` with error，或 load 过程失败（域用 `classify_stderr(detail)` 分类） |
 | `MPV_NO_FIRST_FRAME` | 15s 无首帧（沿用 Nemo `load_seq` 机制；超时后内核自行 stop 并发 `load-failed{code:"MPV_NO_FIRST_FRAME"}`） |
 

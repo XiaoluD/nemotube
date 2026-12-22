@@ -46,7 +46,8 @@ impl MediaSpec {
     /// 契约校验。Err = 人类可读 detail（域映射 `MEDIA_BAD_SPEC`，同打 `[yt] bug bad-spec`）。
     ///
     /// 规则（KERNEL-CONTRACT §4）：
-    /// 1. `url` 非空、`http://` 或 `https://` 开头、无空白 / 控制字符；
+    /// 1. `url` 非空、`http://` / `https://` / `edl://` 开头（r3：`edl://` 只给 direct 引擎把
+    ///    adaptiveFormats 的音视频两条直链合成一个虚拟流，见 `docs/ADR-002`）、无空白 / 控制字符；
     /// 2. `mpv_options` key ∈ 白名单；值 ≤ 2048 char、不含 `\n` `\r` NUL；同 key 不重复；
     /// 3. `headers` 名非空、名无 `:` / CR / LF；值无 CR / LF；
     /// 4. `start_at` 有限且 ≥ 0。
@@ -55,8 +56,8 @@ impl MediaSpec {
         if url.is_empty() {
             return Err("url is empty".into());
         }
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err("url must be http(s)".into());
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("edl://")) {
+            return Err("url must be http(s) or edl".into());
         }
         if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err("url contains whitespace/control char".into());

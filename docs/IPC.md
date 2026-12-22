@@ -189,10 +189,10 @@
 | engine | `kernel.play(MediaSpec{…})` | 说明 |
 |---|---|---|
 | `ytdlp`（默认） | 上面 §3 主链路原样：`url = https://www.youtube.com/watch?v=<vid>`，`ytdl: true`，`mpv_options` 含 `http-proxy` + `ytdl-raw-options` + `ytdl-format` | 零变化，v1 无账号路径 |
-| `direct`（实验 · **v0.1 实装 2026-12-22**） | `domain::engine::resolve(vid)`（`/usr/bin/curl`，15s×2）：`GET /watch?v=<vid>` 取 `visitorData` → `POST /youtubei/v1/player`（**VISIONOS** 客户端，匿名）→ `streamingData.hlsManifestUrl` 直接当 `url`（无 HLS 的老视频回落 `formats` 里 muxed 直链，按 `max_height` 取最高）→ `MediaSpec{url: <googlevideo 直链>, ytdl: false, mpv_options: [http-proxy]}`；`title` / `start_at` 同主链路 | mpv 自己经 `http-proxy` 取流（**不经 ytdl_hook** → 无 `ytdl-raw-options` / `ytdl-format`）；不依赖登录态（token 不进 player 请求）；**不改 `KERNEL-CONTRACT`** |
-| `direct` 起播失败 | resolve 失败（playability 非 OK / 网络 / 无流）→ **本次** 同一 `yt_play` 内 fallback ytdlp 主链路（写日志，不改 settings） | v0.1 未做：`kernel:load-failed` 后自动重试、连续 2 次会话内切回 `ytdlp` + toast、loopback HLS、SABR、`max_height` 对 HLS 档位的裁剪 |
+| `direct`（实验 · **v0.2 实装 2026-12-22**） | `domain::engine::resolve(vid)`（`/usr/bin/curl`，15s×2）：`GET /watch?v=<vid>` 取 `visitorData` → `POST /youtubei/v1/player`（**VISIONOS** 客户端，匿名）→ `streamingData.adaptiveFormats` 挑 video(mp4/avc1 ≤ `max_height`，同高取 bitrate 最高) + audio(mp4/mp4a.40.2 最高) → 拼 mpv **EDL**（`edl://!new_stream;!delay_open,media_type=video,…;%<len>%<url>,length=…;…`）→ `MediaSpec{url: edl://…, ytdl: false, mpv_options: [http-proxy]}`；没有成对 adaptive → 回落 `hlsManifestUrl`（v0.1 路线）→ 再回落 `formats` muxed | mpv 经 `http-proxy` 并行拉音视频两条 googlevideo 直链（**不经 ytdl_hook** → 无 `ytdl-raw-options` / `ytdl-format`）；不依赖登录态（token 不进 player 请求）；**契约 r3**：`MediaSpec.url` 允许 `edl://`（`docs/ADR-002`） |
+| `direct` 起播失败 | ① resolve 失败（playability 非 OK / 网络 / 无流）→ **本次** 同一 `yt_play` 内 fallback ytdlp 主链路（写日志，不改 settings）；② 起播后 `kernel:load-failed`（403 / `MPV_NO_FIRST_FRAME`）→ `bridge::on_load_failed` 调 `player::play_fallback_ytdlp(vid)` 用 ytdlp 重播（不弹错误）；**连续 2 次** fallback → 本进程后续播放不再尝试 direct（`Core.direct_guard.off`，不改 settings.json；直连首帧成功则 streak 清零） | 未做：UI toast（只写日志）、loopback HLS、SABR、HLS 档位按 `max_height` 裁剪 |
 
-`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 仅在 muxed 回落路径参与选档（HLS 路径由 mpv 自选最高带宽档）。v0.1 不建 `crates/nemo-yt` / 不起 loopback 服务（`docs/ENGINE.md` 的完整形态留后续里程碑）。
+`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 在 EDL（选 video 轨）与 muxed 回落路径生效，HLS 回落路径由 mpv 自选最高带宽档。VISIONOS 直链单给 mpv 会 403，故 v0.2 走 EDL（实测首帧 0.9–1.5s）；HLS 经代理 6–25s 会撞 15s 看门狗。不建 `crates/nemo-yt` / 不起 loopback 服务（`docs/ENGINE.md` 的完整形态留后续里程碑）。
 
 ---
 
@@ -281,7 +281,7 @@
 | 子进程并发 | 刷新 / 添加 **≤3** 源；线程池 N=4；yt-dlp 永不在主线程 | Y6（取代 plan R-07 的 ≤2） |
 | 启动静默刷新 | 只刷 `last_refresh` > 30min 的源，并发 ≤3，不阻塞渲染 | P01-3 |
 | 写盘 | tmp → fsync → rename 原子写；单写者 Rust | 公约 §3.3 |
-| 引擎 `resolve`（direct 起播） | 硬超时 **20s**（超时 → `NETWORK` → 触发 fallback ytdlp） | v1.1 |
+| 引擎 `resolve`（direct 起播） | 每请求硬超时 **15s**（watch + player 各一次，≤30s；超时 → `NETWORK` → 触发 fallback ytdlp） | v1.1 |
 | 引擎 `auth_*` · `account_*` | 硬超时 **10s** | v1.1 |
 | 引擎 `comments_*` | 硬超时 **8s**（超时 → `NETWORK`，抽屉内联失败） | v1.1 |
 

@@ -4,7 +4,7 @@
 
 pub const SCHEMA: &str = "nemo-kernel-contract/1";
 pub const CONTRACT_VERSION: &str = "1.0";
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 
 /// 10 个 op（全现役；墓碑 op 见 `TOMBSTONES`）。
 pub const OPS: [&str; 10] = [

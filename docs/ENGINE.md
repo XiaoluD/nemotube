@@ -10,9 +10,11 @@
 
 ---
 
-> **实装状态（2026-12-22）**：v0.1 直连引擎已落 `src-tauri/src/domain/engine.rs`（未新建 `crates/nemo-yt`、无 loopback HLS）：
-> `watch` 页取 `visitorData` → InnerTube `player`（VISIONOS 客户端，匿名）→ `streamingData.hlsManifestUrl`
-> （老视频回落 `formats` muxed 直链）直接交 mpv（`ytdl=false` + `http-proxy`）。
+> **实装状态（2026-12-22，v0.2）**：直连引擎落 `src-tauri/src/domain/engine.rs`（未新建 `crates/nemo-yt`、无 loopback HLS）：
+> `watch` 页取 `visitorData` → InnerTube `player`（VISIONOS 客户端，匿名）→ `streamingData.adaptiveFormats`
+> 挑 video(mp4/avc1 ≤ max_height) + audio(mp4/mp4a.40.2) → 拼 mpv **EDL**（`edl://…!delay_open…`）直接交 mpv
+> （`ytdl=false` + `http-proxy`）；没有成对 adaptive 时回落 `hlsManifestUrl` / `formats` muxed。
+> 契约 **r3** 因此允许 `MediaSpec.url` 为 `edl://`（`docs/ADR-002`）；运行时失败由 `player.rs` 自动 fallback ytdlp 保底。
 > 账号/订阅/评论等 `nemo-yt` 能力仍走 `domain/ytapi.rs` / `domain/account.rs`（curl 子进程）。本文其余为完整形态目标。
 
 ---

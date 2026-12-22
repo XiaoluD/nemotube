@@ -13,7 +13,7 @@ use nemo_kernel::{Geometry, KernelError, KernelEvent, MediaSpec, MpvPlayer, Tagg
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
-use crate::domain::{history, library, ytdlp};
+use crate::domain::{history, library, player, ytdlp};
 use crate::error::{codes, sanitize_detail, tail_chars, AppError, DETAIL_MAX_CHARS};
 use crate::state::{lock, Core};
 
@@ -334,6 +334,11 @@ fn on_first_frame(app: &AppHandle, core: &Core, ms: u32) {
         )
     };
     let (vid, title, media, w, h, watched, dur) = snap;
+    // 直连首帧成功 → 连续 fallback 计数清零（D-19；不解除已触发的会话级 off）
+    let is_direct = { lock(&core.session).engine == "direct" };
+    if is_direct {
+        lock(&core.direct_guard).note_success();
+    }
     logline!("[mpv] 首帧 {}x{} loadfile 后 {}ms", w, h, ms);
 
     // 只有 first-frame 才置已读（解析失败不算看过）
@@ -480,9 +485,43 @@ fn on_load_failed(app: &AppHandle, core: &Core, code: KernelError, detail: &str)
             return;
         }
         s.active = false;
-        (s.vid.clone(), s.title.clone(), s.proxy_set)
+        (s.vid.clone(), s.title.clone(), s.proxy_set, s.engine.clone())
     };
-    let (vid, title, proxy_set) = snap;
+    let (vid, title, proxy_set, engine) = snap;
+    // D-19 运行时保底：direct 失败（load-failed / 无首帧）→ 同一 vid 自动用 ytdlp 重播一次；
+    // 连续 2 次 fallback → 本进程后续播放直接走 ytdlp（不改 settings.json）。
+    if engine == "direct" {
+        if let Some(v) = vid.as_deref() {
+            let tripped = { lock(&core.direct_guard).note_fallback() };
+            logline!(
+                "[yt] engine=direct failed code={} detail={:?} → fallback ytdlp vid={}",
+                code.code(),
+                sanitize_detail(detail, DETAIL_MAX_CHARS),
+                v
+            );
+            if tripped {
+                logline!("[yt] direct engine disabled for this session (2 consecutive fallbacks)");
+            }
+            match player::play_fallback_ytdlp(core, v) {
+                Ok(_) => return,
+                Err(e) => {
+                    let clean = sanitize_detail(&e.detail.clone().unwrap_or_default(), DETAIL_MAX_CHARS);
+                    logline!("[yt] err code={} detail={:?} (direct fallback to ytdlp failed)", e.code, clean);
+                    let mut err_payload = json!({ "code": e.code });
+                    if !clean.is_empty() {
+                        err_payload["detail"] = json!(clean);
+                    }
+                    emit(app, EV_ERROR, err_payload);
+                    let mut stopped = json!({ "phase": "stopped", "vid": v });
+                    if let Some(t) = title {
+                        stopped["title"] = json!(t);
+                    }
+                    emit(app, EV_PLAY_STATE, stopped);
+                    return;
+                }
+            }
+        }
+    }
     let (dcode, ddetail) = map_kernel_error(&code, detail, proxy_set);
     let clean = sanitize_detail(&ddetail, DETAIL_MAX_CHARS);
     logline!("[yt] err code={} detail={:?}", dcode, clean);

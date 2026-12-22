@@ -98,6 +98,31 @@ impl Session {
     }
 }
 
+/// 直连引擎会话级保底（D-19：连续 2 次失败 fallback → 本进程剩余时间不再尝试 direct，不改 settings.json）。
+#[derive(Debug, Clone, Default)]
+pub struct DirectGuard {
+    /// 连续 fallback 次数（直连首帧成功即清零）。
+    pub streak: u32,
+    /// 连续 2 次 fallback 后置 true：后续 `yt_play` 直接走 ytdlp。
+    pub off: bool,
+}
+
+impl DirectGuard {
+    /// 记一次 direct 失败 fallback；返回 `true` 表示已触发「本会话切回 ytdlp」。
+    pub fn note_fallback(&mut self) -> bool {
+        self.streak = self.streak.saturating_add(1);
+        if self.streak >= 2 {
+            self.off = true;
+        }
+        self.off
+    }
+
+    /// 直连首帧成功：连续计数清零（不解除 off——本会话已切回就保持）。
+    pub fn note_success(&mut self) {
+        self.streak = 0;
+    }
+}
+
 /// 进程级共享核心状态。
 pub struct Core {
     pub data_root: PathBuf,
@@ -119,6 +144,8 @@ pub struct Core {
     pub probe_cache: Mutex<Option<(Instant, Value)>>,
     /// 账号运行时（Keychain 凭据 + 等待授权的设备码流程）。
     pub auth: Mutex<AuthRuntime>,
+    /// 直连引擎会话级保底状态（D-19）。
+    pub direct_guard: Mutex<DirectGuard>,
 }
 
 impl Core {
@@ -161,6 +188,7 @@ impl Core {
             session: Mutex::new(Session::default()),
             probe_cache: Mutex::new(None),
             auth: Mutex::new(auth),
+            direct_guard: Mutex::new(DirectGuard::default()),
         });
 
         // 日志首行：契约自述（排障先看它）
@@ -254,5 +282,28 @@ impl AppState {
         AppState {
             core: Core::init(app),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DirectGuard;
+
+    #[test]
+    fn direct_guard_trips_after_two_consecutive_fallbacks() {
+        let mut g = DirectGuard::default();
+        assert!(!g.note_fallback());
+        assert_eq!(g.streak, 1);
+        assert!(!g.off);
+        // 中间直连成功一次 → 连续计数清零
+        g.note_success();
+        assert!(!g.note_fallback());
+        assert!(!g.off, "一次成功即打断“连续”");
+        // 连续两次 → 本会话切回 ytdlp
+        assert!(g.note_fallback());
+        assert!(g.off);
+        // off 之后 note_success 不解除（只清计数）
+        g.note_success();
+        assert!(g.off);
     }
 }

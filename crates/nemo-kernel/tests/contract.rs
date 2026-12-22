@@ -5,10 +5,10 @@ use nemo_kernel::ffi;
 use nemo_kernel::spec::{validate_set_option, MediaSpec, PlayerConfig};
 
 #[test]
-fn contract_cardinalities_match_r2() {
+fn contract_cardinalities_match_r3() {
     assert_eq!(contract::SCHEMA, "nemo-kernel-contract/1");
     assert_eq!(contract::CONTRACT_VERSION, "1.0");
-    assert_eq!(contract::REVISION, 2);
+    assert_eq!(contract::REVISION, 3);
     assert_eq!(contract::OPS.len(), 10);
     assert_eq!(contract::EVENTS.len(), 8);
     assert_eq!(contract::ERRORS.len(), 4);
@@ -63,6 +63,16 @@ fn media_spec_roundtrip_and_defaults() {
     assert!(min.mpv_options.is_empty());
     assert!(min.start_at.is_none());
     assert!(min.validate().is_ok());
+
+    // r3：edl://（direct 引擎音视频分离直链合成）通过校验；含空白仍拒
+    let edl = MediaSpec::new(
+        "edl://!new_stream;!no_clip;!delay_open,media_type=video,codec=h264;%12%https://x/v,length=10;!new_stream;!delay_open,media_type=audio,codec=aac;%12%https://x/a,length=10",
+        false,
+    );
+    assert!(edl.validate().is_ok());
+    let mut bad_edl = edl.clone();
+    bad_edl.url = format!("{} x", edl.url);
+    assert!(bad_edl.validate().unwrap_err().contains("whitespace"));
 }
 
 #[test]
@@ -71,6 +81,11 @@ fn media_spec_rejects_bad_inputs() {
     assert!(s.validate().unwrap_err().contains("empty"));
     s.url = "ftp://x".into();
     assert!(s.validate().unwrap_err().contains("http"));
+    // r3：edl:// 允许（direct 引擎音视频分离 EDL），其余非 http(s) 仍拒
+    s.url = "file:///etc/passwd".into();
+    assert!(s.validate().unwrap_err().contains("http"));
+    s.url = "javascript:alert(1)".into();
+    assert!(s.validate().is_err());
     s.url = "https://www.youtube.com/watch?v=a b".into();
     assert!(s.validate().unwrap_err().contains("whitespace"));
 
