@@ -1,8 +1,10 @@
 //! 直连引擎（`settings.tube.engine = "direct"`，D-19）：**不经 yt-dlp** 取流。
 //!
 //! v0.2 路径（2026-12-22，零 crate 新增，出网复用 `ytapi::curl_json` 的 `/usr/bin/curl`）：
-//! 1. `GET /watch?v=<vid>` → 从 ytcfg 里取 `visitorData`（没有它 player 接口会回
-//!    `LOGIN_REQUIRED: Sign in to confirm you're not a bot`）；
+//! 1. `GET /`（YouTube 首页）→ 从 ytcfg 里取 `visitorData`（没有它 player 接口会回
+//!    `LOGIN_REQUIRED: Sign in to confirm you're not a bot`）。
+//!    **不再用 `/watch?v=`**：2026-12-22 实测代理出口被 YouTube 风控时 `/watch` 会 302 到
+//!    `google.com/sorry`（429），而首页仍是 200、player 接口照常 `status=OK`；首页取不到再退回 watch；
 //! 2. `POST /youtubei/v1/player`（**VISIONOS** 客户端，匿名；yt-dlp 同款）→
 //! 3. `streamingData.adaptiveFormats` 里挑 **video(mp4/avc1 ≤ max_height) + audio(mp4/mp4a)** 两条
 //!    直链，按 mpv 的 EDL 语法拼成 `edl://…!delay_open,media_type=video…;…;!delay_open,media_type=audio…`
@@ -27,6 +29,7 @@ use serde_json::{json, Value};
 use crate::domain::ytapi;
 use crate::error::{codes, AppError};
 
+const HOME_URL: &str = "https://www.youtube.com/?hl=en&gl=US";
 const WATCH_BASE: &str = "https://www.youtube.com/watch";
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 /// VISIONOS 客户端 UA（yt-dlp `visionos` 同款；web 系客户端现在都要 PO Token，这个不要）。
@@ -293,19 +296,36 @@ pub fn pick_stream(doc: &Value, max_height: i64) -> Result<Resolved, AppError> {
     Err(net("direct: no playable stream in player response"))
 }
 
-/// 直连取流：watch 页（拿 visitorData）→ VISIONOS player → 可播地址。失败一律 `NETWORK`（上层 fallback）。
-pub fn resolve(vid: &str, proxy: &str, max_height: i64) -> Result<Resolved, AppError> {
-    // ① watch 页：只要 visitorData
-    let watch_url = format!("{WATCH_BASE}?v={vid}&hl=en&gl=US");
-    let watch_hdrs = [
+/// 取 `visitorData`：先首页（风控时 `/watch` 会 302 到 sorry 页，首页不会），失败再试 watch 页。
+fn fetch_visitor_data(vid: &str, proxy: &str) -> Result<String, AppError> {
+    let hdrs = [
         ("User-Agent", UA.to_string()),
         ("Cookie", CONSENT_COOKIE.to_string()),
     ];
-    let w = ytapi::curl_json("GET", &watch_url, &watch_hdrs, None, proxy, TIMEOUT)?;
-    if w.status != 200 {
-        return Err(net(format!("direct watch HTTP {}", w.status)));
+    let home = ytapi::curl_json("GET", HOME_URL, &hdrs, None, proxy, TIMEOUT)?;
+    if home.status == 200 {
+        if let Some(v) = extract_visitor_data(&home.body) {
+            return Ok(v);
+        }
     }
-    let visitor = extract_visitor_data(&w.body).unwrap_or_default();
+    let watch_url = format!("{WATCH_BASE}?v={vid}&hl=en&gl=US");
+    let w = ytapi::curl_json("GET", &watch_url, &hdrs, None, proxy, TIMEOUT)?;
+    if w.status == 200 {
+        if let Some(v) = extract_visitor_data(&w.body) {
+            return Ok(v);
+        }
+        return Ok(String::new());
+    }
+    Err(net(format!(
+        "direct visitorData HTTP home={} watch={}",
+        home.status, w.status
+    )))
+}
+
+/// 直连取流：首页（拿 visitorData）→ VISIONOS player → 可播地址。失败一律 `NETWORK`（上层 fallback）。
+pub fn resolve(vid: &str, proxy: &str, max_height: i64) -> Result<Resolved, AppError> {
+    // ① 取 visitorData
+    let visitor = fetch_visitor_data(vid, proxy)?;
 
     // ② player（VISIONOS，匿名）
     let mut client = json!({
