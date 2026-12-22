@@ -15,6 +15,7 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -32,6 +33,24 @@ const TV_SCOPE: &str = "http://gdata.youtube.com https://www.googleapis.com/auth
 const CONSENT_COOKIE: &str = "SOCS=CAI";
 const DEVICE_MODEL: &str = "ytlr::";
 const MAX_SUB_PAGES: usize = 25;
+
+/// TVHTML5 会话里最近一次响应给的 `visitorData`（后续请求带上更稳；空 = 还没拿到）。
+static TV_VISITOR: Mutex<Option<String>> = Mutex::new(None);
+
+/// 记下响应里的 visitorData（只在还没拿到时写）。
+fn remember_visitor(body: &str) {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(vis) = v.pointer("/responseContext/visitorData").and_then(Value::as_str) {
+            if !vis.is_empty() {
+                if let Ok(mut g) = TV_VISITOR.lock() {
+                    if g.is_none() {
+                        *g = Some(vis.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn net(detail: impl Into<String>) -> AppError {
     AppError::with_detail(codes::NETWORK, detail)
@@ -343,14 +362,17 @@ pub fn refresh(proxy: &str, refresh_token: &str) -> Result<RefreshOutcome, AppEr
 // ---------------------------------------------------------------------------
 
 fn tv_context() -> Value {
-    json!({
-        "client": {
-            "clientName": "TVHTML5",
-            "clientVersion": TV_CLIENT_VERSION,
-            "hl": "zh-CN",
-            "gl": "US",
-        }
-    })
+    let vis = TV_VISITOR.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    let mut client = json!({
+        "clientName": "TVHTML5",
+        "clientVersion": TV_CLIENT_VERSION,
+        "hl": "zh-CN",
+        "gl": "US",
+    });
+    if !vis.is_empty() {
+        client["visitorData"] = json!(vis);
+    }
+    json!({ "client": client })
 }
 
 fn innertube_post(proxy: &str, path: &str, access_token: &str, body: &Value, timeout: Duration) -> Result<HttpResp, AppError> {
@@ -363,7 +385,39 @@ fn innertube_post(proxy: &str, path: &str, access_token: &str, body: &Value, tim
         ("Authorization", format!("Bearer {access_token}")),
         ("Cookie", CONSENT_COOKIE.to_string()),
     ];
-    curl_json("POST", &url, &headers, Some(&body.to_string()), proxy, timeout)
+    let r = curl_json("POST", &url, &headers, Some(&body.to_string()), proxy, timeout)?;
+    if (200..300).contains(&r.status) {
+        remember_visitor(&r.body);
+    }
+    Ok(r)
+}
+
+/// 带账号的 TVHTML5 InnerTube 调用（`browse` / `next` / `like/like` / `browse/edit_playlist`…）：
+/// 返回解析后的 JSON；401/403 → `AUTH_FAILED`，其余非 2xx → `NETWORK`。
+pub fn tv_json(
+    proxy: &str,
+    access_token: &str,
+    path: &str,
+    body: &Value,
+    timeout: Duration,
+) -> Result<Value, AppError> {
+    let p = path.trim_start_matches('/');
+    // 调用方只给业务参数（browseId / continuation / target…）；TVHTML5 的 context 在这里统一补
+    let mut payload = body.clone();
+    if let Value::Object(m) = &mut payload {
+        if !m.contains_key("context") {
+            m.insert("context".to_string(), tv_context());
+        }
+    }
+    let r = innertube_post(proxy, p, access_token, &payload, timeout)?;
+    if r.status == 401 || r.status == 403 {
+        return Err(AppError::with_detail(codes::AUTH_FAILED, format!("{p} HTTP {}", r.status)));
+    }
+    if !(200..300).contains(&r.status) {
+        let snip: String = r.body.chars().take(220).collect();
+        return Err(net(format!("{p} HTTP {} body={}", r.status, snip.replace('\n', " "))));
+    }
+    serde_json::from_str(&r.body).map_err(|e| net(format!("{p}: invalid json ({e})")))
 }
 
 /// 取字符串：兼容 `"x"` / `{"simpleText":"x"}` / `{"runs":[{"text":"x"}…]}` / `{"content":"x"}`。

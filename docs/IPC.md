@@ -8,7 +8,7 @@
 | 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
 | 维护 | owner：Sean。加/改命令 = 改本文 + `web/src/core/ipc.ts` + `src-tauri/src/commands.rs` + `tools/test/ipc-contract.test.js`，四处缺一不可 |
 
-**规模：45 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
+**规模：46 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
 
 | 域 | 命令数 | 版本 |
 |---|---|---|
@@ -43,7 +43,7 @@
 
 ---
 
-## 2. 命令全表（45）
+## 2. 命令全表（46）
 
 > 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
 
@@ -165,13 +165,14 @@
 
 | # | 命令 | 入参 | 出参 | 控件 | 备注 |
 |---|---|---|---|---|---|
-| 39 | `yt_home_feed` | `{}` | `{ items: FeedVideo[] }` | 首页推荐网格 | `browse FEwhat_to_watch` → `compactVideoRenderer`（≤20 条首页 60+，按出现顺序）；无条目 → `NETWORK` |
+| 39 | `yt_home_feed` | `{ cursor?: string }` | `{ items: FeedVideo[], cursor: string, source: "account"\|"topic" }` | 首页推荐网格 | 已登录：TVHTML5 `browse FEwhat_to_watch`（Bearer）→ 个性化推荐（`tileRenderer` / `compactVideoRenderer` 都解析）+ 刷新去重（记住最近 400 条与最远翻页点，刷新给没看过的）+ `cursor` 接着翻；未登录：音乐 / 新闻 / 课程 / 体育 4 个主题频道交错；无条目 → `NETWORK` |
 | 40 | `yt_search_page` | `{ q: string, sort?: "rating"\|"date"\|"views", upload?: "hour"\|"today"\|"week"\|"month"\|"year", kind?: "video"\|"channel"\|"playlist", cursor?: string }` | `{ items: FeedVideo[], cursor: string \| null }` | 搜索页 + 筛选条 | `POST /search`；筛选编码进 `params`（protobuf，见 `feed::search_params`）；`q` 空 → `URL_INVALID`；硬超时 15s |
 | 41 | `yt_watch_detail` | `{ vid: string }` | `WatchDetail`（见下） | watch 页（标题 / 频道 / 简介 / 点赞 / 相关推荐 / 画质档 / 字幕轨） | `next{videoId}` + `player{videoId}`（后者失败可缺省：heights/captions 回空数组）；`related` 为 `next` 里除当前 vid 外的全部视频条目 |
 | 42 | `yt_channel_page` | `{ cid: string, cursor?: string }` | `{ id, name, handle, avatar, banner, subs_text, videos_text, description, items: FeedVideo[], cursor: string \| null }` | 频道页 | `browse{browseId: cid, params: "EgZ2aWRlb3PyBgQKAjoA"}`（视频 tab，最新）；`cid` 为空 → `URL_INVALID` |
 | 43 | `yt_captions` | `{ vid: string, lang?: string }` | `{ lang: string, cues: { t: number, d: number, text: string }[] }` | watch 字幕浮层 | `player` 取 `captionTracks[].baseUrl` → `&fmt=json3` → `events[].segs`；`t`/`d` 毫秒；无字幕轨 → `{ lang: "", cues: [] }`（正常返回）；硬超时 12s |
 | 44 | `yt_set_speed` | `{ speed: number }` | `{ speed: number }` | watch HUD 倍速菜单 | clamp 0.25–4.0（保留 2 位）；内核 `set_option key=speed`（内核契约 r4，见 `docs/ADR-003-speed-option.md`）；内核不可用 → `MPV_UNAVAILABLE`；新一次 `yt_play` 起播自动归 1.00 |
 | 45 | `yt_set_quality` | `{ height: number, pos?: number, paused?: boolean }` | `{ applied: boolean, height: number }` | watch HUD 画质菜单 | 按 `height` 覆盖 `max_height` 重新取流 + 从 `pos`（缺省当前会话位置）续播；`paused:true` 起播即暂停；无当前会话 → `applied:false`；越界（>4320）→ `URL_INVALID` |
+| 46 | `yt_subs_feed` | `{ cursor?: string, params?: string }` | `{ items: FeedVideo[], cursor: string, channels: { id: string, name: string, params: string }[] }` | 订阅页「全部订阅」 | 需登录（未登录 → `AUTH_REQUIRED`，前端退回本地源）；TVHTML5 `browse FEsubscriptions`：摘掉「最相关」货架后按最新混排所有已订阅频道；`channels` 只在第一页返回（每个频道一个 tab，`params` 原样传回 = 只看该频道）；`cursor` 翻页 |
 | — | 错误分支（#36 #37） |  |  |  | v1.4：`yt_comments_list` / `yt_comments_replies` **改真实现**（入参 / 出参 / 错误码不变）；VISIONOS 只给「查看全部回复」面板参数时 `yt_comments_replies` 回 `{ items: [], cursor: null }`（不报错） |
 
 **`FeedVideo` 结构（`web/src/core/types.ts` 镜像）**
@@ -347,4 +348,5 @@
 | **v1.2** | 2026-12-22 | **D-21 口径变更（非功能变更）**：`sidecar` → 进程内引擎模块 `crates/nemo-yt`（`docs/ENGINE.md` v2 取代 `docs/SIDECAR.md` v1）；37 命令 / 7 事件 / 12 错误码 / 全部入参出参**不变**；仅 §2 G/H 说明列与 §3.1 §4 §7 的实现指向由 `sidecar /…` 改为引擎方法名 |
 | **v1.3** | 2026-12-22 | **M1.5 W3 内嵌画面**：**+1 命令** `#38 yt_player_geometry`（前端上报 `.po-screen` 内缩量 → 内核 `geometry` op → 原生 mpv 视图）→ **38 命令**；7 事件 / 12 错误码 / 内核 10 op 8 事件**不变**；`docs/DESIGN.md` §6 画面矩形口径不变 |
 | **v1.4** | 2026-12-23 | **内容发现域 I**：+7 命令（#39 `yt_home_feed` / #40 `yt_search_page` / #41 `yt_watch_detail` / #42 `yt_channel_page` / #43 `yt_captions` / #44 `yt_set_speed` / #45 `yt_set_quality`）→ **45 命令**；评论 #36/#37 由 M1 占位改真实现（形状不变）；7 事件 / 12 错误码不变；内核契约 r4（`set_option` + `speed`，ADR-003） |
+| **v1.5** | 2026-12-22 | **登录态内容流**：+1 命令 `#46 yt_subs_feed`（账号订阅动态）→ **46 命令**；`#39 yt_home_feed` 入参加 `cursor?`、出参加 `cursor` / `source`（登录 = 账号个性化推荐，匿名 = 主题墙）；`yt_account_set_like` / `yt_account_add_watch_later` 由占位改真实现（形状不变） |
 | **v1.2 注记** | 2026-12-22 | **ADR-001-C（只加注记，不改字段名 / 不改出参形状，不升 v1.3）**：#29 备注写明「出参不含 `device_code`」；#30 备注写明「入参 `device_code` 字段名沿用 v1.2，值 = #29 的 `user_code`，后端以它查内存 pending flow」——见 `docs/ADR-001-m1-contract-notes.md`。闸门 `tools/test/ipc-contract.test.js` 增补契约面断言（入参键名 / 事件载荷键名 / 映射表 / 信封 / emit 核查） |

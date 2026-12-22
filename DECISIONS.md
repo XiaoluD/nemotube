@@ -492,3 +492,26 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - `scripts/verify.sh` 全绿：kernel 6+9 + contract、ipc-contract、nemotube `--lib` 105 passed / 2 ignored、tsc、web npm test 8/8、vite build、sync-tokens/sync-icons、tokens.lint、skin-palette 24/24、icons.lint、contract.lint。
 - 真机（pid 50102/52777/55990 多轮）：首页 4 列真封面网格 + `imgcache` 34 张落地；观看页 `geom l=76 t=60 r=380 b=278 -> frame=(76,278 824x463)` 视画面/信息区/相关推荐三块不重叠；点画面暂停（中心徽标像素验证）→ 时间停住，空格同效；倍速菜单 7 档、画质菜单 8 档（选 720p 后 `max_height=720 start_at=Some(...)`）；字幕加载出真实中文 cue；评论抽屉真数据（5 条、热门/最新、没有更多了）；相关推荐点击切换；顶栏返回/Esc 回首页 + 迷你条（点击重开）；全屏 F：`geom 0,0,0,0 frame=(0,0 1710x1073)`、壳层隐藏、退出恢复 1280×801；顶栏搜索「jazz piano」→ 20 条结果 + 三行筛选 + 空态引导；频道页头部 + 复制频道链接 + 网格；订阅页 10 源/1580 条/193 新；历史 13 条带进度；收藏空态；设置面板外观页；Dock 切页自动收起观看层。
 - 已知限制：直连引擎（EDL）部分视频 15s 无首帧或 `end-file -16` → 自动回退 ytdlp（同会话 2 次后停用 direct），个别长视频起播 10–25s；失败时保留错误面板可重试。
+
+## 19. 账号内容流（对齐 MyDouyin 的「订阅 207 频道 / 个性化推荐」）：TVHTML5 认证 InnerTube（2026-12-22）
+
+**症状**（用户报障）：「还是和 mydouyin 差很多……比如订阅数不够，推荐质量也很差」。
+根因（对着本地 MyDouyin 源码 `internal/yt/client.go` 逐条对照）：
+1. **首页推荐走匿名 VISIONOS `FEwhat_to_watch`**（无账号上下文、只拿第一页），换一批还是同一批；
+2. **订阅 = 本地源模型**：`yt_account_import_subs` 上限 50、每频道单独 `yt-dlp` 刷新（50 源里多数 `YTDLP_FAIL_UNKNOWN/NETWORK`），订阅页只剩十来条能看；而账号实际有 **198 个订阅频道**；
+3. `yt_account_set_like` / `yt_account_add_watch_later` 还是「未实现」占位，点「赞 / 稍后看」必报错。
+
+**决策**：
+- `ytapi::tv_json`：TVHTML5 + Bearer 的统一入口，自动补 `context`（TVHTML5 7.20261125 / hl=zh-CN / gl=US / visitorData 自动记下后续携带）；401/403 → `AUTH_FAILED`，其余非 2xx → `NETWORK`；
+- `account::try_token` / `access_token` 暴露给内容域；`account_set_like` → `like/like` | `like/removelike`；`account_add_watch_later` → `browse/edit_playlist` `WL` + `ACTION_ADD_VIDEO`（与 MyDouyin `client.go::SetLiked`、`playlists.go::AddToWatchLater` 同协议）；
+- **首页 `yt_home_feed{cursor?}`**：登录态 = TVHTML5 `browse FEwhat_to_watch`（`tileRenderer` 解析：标题 / 频道 / 频道 ID / 时长 / LIVE / 播放量 / 发布时间）；刷新时过滤最近 400 条已展示 + 记住最远翻页点（frontier），不够一屏继续往后读（最多 3 页）；`cursor` 翻页；匿名 = 音乐 / 新闻 / 课程 / 体育 4 主题频道交错（对齐 `topicWall`），不再是匿名通用流；
+- **订阅 `yt_subs_feed{cursor?, params?}`（新命令 #46）**：登录态 = TVHTML5 `browse FEsubscriptions`，摘掉「最相关」货架（`shelfRenderer` 有 header 且无 `tvhtml5ShelfRendererType`）后按最新混排**所有已订阅频道**；`channels` = 页内 `tabRenderer`（params 解码出 `UC…`，一次拿到 198 个频道，每个带 `params` 传回即只看该频道）；`cursor` 翻页；未登录 → `AUTH_REQUIRED`，前端仍走本地源旧视图；
+- **前端**：`HomeSlice` 加 `cursor / loadingMore / source`、新增 `SubsSlice`（items/cursor/channels/params/channelId）；首页下滑自动加载 + 「加载更多」+ 来源说明；订阅页登录态 = `AccountSubs`（顶部频道 chips 横向滚动 + 混排网格 + 无限加载 + 刷新），未登录保留本地源布局；`views_text` / `published_text` 本地化（`localViews` / `localAgo`：「14万 · 5天前」）；登录态变化时首页与订阅切片自动清空重拉；
+- 契约：`docs/IPC.md` v1.5（46 命令；#39 入参/出参扩展、#46 新增），`ipc-contract.test.js` 45→46，`web/src/core/{ipc,types}.ts` 同步。
+
+**验收（2026-12-22 真机，账号 @seanwu3543）**：
+- `scripts/verify.sh` 全绿（Rust 106 passed、web 8/8、IPC 46/46、tokens/contract/icons/skin 全 0）；
+- 首页：「按你的账号观看兴趣推荐」个性化流（如「车贩子亏麻了？17:42」「2027款海豹06EV 14:26」）；点「换一批」换出另一批（东北实测 / DeepSeek V5…）；`cargo` 单测 `tv_tiles_and_continuation` 锁定 tileRenderer / 摘货架 / 频道 params 解析；
+- 订阅页：「198 个订阅频道 · 最新上传按时间混排 · 已加载 30 条」，频道 chips（全部 / 新官场 / 大刘科普 / 鲁社长直播简报…）；点「大刘科普」→「该频道的最新上传 · 已加载 19 条」；
+- 点赞 → 日志 `[yt] set_like ok`；稍后看 → `[yt] add_watch_later ok` + toast「已加入「稍后观看」」；
+- 直连验证：TVHTML5 `FEwhat_to_watch` 首页 20 tiles / 5 continuation，下一页 20 tiles；`FEsubscriptions` 首屏 45 tiles + 207 tabs，下一页 15 tiles。

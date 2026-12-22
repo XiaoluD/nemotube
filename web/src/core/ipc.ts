@@ -27,6 +27,7 @@ import type {
   FavListResult,
   HistoryListResult,
   HomeFeedResult,
+  SubsFeedResult,
   ImportSubsResult,
   KernelInfo,
   ListVideosArgs,
@@ -311,9 +312,14 @@ export function ytCommentsReplies(args: { vid: string; cid: string; cursor?: str
 
 // ───────────────────────── I · 内容发现（7） ─────────────────────────
 
-/** #39 yt_home_feed {} → { items }（首页推荐 browse FEwhat_to_watch） */
-export function ytHomeFeed(): Promise<Result<HomeFeedResult>> {
-  return call<HomeFeedResult>("yt_home_feed");
+/** #39 yt_home_feed { cursor? } → { items, cursor, source }（登录 = 账号个性化推荐；匿名 = 主题墙） */
+export function ytHomeFeed(cursor?: string): Promise<Result<HomeFeedResult>> {
+  return call<HomeFeedResult>("yt_home_feed", { cursor });
+}
+
+/** #46 yt_subs_feed { cursor?, params? } → { items, cursor, channels }（账号订阅动态 FEsubscriptions） */
+export function ytSubsFeed(args: { cursor?: string; params?: string } = {}): Promise<Result<SubsFeedResult>> {
+  return call<SubsFeedResult>("yt_subs_feed", { ...args });
 }
 
 /** #40 yt_search_page { q, sort?, upload?, kind?, cursor? } → { items, cursor } */

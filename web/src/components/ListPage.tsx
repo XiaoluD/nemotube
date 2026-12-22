@@ -3,13 +3,15 @@
 //  · 历史：网格 + 观看进度条 + 清空历史
 //  · 收藏：网格
 // 数据仍走既有 library 命令（yt_list_videos / yt_history_list / yt_fav_list），封面走 ntimg://。
-import { useMemo, type MouseEvent as ReactMouseEvent, type ReactElement } from "react";
+import { useEffect, useMemo, type MouseEvent as ReactMouseEvent, type ReactElement, type UIEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { filterStageRows, selectRail } from "../store/selectors";
-import { fmtRelative, fmtViews } from "../core/format";
-import { FeedGrid, GridSkeleton, PageEmpty, type GridItem } from "./FeedGrid";
+import { fmtRelative, fmtViews, localAgo, localViews } from "../core/format";
+import { errorToastText } from "../core/errors";
+import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
 import type { StageRow } from "../store/state";
+import type { FeedVideo } from "../core/types";
 
 function rowItem(r: StageRow, mode: "subs" | "history" | "favorites", now: number): GridItem {
   const v = r.video;
@@ -30,6 +32,147 @@ function rowItem(r: StageRow, mode: "subs" | "history" | "favorites", now: numbe
     badge: v.unread ? "新" : undefined,
     progress,
   };
+}
+
+/** FeedVideo（账号订阅动态 / 首页推荐）→ 网格卡片；播放量 / 时间文案本地化。 */
+function feedItem(v: FeedVideo): GridItem {
+  return {
+    vid: v.vid,
+    title: v.title,
+    channel: v.channel,
+    channel_id: v.channel_id || undefined,
+    dur: v.dur,
+    live: v.live,
+    views_text: localViews(v.views_text),
+    published_text: localAgo(v.published_text),
+    badge: v.badge || undefined,
+  };
+}
+
+/** 登录态订阅页：账号所有订阅频道的最新上传按时间混排（TVHTML5 FEsubscriptions），
+ *  顶部频道 chips 即订阅页的频道 tab（点一下只看该频道）。 */
+function AccountSubs() {
+  const { state, actions } = useStore();
+  const { subs } = state;
+
+  useEffect(() => {
+    if (!subs.loaded && !subs.loading) actions.loadSubs(subs.params, subs.channelId);
+  }, [subs.loaded, subs.loading, subs.params, subs.channelId, actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!subs.cursor || subs.loading || subs.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.subsMore();
+  };
+
+  const curName = subs.channelId ? subs.channels.find((c) => c.id === subs.channelId)?.name ?? "订阅频道" : "全部订阅";
+  const sub = subs.channelId
+    ? "该频道的最新上传"
+    : subs.channels.length > 0
+      ? `${subs.channels.length} 个订阅频道 · 最新上传按时间混排`
+      : "你订阅的频道的最新上传，按时间混排";
+
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>{curName}</h1>
+            <div className="page-sub">
+              {sub}
+              {subs.items.length > 0 ? ` · 已加载 ${subs.items.length} 条` : ""}
+            </div>
+          </div>
+          <div className="page-tools">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => actions.loadSubs(subs.params, subs.channelId)}
+              disabled={subs.loading}
+              aria-busy={subs.loading}
+            >
+              <Icon name="refresh" size={14} />
+              {subs.loading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </div>
+
+        {subs.channels.length > 0 ? (
+          <div className="filter-row subs-chrow" role="tablist" aria-label="订阅频道">
+            <button
+              type="button"
+              className={"pill" + (subs.params === "" ? " on" : "")}
+              role="tab"
+              aria-selected={subs.params === ""}
+              onClick={() => actions.subsPick("", "")}
+            >
+              全部
+            </button>
+            {subs.channels.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={"pill" + (subs.params === c.params ? " on" : "")}
+                role="tab"
+                aria-selected={subs.params === c.params}
+                onClick={() => actions.subsPick(c.params, c.id)}
+                title={c.name}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {subs.items.length === 0 && subs.loading ? (
+          <GridSkeleton n={15} />
+        ) : subs.items.length === 0 && subs.error ? (
+          <PageError text={errorToastText(subs.error)} onRetry={() => actions.loadSubs(subs.params, subs.channelId)} />
+        ) : subs.items.length === 0 ? (
+          <PageEmpty
+            icon="inbox"
+            title="这个频道还没有新动态"
+            sub="换一个频道看看，或者点「全部」看所有订阅的最新上传"
+            action={{ label: "看全部订阅", onClick: () => actions.subsPick("", "") }}
+          />
+        ) : (
+          <>
+            {subs.error ? (
+              <div className="inline-err" role="alert">
+                <Icon name="warn" size={14} />
+                <span>刷新失败：{errorToastText(subs.error)}</span>
+                <button type="button" className="btn btn-sm" onClick={() => actions.loadSubs(subs.params, subs.channelId)}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+            <FeedGrid items={subs.items.map(feedItem)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            {subs.cursor ? (
+              <div className="page-foot">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void actions.subsMore()}
+                  disabled={subs.loadingMore}
+                  aria-busy={subs.loadingMore}
+                >
+                  {subs.loadingMore ? "加载中…" : "加载更多"}
+                </button>
+              </div>
+            ) : (
+              <div className="page-foot">
+                <span className="page-end">没有更多了</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function ListPage() {
@@ -107,6 +250,9 @@ export function ListPage() {
       </div>
     );
   }
+
+  /* ── 订阅：登录态直接用账号订阅动态（所有订阅频道混排，未登录才用本地源） ── */
+  if (auth.logged_in) return <AccountSubs />;
 
   /* ── 订阅（全部更新 / 单个频道 / 播放列表） ── */
   const curSrc = rail.sources.find((s) => s.id === state.srcId) ?? null;

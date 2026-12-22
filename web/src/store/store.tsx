@@ -86,7 +86,12 @@ export interface Actions {
   openSearch(): void;
   goBack(): void;
   leaveWatch(): void;
-  loadHome(): Promise<void>;
+  loadHome(append?: boolean): Promise<void>;
+  loadHomeMore(): Promise<void>;
+  /** 账号订阅动态（需登录）：params 为空 = 全部订阅；params 非空 = 只看该频道 */
+  loadSubs(params?: string, channelId?: string): void;
+  subsPick(params: string, channelId: string): void;
+  subsMore(): Promise<void>;
   /** 顶栏搜索框提交：11 位 ID / YouTube 链接 → 直接播；频道链接 → 频道页；其它 → 搜索页 */
   submitSearch(q: string): Promise<void>;
   runSearch(q: string, opts?: { sort?: string; upload?: string; kind?: string }): Promise<void>;
@@ -203,6 +208,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let countSeq = 0;
   let toastSeq = 0;
   let homeSeq = 0;
+  let subsSeq = 0;
   let searchSeq = 0;
   let chanSeq = 0;
   let watchSeq = 0;
@@ -525,13 +531,41 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
 
   /* ────────────── 内容发现（首页 / 搜索 / 频道 / 观看详情） ────────────── */
 
-  const loadHome = async (): Promise<void> => {
+  const loadHome = async (append = false): Promise<void> => {
+    const cur = get();
+    if (append && !cur.home.cursor) return;
     const seq = ++homeSeq;
-    dispatch({ type: "home/start" });
-    const r = await api.ytHomeFeed();
+    dispatch({ type: "home/start", append });
+    const r = await api.ytHomeFeed(append ? cur.home.cursor : undefined);
     if (seq !== homeSeq) return;
-    if (r.ok) dispatch({ type: "home/ok", items: r.value.items });
-    else dispatch({ type: "home/err", error: r.error });
+    if (r.ok) {
+      dispatch({
+        type: "home/ok",
+        items: r.value.items,
+        cursor: r.value.cursor ?? "",
+        source: r.value.source === "account" ? "account" : "topic",
+        append,
+      });
+    } else dispatch({ type: "home/err", error: r.error, append });
+  };
+
+  const loadSubs = async (params: string, channelId: string, append: boolean): Promise<void> => {
+    const cur = get();
+    if (append && !cur.subs.cursor) return;
+    const seq = ++subsSeq;
+    dispatch({ type: "subs/start", params, channelId, append });
+    const args = append ? { cursor: cur.subs.cursor } : params ? { params } : {};
+    const r = await api.ytSubsFeed(args);
+    if (seq !== subsSeq) return;
+    if (r.ok) {
+      dispatch({
+        type: "subs/ok",
+        items: r.value.items,
+        cursor: r.value.cursor ?? "",
+        channels: r.value.channels ?? [],
+        append,
+      });
+    } else dispatch({ type: "subs/err", error: r.error, append });
   };
 
   const loadWatchDetail = async (vid: string): Promise<void> => {
@@ -788,6 +822,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("inbox");
+      // 登录态：订阅页直接拉账号订阅动态（FEsubscriptions，所有已订阅频道混排）
+      const cur = get();
+      if (cur.auth.logged_in) void loadSubs(cur.subs.params, cur.subs.channelId, false);
     },
 
     openHistory: () => {
@@ -830,6 +867,16 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     loadHome,
+    loadHomeMore: () => loadHome(true),
+
+    loadSubs: (params, channelId) => {
+      void loadSubs(params ?? "", channelId ?? "", false);
+    },
+    subsPick: (params, channelId) => {
+      if (get().subs.params === params && get().subs.loaded) return;
+      void loadSubs(params, channelId, false);
+    },
+    subsMore: () => loadSubs(get().subs.params, get().subs.channelId, true),
 
     submitSearch: async (q) => {
       const text = q.trim();

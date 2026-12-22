@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use crate::bridge::EV_AUTH_CHANGED;
 use crate::domain::keychain::{self, YtTokens};
 use crate::domain::ytapi::{self, PollOutcome, RefreshOutcome};
-use crate::domain::{library, settings, sysproxy};
+use crate::domain::{library, settings, sysproxy, url};
 use crate::error::{codes, AppError};
 use crate::state::{lock, Core};
 use crate::store;
@@ -267,7 +267,7 @@ pub fn logout(core: &Core) -> Result<Value, AppError> {
 }
 
 /// 取可用 access token（过期则用 refresh_token 刷一次并回写 Keychain）。
-fn access_token(core: &Core) -> Result<(String, i64), AppError> {
+pub(crate) fn access_token(core: &Core) -> Result<(String, i64), AppError> {
     let cur = { lock(&core.auth).tokens.clone() };
     let Some(t) = cur else {
         logline!("[yt] err code={} detail=no tokens", codes::AUTH_REQUIRED);
@@ -326,6 +326,47 @@ fn access_token(core: &Core) -> Result<(String, i64), AppError> {
     }
 }
 
+/// 已登录账号的 `(access_token, proxy)`；未登录 / 刷新失败 → `None`（内部已记日志）。
+/// 推荐流 / 订阅流 / 写作动作都走这里；匿名功能不受影响。
+pub fn try_token(core: &Core) -> Option<(String, String)> {
+    if !logged_in(&core.settings_snapshot()) {
+        return None;
+    }
+    match access_token(core) {
+        Ok((t, _)) => Some((t, current_proxy(core))),
+        Err(_) => None,
+    }
+}
+
+/// 同 [`try_token`]，但未登录 / 刷新失败 → `AUTH_REQUIRED` / 原错误（给必须登录的命令用）。
+fn require_token(core: &Core) -> Result<(String, String), AppError> {
+    if !logged_in(&core.settings_snapshot()) {
+        logline!("[yt] err code={} detail=login required", codes::AUTH_REQUIRED);
+        return Err(auth_required());
+    }
+    let (t, _) = access_token(core)?;
+    Ok((t, current_proxy(core)))
+}
+
+/// 发一次 TVHTML5 写动作（`like/like` / `browse/edit_playlist` / `subscription/subscribe`…）。
+fn write_action(core: &Core, path: &str, body: Value, what: &str) -> Result<(), AppError> {
+    let (token, proxy) = require_token(core)?;
+    match ytapi::tv_json(&proxy, &token, path, &body, std::time::Duration::from_secs(15)) {
+        Ok(_) => {
+            logline!("[yt] {what} ok");
+            Ok(())
+        }
+        Err(e) => {
+            logline!(
+                "[yt] {what} failed code={} detail={}",
+                e.code,
+                e.detail.as_deref().unwrap_or("")
+            );
+            Err(e)
+        }
+    }
+}
+
 /// `yt_account_import_subs{limit}` → `{total, added, skipped}`。
 ///
 /// 流程：读订阅频道（≤limit）→ 每个频道 `https://www.youtube.com/channel/<UC…>` 登记成 `channel` 源（去重）→
@@ -363,26 +404,34 @@ pub fn account_import_subs(core: &Arc<Core>, limit: i64) -> Result<Value, AppErr
     Ok(json!({ "total": total, "added": added_sources, "skipped": skipped }))
 }
 
-/// `yt_account_set_like{vid, liked}`：未登录 → `AUTH_REQUIRED`；写账号动作 spike 未验（D-19「未验」表）→ `NETWORK`。
-pub fn account_set_like(core: &Core, _vid: &str, _liked: bool) -> Result<Value, AppError> {
-    if !logged_in(&core.settings_snapshot()) {
-        logline!("[yt] err code={} detail=account_set_like: not logged in", codes::AUTH_REQUIRED);
-        return Err(auth_required());
+fn check_vid(vid: &str) -> Result<&str, AppError> {
+    let v = vid.trim();
+    if url::is_vid(v) {
+        Ok(v)
+    } else {
+        Err(AppError::with_detail(codes::URL_INVALID, "vid must be 11 chars [A-Za-z0-9_-]"))
     }
-    let detail = "account write action not implemented in v1 (rights not verified)";
-    logline!("[yt] err code={} detail={detail}", codes::NETWORK);
-    Err(AppError::with_detail(codes::NETWORK, detail))
 }
 
-/// `yt_account_add_watch_later{vid}`：同 `account_set_like`。
-pub fn account_add_watch_later(core: &Core, _vid: &str) -> Result<Value, AppError> {
-    if !logged_in(&core.settings_snapshot()) {
-        logline!("[yt] err code={} detail=account_add_watch_later: not logged in", codes::AUTH_REQUIRED);
-        return Err(auth_required());
-    }
-    let detail = "account write action not implemented in v1 (rights not verified)";
-    logline!("[yt] err code={} detail={detail}", codes::NETWORK);
-    Err(AppError::with_detail(codes::NETWORK, detail))
+/// `yt_account_set_like{vid, liked}` → `{liked}`：TVHTML5 `like/like` / `like/removelike`
+/// （协议对齐 MyDouyin `client.go::SetLiked`）。未登录 → `AUTH_REQUIRED`。
+pub fn account_set_like(core: &Core, vid: &str, liked: bool) -> Result<Value, AppError> {
+    let v = check_vid(vid)?;
+    let ep = if liked { "like/like" } else { "like/removelike" };
+    write_action(core, ep, json!({ "target": { "videoId": v } }), "set_like")?;
+    Ok(json!({ "liked": liked }))
+}
+
+/// `yt_account_add_watch_later{vid}` → `{added: true}`：TVHTML5 `browse/edit_playlist`
+/// 往 `WL` 加一条（协议对齐 MyDouyin `playlists.go::AddToWatchLater`）。
+pub fn account_add_watch_later(core: &Core, vid: &str) -> Result<Value, AppError> {
+    let v = check_vid(vid)?;
+    let body = json!({
+        "playlistId": "WL",
+        "actions": [{ "addedVideoId": v, "action": "ACTION_ADD_VIDEO" }],
+    });
+    write_action(core, "browse/edit_playlist", body, "add_watch_later")?;
+    Ok(json!({ "added": true }))
 }
 
 /// `yt_ai_summarize{vid}`：

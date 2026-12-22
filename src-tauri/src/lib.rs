@@ -129,6 +129,7 @@ pub fn run() {
             yt_comments_replies,
             // I · 内容发现（7）
             yt_home_feed,
+            yt_subs_feed,
             yt_search_page,
             yt_watch_detail,
             yt_channel_page,

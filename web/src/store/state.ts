@@ -30,6 +30,7 @@ import type {
   SkipEvent,
   ChannelPageResult,
   FeedVideo,
+  SubsChannel,
   WatchDetail,
 } from "../core/types";
 
@@ -130,9 +131,36 @@ export type Page = "home" | "list" | "search" | "ytchannel";
 
 export interface HomeSlice {
   items: FeedVideo[];
+  /** 下一页 token；空串 = 没有更多 */
+  cursor: string;
+  /** "" 未加载 / "account" 登录态个性化推荐 / "topic" 匿名主题墙 */
+  source: "" | "account" | "topic";
   loading: boolean;
+  loadingMore: boolean;
   loaded: boolean;
   error: AppError | null;
+}
+
+/** 订阅页（账号订阅动态）：所有已订阅频道的最新上传混排 + 频道 tab 筛选 */
+export interface SubsSlice {
+  items: FeedVideo[];
+  cursor: string;
+  channels: SubsChannel[];
+  /** 当前选中的频道 tab（params；"" = 全部） */
+  params: string;
+  channelId: string;
+  loading: boolean;
+  loadingMore: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyHome(): HomeSlice {
+  return { items: [], cursor: "", source: "", loading: false, loadingMore: false, loaded: false, error: null };
+}
+
+export function emptySubs(): SubsSlice {
+  return { items: [], cursor: "", channels: [], params: "", channelId: "", loading: false, loadingMore: false, loaded: false, error: null };
 }
 
 export interface SearchSlice {
@@ -355,6 +383,7 @@ export interface AppState {
   /** 「现在」（UTC 秒）：每 30 秒推进一次，驱动「2 小时前」这类相对时间文案 */
   nowTick: number;
   home: HomeSlice;
+  subs: SubsSlice;
   search: SearchSlice;
   ytchannel: ChannelSlice;
   watch: WatchSlice;
@@ -400,7 +429,8 @@ export function initialState(): AppState {
     dialog: null,
     menu: null,
     nowTick: nowSec(),
-    home: { items: [], loading: false, loaded: false, error: null },
+    home: emptyHome(),
+    subs: emptySubs(),
     search: { q: "", sort: "", upload: "", kind: "", items: [], cursor: null, loading: false, loadingMore: false, error: null, searched: false },
     ytchannel: { cid: "", data: null, items: [], cursor: null, loading: false, loadingMore: false, error: null },
     watch: { vid: null, detail: null, loading: false, error: null, descOpen: false, speed: 1, quality: 0, liked: false },
@@ -461,9 +491,12 @@ export type Msg =
   | { type: "tick"; now: number }
   | { type: "escape" }
   | { type: "page"; page: Page; back: Page | null }
-  | { type: "home/start" }
-  | { type: "home/ok"; items: FeedVideo[] }
-  | { type: "home/err"; error: AppError }
+  | { type: "home/start"; append: boolean }
+  | { type: "home/ok"; items: FeedVideo[]; cursor: string; source: "account" | "topic"; append: boolean }
+  | { type: "home/err"; error: AppError; append: boolean }
+  | { type: "subs/start"; params: string; channelId: string; append: boolean }
+  | { type: "subs/ok"; items: FeedVideo[]; cursor: string; channels: SubsChannel[]; append: boolean }
+  | { type: "subs/err"; error: AppError; append: boolean }
   | { type: "search/start"; q: string; sort: string; upload: string; kind: string }
   | { type: "search/more" }
   | { type: "search/ok"; items: FeedVideo[]; cursor: string | null; append: boolean }
@@ -606,8 +639,16 @@ export function reducer(state: AppState, msg: Msg): AppState {
     case "kernel":
       return { ...state, kernelInfo: msg.info };
 
-    case "auth":
-      return { ...state, auth: msg.auth };
+    case "auth": {
+      const flip = state.auth.logged_in !== msg.auth.logged_in;
+      return {
+        ...state,
+        auth: msg.auth,
+        // 登录态变了：首页推荐（匿名主题墙 ↔ 账号个性化）与账号订阅动态都要重拉
+        home: flip ? emptyHome() : state.home,
+        subs: flip ? emptySubs() : state.subs,
+      };
+    }
 
     case "sources":
       return { ...state, knownSources: mergeSources(state.knownSources, msg.sources) };
@@ -763,13 +804,71 @@ export function reducer(state: AppState, msg: Msg): AppState {
       return { ...state, ui: { ...state.ui, page: msg.page, backPage: msg.back } };
 
     case "home/start":
-      return { ...state, home: { ...state.home, loading: true, error: null } };
+      return {
+        ...state,
+        home: { ...state.home, loading: !msg.append, loadingMore: msg.append, error: null },
+      };
 
     case "home/ok":
-      return { ...state, home: { items: msg.items, loading: false, loaded: true, error: null } };
+      return {
+        ...state,
+        home: {
+          ...state.home,
+          items: msg.append ? mergeFeed(state.home.items, msg.items) : msg.items,
+          cursor: msg.cursor,
+          source: msg.source,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: null,
+        },
+      };
 
     case "home/err":
-      return { ...state, home: { ...state.home, loading: false, loaded: true, error: msg.error } };
+      return {
+        ...state,
+        home: {
+          ...state.home,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: msg.error,
+        },
+      };
+
+    case "subs/start":
+      return {
+        ...state,
+        subs: {
+          ...state.subs,
+          params: msg.append ? state.subs.params : msg.params,
+          channelId: msg.append ? state.subs.channelId : msg.channelId,
+          loading: !msg.append,
+          loadingMore: msg.append,
+          error: null,
+        },
+      };
+
+    case "subs/ok":
+      return {
+        ...state,
+        subs: {
+          ...state.subs,
+          items: msg.append ? mergeFeed(state.subs.items, msg.items) : msg.items,
+          cursor: msg.cursor,
+          channels: msg.channels.length > 0 ? msg.channels : state.subs.channels,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: null,
+        },
+      };
+
+    case "subs/err":
+      return {
+        ...state,
+        subs: { ...state.subs, loading: false, loadingMore: false, loaded: true, error: msg.error },
+      };
 
     case "search/start":
       return {

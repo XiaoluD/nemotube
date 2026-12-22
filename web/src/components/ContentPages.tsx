@@ -1,11 +1,11 @@
 // 内容页三张：首页推荐（HomePage）/ 搜索结果（SearchPage）/ 频道页（ChannelPage）
 // 数据全部来自 Rust 直连 InnerTube（yt_home_feed / yt_search_page / yt_channel_page），
 // 封面走 ntimg://；加载 / 失败重试 / 空态都在页内联，不弹错误面板。
-import { useEffect, useState } from "react";
+import { useEffect, useState, type UIEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { errorToastText } from "../core/errors";
-import { imgSrc } from "../core/format";
+import { imgSrc, localAgo, localViews } from "../core/format";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
 import type { FeedVideo } from "../core/types";
 
@@ -17,8 +17,8 @@ function toGrid(items: FeedVideo[]): GridItem[] {
     channel_id: v.channel_id || undefined,
     dur: v.dur,
     live: v.live,
-    views_text: v.views_text,
-    published_text: v.published_text,
+    views_text: localViews(v.views_text),
+    published_text: localAgo(v.published_text),
     badge: v.badge || undefined,
   }));
 }
@@ -37,13 +37,26 @@ export function HomePage() {
     void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
   };
 
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!home.cursor || home.loading || home.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.loadHome(true);
+  };
+
+  const sub =
+    home.source === "account"
+      ? "按你的账号观看兴趣推荐 · 自动避开刚看过的 · 下滑自动加载更多"
+      : home.source === "topic"
+        ? "音乐 · 新闻 · 课程 · 体育 混排 · 在「设置 → 账号」登录后变成个性化推荐"
+        : "点击封面立即播放";
+
   return (
-    <div className="page-scroll">
+    <div className="page-scroll" onScroll={onScroll}>
       <div className="page-in">
         <div className="page-head">
           <div className="page-head-t">
             <h1>为你推荐</h1>
-            <div className="page-sub">YouTube 直连推荐 · 点击封面立即播放</div>
+            <div className="page-sub">{sub}</div>
           </div>
           <div className="page-tools">
             <button
@@ -82,6 +95,23 @@ export function HomePage() {
               </div>
             ) : null}
             <FeedGrid items={toGrid(home.items)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            {home.cursor ? (
+              <div className="page-foot">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void actions.loadHome(true)}
+                  disabled={home.loadingMore}
+                  aria-busy={home.loadingMore}
+                >
+                  {home.loadingMore ? "加载中…" : "加载更多"}
+                </button>
+              </div>
+            ) : (
+              <div className="page-foot">
+                <span className="page-end">已经到底了 · 点「换一批」看成批新推荐</span>
+              </div>
+            )}
           </>
         )}
       </div>

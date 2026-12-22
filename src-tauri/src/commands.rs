@@ -443,11 +443,22 @@ pub async fn yt_comments_replies(
 // I · 内容发现（7 · InnerTube 直连：首页 / 搜索 / 详情 / 频道 / 字幕 / 倍速 / 画质）
 // ---------------------------------------------------------------------------
 
-/// #39 `yt_home_feed{}` → `{items: FeedVideo[]}`（browse `FEwhat_to_watch`）
+/// #39 `yt_home_feed{cursor?}` → `{items, cursor, source}`（登录 = TVHTML5 账号个性化推荐；匿名 = 主题墙）
 #[tauri::command(rename_all = "snake_case")]
-pub async fn yt_home_feed(state: State<'_, AppState>) -> Result<Value, Value> {
+pub async fn yt_home_feed(state: State<'_, AppState>, cursor: Option<String>) -> Result<Value, Value> {
     let core = state.core.clone();
-    run(move || domain::feed::home_feed(&domain::effective_proxy(&core))).await
+    run(move || domain::feed::home_feed(&core, cursor.as_deref())).await
+}
+
+/// #46 `yt_subs_feed{cursor?, params?}` → `{items, cursor, channels}`（账号订阅动态 FEsubscriptions）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_subs_feed(
+    state: State<'_, AppState>,
+    cursor: Option<String>,
+    params: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::feed::subs_feed(&core, cursor.as_deref(), params.as_deref())).await
 }
 
 /// #40 `yt_search_page{q, sort?, upload?, kind?, cursor?}` → `{items, cursor}`

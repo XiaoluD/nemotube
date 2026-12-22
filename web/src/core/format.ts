@@ -143,3 +143,35 @@ export function imgSrc(url: string | null | undefined): string | null {
     return null;
   }
 }
+
+/* ── YouTube 英文统计文案 → 中文（"1,234 views" → "1,234 次播放"；"2 days ago" → "2 天前"） ── */
+
+const AGO_UNITS: Record<string, string> = {
+  second: "秒",
+  minute: "分钟",
+  hour: "小时",
+  day: "天",
+  week: "周",
+  month: "个月",
+  year: "年",
+};
+
+export function localViews(s: string): string {
+  const t = (s || "").trim();
+  if (!t) return "";
+  const m = t.match(/^([\d.,]+\s*[KMB]?)\s+views?$/i);
+  if (m) return `${m[1].replace(/\s+/g, "")} 次播放`;
+  if (/^no views$/i.test(t)) return "0 次播放";
+  const w = t.match(/^([\d.,]+\s*[KMB]?)\s+watching$/i);
+  if (w) return `${w[1].replace(/\s+/g, "")} 人正在看`;
+  return t;
+}
+
+export function localAgo(s: string): string {
+  const t = (s || "").trim();
+  if (!t) return "";
+  const m = t.match(/^(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago$/i);
+  if (!m) return t;
+  const unit = AGO_UNITS[m[2].toLowerCase()] ?? "";
+  return unit ? `${m[1]} ${unit}前` : t;
+}

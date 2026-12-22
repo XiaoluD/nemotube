@@ -1294,3 +1294,23 @@ body.fs-on .watch-info,
 body.fs-on .watch-side {
   display: none;
 }
+
+/* 订阅页频道 chips（横向滚动；订阅页的频道 tab 可能很多） */
+.subs-chrow {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 8px;
+  padding-bottom: 4px;
+  margin-bottom: 16px;
+  scrollbar-width: none;
+}
+.subs-chrow::-webkit-scrollbar {
+  display: none;
+}
+.subs-chrow .pill {
+  flex: 0 0 auto;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

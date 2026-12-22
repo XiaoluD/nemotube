@@ -399,6 +399,24 @@ export interface FeedVideo {
 
 export interface HomeFeedResult {
   items: FeedVideo[];
+  /** 下一页 token；空串 = 没有更多（匿名主题墙恒为空串） */
+  cursor: string;
+  /** account = 登录态个性化推荐；topic = 匿名主题墙 */
+  source: "account" | "topic";
+}
+
+/** 订阅页频道 tab（TV 订阅页每个频道一个 tab；params 传回 ytSubsFeed 即筛该频道） */
+export interface SubsChannel {
+  id: string;
+  name: string;
+  params: string;
+}
+
+export interface SubsFeedResult {
+  items: FeedVideo[];
+  cursor: string;
+  /** 只在第一页（cursor 为空）返回 */
+  channels: SubsChannel[];
 }
 
 export interface SearchPageResult {
