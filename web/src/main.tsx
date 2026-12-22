@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
+import "./styles/tokens-local.css";
 import "./styles/app.css";
 import "./styles/panels.css";
 import "./styles/panels2.css";

@@ -110,7 +110,7 @@ pub fn clear(core: &Core) -> Result<Value, AppError> {
     next.items.clear();
     store::save_history(&core.data_root, &next)?;
     *guard = next;
-    eprintln!("[yt] history cleared");
+    logline!("[yt] history cleared");
     Ok(json!({}))
 }
 

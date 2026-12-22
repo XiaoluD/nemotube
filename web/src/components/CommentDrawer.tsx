@@ -336,7 +336,8 @@ function CommentItem({ c, now, onCopy, small }: { c: Comment; now: number; onCop
         <div className="c-meta">
           {c.hearted && (
             <span className="c-heart" title="作者赞过">
-              ♥ 作者
+              <Icon name="heart" size={12} />
+              作者
             </span>
           )}
           <span className="c-author">{c.author}</span>

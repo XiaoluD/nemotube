@@ -1,6 +1,6 @@
 // ErrorPanel：播放阶段 error 时盖在 stage 上的错误面板（不遮 rail，可继续切视图 / 改设置）。
 // 错误码 + 中文一句 + 动作按钮全部由 core/errors.ts 的映射生成（Rust 只回 {code, detail?}）。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { ACTION_LABEL, describeError, errorActions, specOf } from "../core/errors";
@@ -17,6 +17,27 @@ export function ErrorPanel() {
     el?.focus();
   }, [err]);
 
+  // QA P2-3：alertdialog 是模态 —— Tab / Shift+Tab 在面板内循环，不逃到背后的列表
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Tab") return;
+    const box = boxRef.current;
+    if (!box) return;
+    const items = Array.from(box.querySelectorAll<HTMLElement>("button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])"));
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (e.shiftKey) {
+      if (!active || active === first || !box.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !box.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
   if (!err || state.play.phase !== "error") return null;
 
   const spec = specOf(err.code);
@@ -26,7 +47,15 @@ export function ErrorPanel() {
 
   return (
     <div className="error-panel">
-      <div className="err-card" role="alertdialog" aria-labelledby="err-title" aria-describedby="err-desc" ref={boxRef}>
+      <div
+        className="err-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="err-title"
+        aria-describedby="err-desc"
+        ref={boxRef}
+        onKeyDown={onKeyDown}
+      >
         <div className="err-head">
           <span className="err-ic" aria-hidden="true">
             <Icon name="alert" size={22} />

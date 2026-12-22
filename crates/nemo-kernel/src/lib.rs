@@ -14,7 +14,7 @@ pub mod ffi;
 pub mod mpv;
 pub mod spec;
 
-pub use events::{KernelError, KernelEvent};
+pub use events::{KernelError, KernelEvent, TaggedEvent};
 pub use mpv::{Geometry, MediaSnapshot, MpvPlayer};
 pub use spec::{MediaSpec, PlayerConfig};
 

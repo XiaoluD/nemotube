@@ -16,7 +16,8 @@ export function Topbar() {
     <header className="topbar">
       <h2 className="topbar-title">{meta.title}</h2>
       <span className="topbar-meta">{meta.meta}</span>
-      <div className="grow" />
+      {/* E（design-m1 风险 2）：顶栏空白块声明为 Tauri 拖拽区 —— 需 src-tauri/capabilities/default.json 含 core:window:allow-start-dragging */}
+      <div className="grow" data-tauri-drag-region />
 
       <button
         type="button"

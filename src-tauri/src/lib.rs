@@ -4,6 +4,10 @@
 //! - `setup`：`AppState::init`（建 data_root、加载/补建 4 个 JSON、尝试起 libmpv、起内核事件桥线程）→ `manage`；
 //! - 内核桥事件 `kernel:*` 只在 `bridge.rs` 内部消费，前端永不订阅。
 
+// `#[macro_use]` 必须在其它 mod 之前：`logline!` 宏（tee：stderr + `<data_root>/logs/app.log`）
+// 供 bridge / state / domain 等模块直接使用。
+#[macro_use]
+mod log;
 mod bridge;
 mod commands;
 mod domain;

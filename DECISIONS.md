@@ -312,3 +312,50 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - `gpu` 窗口是独立窗口，不是嵌入 Stage；`geometry` / `pip` / `gl.rs` / `view.rs` 留 M1.5。
 - 缩略图、真图标切换、真实账号/评论/增强层留 M2 / M2.5 / M3.5 / M3.6。
 - 浏览器 mock 模式下 `yt_auth_login_poll` 按约定传 `user_code` 到 `device_code`（契约 v1.2 无 device_code 出参）。
+
+## 13. M1 评审—修复闭环（2026-12-22 14:1x–15:0x；全队档）
+
+用户质疑「只有交付经理在干活」→ 承认上一轮只用了两个通用编码代理、7 个专家角色没有真正进场；本轮按专家团 SOP 重开：**TeamCreate → 逐人派单 → 回传 → 修复 → 回归**。所有评审原文在 `docs/reviews/`。
+
+### 13.1 角色与产出
+
+| 成员 | 任务 | 产出 | 结论 |
+|---|---|---|---|
+| 严过关 QA | #1 验收 M1 | `docs/reviews/qa-m1.md`（325 行） | 内部「可收附条件」/ 对外 No-Go；P1=3（切行竞态真机 3 次复现 1 次、verify.sh 吞失败、前端 0 测试） |
+| 卜宕机 DevOps | #2 打包就绪 | `docs/reviews/devops-m1.md` + `scripts/bundle-app.sh` + `tauri.conf.json`/`dev-mpv.sh`/`package.json` 改动 | **打包版原先无 `Contents/Frameworks` → 必 `MPV_UNAVAILABLE`**；修后 69MB / 50 dylib / codesign valid / 冒烟绿；内部自用 ✅，发 alpha ❌ |
+| 颜好看 Designer | #3 设计评审 | `docs/reviews/design-m1.md`（302 行）+ `docs/DESIGN.md`（207 行） | 7.3/10（B+）可放行；必改 3 条（抽屉遮挡、空态文案/布局、960 Nowbar 塌陷+死断点）+ 对比度/字号硬编码 |
+| 高见远 Architect | #4 架构复核 | `docs/reviews/architect-m1.md`（276 行） | fail：结构面守住；P0×4（假日志路径、`ytdl` 空转、`abort` 与 `catch_unwind` 口径、`device_code` 无来源）+ P1×10；**M1.5 嵌入渲染不动 KERNEL-CONTRACT** |
+| 许清楚 PM | #5 M1.5 范围 | `docs/reviews/pm-m15.md`（121 行） | 6 工作项（W1 点击级联调=0 号任务）+ 8 条不做 + 3 条待拍板 |
+| 贝洛奇 后端 | #6 修复 | `src-tauri/src/**`、`crates/nemo-kernel/src/**`、`scripts/verify.sh` | R1–R8 全修；kernel 14 / backend 72 单测 |
+| 贾思敏 前端 | #7 修复 | `web/**`（`tokens-local.css`、`playGuards.ts`、`web/test/` 等） | 设计必改 + 对比度 + 前端测试 7 例；实测 A1 10/10+9/9、A3 22 PASS、B1/B2 逐条 ≥4.5 |
+| 高见远 Architect | #8 ADR+闸门 | `docs/ADR-001-m1-contract-notes.md`、`docs/{KERNEL-CONTRACT,IPC,ENGINE}.md` 注记、`tools/test/*.js` | 三则 ADR（语义零改动）；闸门 ⑤.1–3 / ⑦.1–5 共 15 条新断言，6/6 破坏性自测按预期红 |
+| 严过关 QA | #9 回归 | `docs/reviews/qa-m1-regression.md`（260 行） | **内部 GO（P0=0 / P1=0）**；对外仍 No-Go（剩余为 M1 范围项）；测试 68→93 |
+| 卜宕机 DevOps | #10 重打包 | `docs/reviews/devops-m1.md` §9 | 最终代码重打包全绿；`logs/app.log` 冒烟与 `open -n -a` 均落盘（关掉「双击失明」）；dmg 被沙箱 grep shim 阻塞未验 |
+
+### 13.2 本轮修复落字（实现口径变更，覆盖 §12.2 对应条）
+
+1. **事件带 load 身份（R1）**：`crates/nemo-kernel/src/events.rs` 增内部 `TaggedEvent{epoch,event}`（对外 `KernelEvent` 8 事件名/字段/序列化面**不变**）；`mpv.rs` 以 `epoch + mpv playlist_entry_id` 判 START_FILE/END_FILE 归属；`player.rs` 在 dispatch play 成功后置 `active=true`、`play_lock` 串行 `yt_play`、`stop` 同锁；`bridge.rs` pump 改 `Weak<Core>` 并按 epoch 过滤（旧 epoch 只打日志不出事件）。满足 KERNEL-CONTRACT「load_seq 丢弃迟到事件」。→ 回归 11/11 无串台。
+2. **shutdown 可重建**：`MpvPlayer::is_alive()`；`Core::kernel()` 发现 dead/None 用保存的 `kernel_tx` 重建（bridge rx 不变）；instance 不再被 bridge 线程永久 `Arc` 钉死（pump 持 `Weak<Core>`）。真机 SHUTDOWN 触发仍未验。
+3. **日志文件（P0-1/R7）**：新增 `src-tauri/src/log.rs`：`logline!` = stderr（照旧）+ `<data_root>/logs/app.log`（UTC 毫秒时间戳、`sanitize_detail` 脱敏、单行 ≤2000 char、5MB 轮转 `.1`、失败静默）；`Core::init` 建 `logs/`。前端 `copy_log_path` 指向的路径现在真实存在。
+4. **`verify.sh` 重写**：`run_cargo_test` 捕获输出 + 真实退出码 + 显示真实 `test result: ok. N passed`（不再 0 passed）；第 5 步 = `tsc --noEmit` + **`npm test`（7 例）** + `vite build`，全部按真实退出码判红；假 cargo 恒 101 自测变红 exit 1。
+5. **yt-dlp 并发 ≤3 服务端约束**（`ytdlp.rs` std-only Gate(Condvar)+RAII Permit）；**settings 清洗**（`with_defaults` → `sanitize_known`，非法旧值回默认、未知键保留）；**`ytdlp_path` 收紧**（须可执行且 basename 含 yt-dlp/ytdlp 或 `--version` 像 yt-dlp，`/bin/sh` 被拒）；**`fetch_subs`** 临时目录改 `<data_root>/cache/subs/<pid>-<nonce>`（走 `safe_join`）。
+6. **前端**：`tokens.css` 还原为上游原样 vendor；本地 8 处手改挪进 `web/src/styles/tokens-local.css`（`main.tsx` 在 tokens 之后 import；danger `#c5221f`、暗色补 5 变量、`--radius-xs/sm`、`--z-overlay/drawer/error`、`--drawer-inset: 368px`）。**待办**：回写小丑鱼 `tokens.json`/`extract_theme.py`（`DESIGN.md` §7）；`.empty-step-warn` 改不透明 `color-mix(danger 8%, surface)`；new token 值不得只靠「tokens 已改」验收，只认真窗口实测值。
+7. **拖窗**：`Topbar` `.grow` 加 `data-tauri-drag-region`，`capabilities/default.json` 加 `core:window:allow-start-dragging`。
+8. **ADR-001**（`docs/ADR-001-m1-contract-notes.md`）：A = M1 内核不消费 `MediaSpec.ytdl`（ytdl_hook 恒加载）；B = `panic="abort"` 保留，`catch_unwind` 只是 dev 兜底、release abort；C = `device_code` 不进 IPC、pending flow 以 `user_code` 为键。契约文档只加注记（`kernel-contract.json` 未改、revision 仍 2）。
+9. **闸门加固**：`ipc-contract.test.js` 增 ⑦.1 入参键名（37/37 双静态）、⑦.2 载荷键名（9 处 emit 站点，覆盖 5/7；`yt-probe-changed` 变量载荷 note、`yt-skip` 白名单）、⑦.3 内核 4 码映射、⑦.4 信封形状（锚定 `json!(`）、⑦.5 emit 核查；`kernel-contract.test.js` 增 ⑤.1 `bridge_event_name` 8 值 / ⑤.2 `dispatch_op` 10 分支 / ⑤.3 `KernelError::code` 4 值。
+
+### 13.3 当前验收数字（lead 复跑 + QA 回归，15:0x）
+
+| 检查 | 结果 |
+|---|---|
+| `bash scripts/verify.sh` | ✅ exit 0：内核 5+9 passed · G3 绿（含 ⑤.1–3）· IPC 绿（含 ⑦.1–5）· 后端 72 passed · 前端 tsc 0 / npm test 7 pass / vite build 绿 |
+| QA 回归 `docs/reviews/qa-m1-regression.md` | 内部 M1 **GO**（P0=0 / P1=0）；对外 No-Go（剩余为范围项：账号/评论占位、独立 mpv 窗口、无缩略图、打包 .app 未由 QA 实机验收） |
+| 测试总数 | 68 → **93**（内核 14 + 后端 72 + 前端 7） |
+| 打包 `.app`（`npm run build:app`，DevOps） | 68.92 MiB / `Contents/Frameworks` 50 dylib / `codesign --verify --deep --strict` valid（ad-hoc 未公证）/ 冒烟 `[mpv] kernel ready (1.0.0)` + `probe ytdlp=true mpv=true proxy=true` / `logs/app.log` 落盘（含 `open -n -a`） |
+| 仍 ❌ / 未验 | 真点播仍无人手联调（QA 真机自动化链 11/11 已通，但 vo=gpu 真窗口出画未验）· SHUTDOWN 真机触发未验 · dmg 未验（沙箱 grep shim 挡 hdiutil；干净终端跑 `NEMO_BUNDLE_TARGETS=dmg bash scripts/bundle-app.sh`）· 未签名未公证 / 无 updater / 数据无自动备份 / yt-dlp 外部依赖 / arm64 only / 交付说明书六节未写 |
+
+### 13.4 待用户拍板（挂着）
+
+1. **GPL 许可**（DevOps R1）：小丑鱼 libmpv 为 GPL-2.0-or-later 构建（含启用 GPL 部分的 FFmpeg）；NemoTube 现为 Apache-2.0，`.app` 里无 GPL 原文/THIRD-PARTY/NOTICE。自用风险低；**发 alpha 前**需定：是否把许可证文件塞进 bundle Resources、是否改仓库 LICENSE/NOTICE（成本低做法已写进 devops-m1 §6 R1，DevOps 未擅改）。
+2. **M1.5 三条决策**（PM，`pm-m15.md`）：① 嵌入失败要不要给「我用独立窗口」设置项（推荐 A 不加：默认嵌入 + 失败自动退回 + toast）；② PiP 进不进 M1.5（推荐 A 不进，M2 做）；③ 工时不够先砍 W5 Dock 图标还是 W6 空库引导（推荐 A 砍 W5 转 M2，保留 W6）。
+3. **M1.5 开工前**：R3 的 0.5 人日 spike（`mpv_render_context` / `vo=libmpv` 嵌 NSView）先过；W1「点击级联调」当 0 号任务。

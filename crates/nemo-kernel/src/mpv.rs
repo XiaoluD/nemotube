@@ -18,6 +18,10 @@
 //!   ——M1 实测；语义与契约 §4「只对本次 load 生效、stop 清空」一致）。
 //! - **日志环形缓冲**：接 `log-message` 回调（`request_log_messages("v")`），保留 64 行，
 //!   `play()` 时清空；`detail` 取样交给 `detail::collect_detail`（§6.1）。
+//! - **load 身份（load_seq 落地）**：每条事件都带 `TaggedEvent.epoch`；此外 mpv 给每个
+//!   playlist entry 一个递增 id（`START_FILE` / `END_FILE` 都带 `playlist_entry_id`），
+//!   事件循环按它判定「这条 END_FILE 属于哪次 load」——旧 load 迟到的 `END_FILE(ERROR)`
+//!   不会算到新 load 头上（真机复现见 `docs/reviews/qa-m1.md` §3.5）。
 //!
 //! 硬约束 H2：不含任何域逻辑，不读设置文件。
 
@@ -25,7 +29,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use libloading::Library;
@@ -33,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::LIMITS;
 use crate::detail::{collect_detail, LogRing};
-use crate::events::{KernelError, KernelEvent};
+use crate::events::{KernelError, KernelEvent, TaggedEvent};
 use crate::spec::{validate_set_option, MediaSpec, PlayerConfig};
 
 type MpvHandle = *mut c_void;
@@ -42,6 +46,7 @@ type MpvHandle = *mut c_void;
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_LOG_MESSAGE: c_int = 2;
+const MPV_EVENT_START_FILE: c_int = 6;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
 const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
@@ -66,6 +71,11 @@ struct MpvEventLogMessage {
     level: *const c_char,
     text: *const c_char,
     log_level: c_int,
+}
+
+#[repr(C)]
+struct MpvEventStartFile {
+    playlist_entry_id: i64,
 }
 
 #[repr(C)]
@@ -182,13 +192,91 @@ pub struct Geometry {
     pub epoch: u64,
 }
 
+/// 当前 load 的身份：`epoch`（= 契约的 load_seq）+ 这次 load 在 mpv 里的 playlist entry id。
+///
+/// 为什么光有 `epoch` 不够：`epoch` 只区分「`play()` 的先后」，区分不了「这条 mpv 事件属于哪次
+/// load」——旧 load 的 `END_FILE(ERROR)` 可能在新 `play()` 之后才从 mpv 事件队列里出来
+/// （真机复现：`docs/reviews/qa-m1.md` §3.5，A 解析中点 B，A 的错误 11s 后落地打死 B）。
+/// mpv 给每个 playlist entry 分配递增 id 并在 `START_FILE` / `END_FILE` 里带上它，事件循环
+/// 用它在事件侧做归属判定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoadState {
+    /// 当前 load 的序号；`0` = 当前没有 load（stop / 尚未 play / 已结算）。
+    epoch: u64,
+    /// 当前 load 的 playlist entry id（`START_FILE` 绑上来）；`None` = 尚未绑定。
+    entry: Option<i64>,
+    /// `false` = 这个 mpv 不给 playlist_entry_id（旧版 / 异常路径）→ 退回「当前 load 就认」。
+    ids_ok: bool,
+}
+
+impl Default for LoadState {
+    fn default() -> Self {
+        Self { epoch: 0, entry: None, ids_ok: true }
+    }
+}
+
+impl LoadState {
+    /// 新 load 下发（`play()`）：换序号、清旧绑定。
+    fn start(&mut self, epoch: u64) {
+        self.epoch = epoch;
+        self.entry = None;
+    }
+
+    /// `stop()` / 结算：当前没有 load。
+    fn clear(&mut self) {
+        self.epoch = 0;
+        self.entry = None;
+    }
+
+    /// `START_FILE`：把这次 load 绑到 mpv 的 entry 上。epoch 为 0（无 load）时不动。
+    fn bind_start(&mut self, entry_id: i64) {
+        if self.epoch == 0 {
+            return;
+        }
+        if entry_id > 0 {
+            self.entry = Some(entry_id);
+        } else {
+            // 这个 libmpv 没有 entry id：退回旧行为（只按 epoch 判）
+            self.entry = None;
+            self.ids_ok = false;
+        }
+    }
+
+    /// 「当前有一次进行中的 load」：`FILE_LOADED` / `time-pos` / `paused` 的闸门。
+    fn is_active(&self) -> bool {
+        self.epoch > 0 && (self.entry.is_some() || !self.ids_ok)
+    }
+
+    /// 这条 `END_FILE`（eof / error）是不是当前 load 的。
+    fn owns_end_file(&self, entry_id: i64) -> bool {
+        if self.epoch == 0 {
+            return false;
+        }
+        if !self.ids_ok {
+            return true; // 没有 entry id 可用 → 退回「当前 load 就认」
+        }
+        match (self.entry, entry_id) {
+            // 两个 id 都在：严格比对（迟到的旧 entry 一律丢）
+            (Some(cur), id) if id > 0 => cur == id,
+            // 当前 load 已绑定、事件不带 id：无法证明是旧的 → 按当前 load 处理（不误杀真错误）
+            (Some(_), _) => true,
+            // 当前 load 还没绑上 entry，而事件带 id：一定是旧 load 的迟到事件
+            (None, id) if id > 0 => false,
+            // 两边都没有 id：退回「当前 load 就认」
+            (None, _) => true,
+        }
+    }
+}
+
 /// 事件线程与命令线程共享的负载状态。
 struct Shared {
     ring: Mutex<LogRing>,
-    /// load_seq 等价物：play/stop/超时都会 +1；迟到事件按 epoch 丢弃。
+    /// load_seq 计数器（只增；每次 `play` / `stop` 各消耗一个号）。
     epoch: AtomicU64,
-    /// 当前有一次 load 正在进行（play 置 true；eof / 失败 / stop 置 false）。
-    active: AtomicBool,
+    /// 当前 load 的身份（epoch + mpv entry id），事件归属判定看它。
+    load: Mutex<LoadState>,
+    /// 事件线程还活着（mpv core 一 shutdown 就置 false；宿主据此重建实例）。
+    alive: AtomicBool,
     /// 首帧已出（timeout 线程与事件线程都看它）。
     first_frame_done: AtomicBool,
     /// play() 起始时刻（ms 计时基准）。
@@ -199,12 +287,17 @@ struct Shared {
     loaded: AtomicBool,
 }
 
+/// `Shared.load` 加锁（中毒用 `into_inner()` 恢复）。
+fn load_state(shared: &Shared) -> MutexGuard<'_, LoadState> {
+    shared.load.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// libmpv 播放器实例（一个进程一个；`AppState` 持有）。
 pub struct MpvPlayer {
     api: Arc<Api>,
     ctx: usize, // *mut c_void；mpv 的 handle 跨线程安全（client API 线程安全）
     shared: Arc<Shared>,
-    tx: Sender<KernelEvent>,
+    tx: Sender<TaggedEvent>,
 }
 
 unsafe impl Send for MpvPlayer {}
@@ -260,7 +353,7 @@ fn parse_u(s: Option<String>) -> u32 {
 
 impl MpvPlayer {
     /// 探测 libmpv → 建实例 → init → 观察属性 → 起事件线程 → 发 `kernel:ready`。
-    pub fn new(cfg: PlayerConfig, tx: Sender<KernelEvent>) -> Result<Self, KernelError> {
+    pub fn new(cfg: PlayerConfig, tx: Sender<TaggedEvent>) -> Result<Self, KernelError> {
         let probed = crate::ffi::probe()?;
         let api = Arc::new(Api::load(&probed.path)?);
         let ctx = unsafe { (api.create)() };
@@ -319,7 +412,8 @@ impl MpvPlayer {
         let shared = Arc::new(Shared {
             ring: Mutex::new(LogRing::new()),
             epoch: AtomicU64::new(0),
-            active: AtomicBool::new(false),
+            load: Mutex::new(LoadState::default()),
+            alive: AtomicBool::new(true),
             first_frame_done: AtomicBool::new(false),
             started: Mutex::new(None),
             frame_ticks: AtomicU64::new(0),
@@ -340,7 +434,7 @@ impl MpvPlayer {
                 .map_err(|_| KernelError::Unavailable)?;
         }
 
-        let _ = tx.send(KernelEvent::Ready);
+        let _ = tx.send(TaggedEvent::new(0, KernelEvent::Ready));
 
         Ok(Self {
             api,
@@ -355,11 +449,38 @@ impl MpvPlayer {
         crate::ffi::probe().ok().map(|p| p.path)
     }
 
+    /// 内核实例还活着吗（`MPV_EVENT_SHUTDOWN` 之后为 `false`）。
+    ///
+    /// 宿主（`Core::kernel`）看到 `false` 就重建实例；`play()` 对已退出的实例**立刻**回
+    /// `Unavailable`，不让调用方白等 15s 看门狗。
+    pub fn is_alive(&self) -> bool {
+        self.shared.alive.load(Ordering::SeqCst)
+    }
+
+    /// 当前 load 序号（= 最近一次 `play`/`stop` 消耗的那一号）。
+    pub fn load_epoch(&self) -> u64 {
+        self.shared.epoch.load(Ordering::SeqCst)
+    }
+
+    /// 下一次 `play()` 将使用的 load 序号（不消耗）。
+    ///
+    /// 宿主用它做「归属先行」：先把这个号写进 session、再下发 `play`，这样即便内核事件在
+    /// `dispatch_op(play)` 返回之前就到了桥线程，也已有正确的归属。宿主必须串行化自己的
+    /// play/stop 序列（`Core.play_lock`），否则 peek 与 `play` 之间可能被插进一次 stop。
+    pub fn next_load_epoch(&self) -> u64 {
+        self.shared.epoch.load(Ordering::SeqCst) + 1
+    }
+
     /// `play(MediaSpec)`：校验 → 清环形缓冲/epoch → 下发 file-local 选项 → loadfile。
     pub fn play(&self, spec: &MediaSpec) -> Result<(), KernelError> {
         spec.validate().map_err(|_| KernelError::BadMedia)?;
+        if !self.is_alive() {
+            // mpv core 已退出（例如用户关掉了 mpv 那个独立窗口）：事件线程没了，再 loadfile
+            // 只会等 15s 看门狗。这里直接失败，宿主映射 `MPV_UNAVAILABLE` 并重建实例。
+            return Err(KernelError::Unavailable);
+        }
 
-        // 新 load_seq：旧 load 的迟到事件全部作废
+        // 新 load_seq：旧 load 的迟到事件全部作废（事件侧另按 mpv entry id 判定归属）
         let epoch = self.shared.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.first_frame_done.store(false, Ordering::SeqCst);
         self.shared.frame_ticks.store(0, Ordering::SeqCst);
@@ -370,7 +491,7 @@ impl MpvPlayer {
         if let Ok(mut s) = self.shared.started.lock() {
             *s = Some(Instant::now());
         }
-        self.shared.active.store(true, Ordering::SeqCst);
+        load_state(&self.shared).start(epoch);
 
         let ctx = self.ctx as MpvHandle;
         // 本次 load 的选项（见 apply_load_options 注释：ytdl_hook 是 Lua 脚本读全局 options，
@@ -379,7 +500,7 @@ impl MpvPlayer {
 
         let rc = cmd(&self.api, ctx, &["loadfile", spec.url.as_str(), "replace"]);
         if rc < 0 {
-            self.shared.active.store(false, Ordering::SeqCst);
+            load_state(&self.shared).clear();
             return Err(KernelError::LoadFailed);
         }
 
@@ -396,11 +517,11 @@ impl MpvPlayer {
         Ok(())
     }
 
-    /// `stop`：停播 + 清 load_seq（epoch+1）+ 停首帧计时。
+    /// `stop`：停播 + 清 load_seq（epoch+1）+ 停首帧计时。旧 load 的迟到事件随之全部作废。
     pub fn stop(&self) {
-        self.shared.active.store(false, Ordering::SeqCst);
         self.shared.first_frame_done.store(true, Ordering::SeqCst);
         self.shared.epoch.fetch_add(1, Ordering::SeqCst);
+        load_state(&self.shared).clear();
         let ctx = self.ctx as MpvHandle;
         let _ = cmd(&self.api, ctx, &["stop"]);
         self.reset_load_options();
@@ -525,7 +646,8 @@ impl MpvPlayer {
     /// `geometry`：M1 只发 `GeometryAck`（嵌入渲染 M1.5 落地后接 `gl.rs/view.rs`）。
     pub fn geometry(&self, g: Geometry) -> Result<(), KernelError> {
         let _ = (g.l, g.t, g.r, g.b, g.host_w, g.host_h);
-        let _ = self.tx.send(KernelEvent::GeometryAck { epoch: g.epoch });
+        // 非 load 事件：信封 epoch 恒 0（宿主不做 load 归属过滤；geo 的 epoch 在载荷里）
+        let _ = self.tx.send(TaggedEvent::new(0, KernelEvent::GeometryAck { epoch: g.epoch }));
         Ok(())
     }
 
@@ -548,14 +670,14 @@ fn first_frame_watchdog(
     api: Arc<Api>,
     ctx_addr: usize,
     shared: Arc<Shared>,
-    tx: Sender<KernelEvent>,
+    tx: Sender<TaggedEvent>,
     epoch: u64,
 ) {
     let start = Instant::now();
     let timeout = std::time::Duration::from_millis(LIMITS.first_frame_timeout_ms as u64);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        if shared.epoch.load(Ordering::SeqCst) != epoch {
+        if load_state(&shared).epoch != epoch {
             return; // 被 stop / 新 play 取代
         }
         if shared.first_frame_done.load(Ordering::SeqCst) {
@@ -570,22 +692,33 @@ fn first_frame_watchdog(
                 );
                 collect_detail(ring.lines(), None, Some(&p))
             };
-            shared.epoch.fetch_add(1, Ordering::SeqCst);
-            shared.active.store(false, Ordering::SeqCst);
+            // 作废本次 load 的后续事件：entry 清掉 → 迟到的 END_FILE / time-pos 不再属于任何 load
+            load_state(&shared).clear();
             shared.first_frame_done.store(true, Ordering::SeqCst);
             let ctx = ctx_addr as MpvHandle;
             let _ = cmd(&api, ctx, &["stop"]);
-            let _ = tx.send(KernelEvent::LoadFailed {
-                code: KernelError::NoFirstFrame,
-                detail,
-            });
+            // epoch 用本次 load 自己的号：宿主 session.epoch 与它相等，事件才归属得上
+            let _ = tx.send(TaggedEvent::new(
+                epoch,
+                KernelEvent::LoadFailed {
+                    code: KernelError::NoFirstFrame,
+                    detail,
+                },
+            ));
             return;
         }
     }
 }
 
-/// 事件线程：`mpv_wait_event` → `KernelEvent`。
-fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<KernelEvent>) {
+/// 事件线程：`mpv_wait_event` → `TaggedEvent { epoch, event }`。
+///
+/// 归属判定（`KERNEL-CONTRACT.md` §3 op play：「每次 play 递增 load_seq，旧 load 的迟到事件
+/// 按序号丢弃」）：
+/// - `START_FILE` 把当前 load 绑到 mpv 的 playlist entry id 上（`LoadState::bind_start`）；
+/// - `FILE_LOADED` / `time-pos` / `pause` 只在当前 load 有效（`LoadState::is_active`）；
+/// - `END_FILE`（eof / error）按 entry id 归属（`LoadState::owns_end_file`）—— 旧 load 迟到的
+///   `END_FILE(ERROR)` 在这里就被丢掉，不会变成新 load 的 `LoadFailed`（qa-m1.md §3.5）。
+fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<TaggedEvent>) {
     let mut pause_primed = false;
     // 契约：kernel:time-pos 4Hz。mpv 的 time-pos 观察回调实测约 24–30Hz，这里节流到 250ms。
     let mut last_tp: Option<Instant> = None;
@@ -597,7 +730,13 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
         let ev = unsafe { &*ev_ptr };
         match ev.event_id {
             MPV_EVENT_NONE => continue,
-            MPV_EVENT_SHUTDOWN => break,
+            MPV_EVENT_SHUTDOWN => {
+                // mpv core 退出（用户关掉独立窗口 / quit）：事件线程到此为止。
+                // alive=false → `play()` 立刻回 Unavailable（不白等 15s）；宿主重建实例。
+                shared.alive.store(false, Ordering::SeqCst);
+                load_state(shared).clear();
+                break;
+            }
             MPV_EVENT_LOG_MESSAGE => {
                 if ev.data.is_null() {
                     continue;
@@ -613,23 +752,39 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                     ring.push(line);
                 }
             }
-            MPV_EVENT_FILE_LOADED => {
-                if !shared.active.load(Ordering::SeqCst) {
+            MPV_EVENT_START_FILE => {
+                // mpv 给每个 playlist entry 一个递增 id（client.h：since API 1.108）
+                if ev.data.is_null() {
                     continue;
                 }
+                let entry_id =
+                    unsafe { (*(ev.data as *const MpvEventStartFile)).playlist_entry_id };
+                load_state(shared).bind_start(entry_id);
+            }
+            MPV_EVENT_FILE_LOADED => {
+                let epoch = {
+                    let l = load_state(shared);
+                    if !l.is_active() {
+                        continue;
+                    }
+                    l.epoch
+                };
                 shared.loaded.store(true, Ordering::SeqCst);
                 let duration = parse_f(get_prop(api, ctx, "duration"));
                 let width = parse_u(get_prop(api, ctx, "width"));
                 let height = parse_u(get_prop(api, ctx, "height"));
                 let vcodec = get_prop(api, ctx, "video-codec").unwrap_or_default();
                 let acodec = get_prop(api, ctx, "audio-codec").unwrap_or_default();
-                let _ = tx.send(KernelEvent::Loaded {
-                    duration,
-                    width,
-                    height,
-                    vcodec,
-                    acodec,
-                });
+                let _ = tx.send(TaggedEvent::new(
+                    epoch,
+                    KernelEvent::Loaded {
+                        duration,
+                        width,
+                        height,
+                        vcodec,
+                        acodec,
+                    },
+                ));
             }
             MPV_EVENT_PROPERTY_CHANGE => {
                 if ev.data.is_null() {
@@ -646,9 +801,13 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                             continue;
                         }
                         let pos = unsafe { *(p.data as *const f64) };
-                        if !shared.active.load(Ordering::SeqCst) {
-                            continue;
-                        }
+                        let epoch = {
+                            let l = load_state(shared);
+                            if !l.is_active() {
+                                continue;
+                            }
+                            l.epoch
+                        };
                         // 首帧：FILE_LOADED 之后第 2 次 time-pos（黑帧不计，SPIKE ⑤）
                         if shared.loaded.load(Ordering::SeqCst)
                             && !shared.first_frame_done.load(Ordering::SeqCst)
@@ -663,7 +822,10 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                                     .and_then(|g| *g)
                                     .map(|s| s.elapsed().as_millis() as u32)
                                     .unwrap_or(0);
-                                let _ = tx.send(KernelEvent::FirstFrame { ms });
+                                let _ = tx.send(TaggedEvent::new(
+                                    epoch,
+                                    KernelEvent::FirstFrame { ms },
+                                ));
                             }
                         }
                         let now = Instant::now();
@@ -672,7 +834,7 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                             .unwrap_or(true);
                         if due {
                             last_tp = Some(now);
-                            let _ = tx.send(KernelEvent::TimePos { pos });
+                            let _ = tx.send(TaggedEvent::new(epoch, KernelEvent::TimePos { pos }));
                         }
                     }
                     "pause" => {
@@ -685,7 +847,8 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                             pause_primed = true;
                             continue;
                         }
-                        let _ = tx.send(KernelEvent::Paused(v));
+                        let epoch = load_state(shared).epoch;
+                        let _ = tx.send(TaggedEvent::new(epoch, KernelEvent::Paused(v)));
                     }
                     _ => {}
                 }
@@ -695,37 +858,46 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                     continue;
                 }
                 let e = unsafe { &*(ev.data as *const MpvEventEndFile) };
-                let active = shared.active.load(Ordering::SeqCst);
-                match e.reason {
-                    END_FILE_EOF => {
-                        if active {
-                            shared.active.store(false, Ordering::SeqCst);
-                            let _ = tx.send(KernelEvent::Eof);
-                        }
+                // 只有 eof / error 是「本次 load 的终点」；stop / redirect / quit 不是
+                if e.reason != END_FILE_EOF && e.reason != END_FILE_ERROR {
+                    continue;
+                }
+                let epoch = {
+                    let mut l = load_state(shared);
+                    if !l.owns_end_file(e.playlist_entry_id) {
+                        // 旧 load 的迟到事件（qa-m1.md §3.5 的 A 迟到 END_FILE(ERROR) 走这条）
+                        continue;
                     }
-                    END_FILE_ERROR => {
-                        if active {
-                            shared.active.store(false, Ordering::SeqCst);
-                            let es = unsafe {
-                                let p = (api.error_string)(e.error);
-                                if p.is_null() {
-                                    String::new()
-                                } else {
-                                    CStr::from_ptr(p).to_string_lossy().into_owned()
-                                }
-                            };
-                            let reason = format!("error {} {}", e.error, es).trim().to_string();
-                            let detail = {
-                                let ring = shared.ring.lock().unwrap_or_else(|e| e.into_inner());
-                                collect_detail(ring.lines(), Some(&reason), None)
-                            };
-                            let _ = tx.send(KernelEvent::LoadFailed {
-                                code: KernelError::LoadFailed,
-                                detail,
-                            });
+                    l.entry = None; // 本次 load 结算（之后的 time-pos / END_FILE 都不再认）
+                    l.epoch
+                };
+                // 本次 load 已结束：不会有首帧了，停掉 15s 看门狗
+                // （否则 15s 后还会多一条 NoFirstFrame，日志里就是 QA 看到的
+                //  "load-failed ignored (no active session) code=MPV_NO_FIRST_FRAME"）
+                shared.first_frame_done.store(true, Ordering::SeqCst);
+                if e.reason == END_FILE_EOF {
+                    let _ = tx.send(TaggedEvent::new(epoch, KernelEvent::Eof));
+                } else {
+                    let es = unsafe {
+                        let p = (api.error_string)(e.error);
+                        if p.is_null() {
+                            String::new()
+                        } else {
+                            CStr::from_ptr(p).to_string_lossy().into_owned()
                         }
-                    }
-                    _ => {}
+                    };
+                    let reason = format!("error {} {}", e.error, es).trim().to_string();
+                    let detail = {
+                        let ring = shared.ring.lock().unwrap_or_else(|e| e.into_inner());
+                        collect_detail(ring.lines(), Some(&reason), None)
+                    };
+                    let _ = tx.send(TaggedEvent::new(
+                        epoch,
+                        KernelEvent::LoadFailed {
+                            code: KernelError::LoadFailed,
+                            detail,
+                        },
+                    ));
                 }
             }
             _ => {}
@@ -738,5 +910,89 @@ unsafe fn cstr_or_empty(p: *const c_char) -> String {
         String::new()
     } else {
         CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 复现 `docs/reviews/qa-m1.md` §3.5：A 还在解析时切 B，A 的 `END_FILE(ERROR)` 迟到。
+    /// 归属判定必须把 A 的迟到事件丢掉，B 的 load 不受影响。
+    #[test]
+    fn stale_end_file_from_previous_load_is_dropped() {
+        let mut l = LoadState::default();
+        // play(A) → START_FILE(entry 101)
+        l.start(1);
+        l.bind_start(101);
+        assert!(l.is_active(), "A 的 load 进行中");
+        assert!(l.owns_end_file(101), "A 自己的 END_FILE 必须认");
+
+        // 用户在 A 解析期间点 B：play(B) → START_FILE(entry 102)
+        l.start(2);
+        assert!(!l.is_active(), "B 还没 START_FILE：不认任何文件事件");
+        assert!(!l.owns_end_file(101), "B 绑定前，A 迟到的 END_FILE 必须丢");
+        l.bind_start(102);
+        assert!(l.is_active());
+        assert!(!l.owns_end_file(101), "A 迟到的 END_FILE(ERROR) 必须丢（不能打死 B）");
+        assert!(l.owns_end_file(102), "B 自己的 END_FILE 必须认");
+        assert_eq!(l.epoch, 2, "B 的事件带 epoch=2");
+    }
+
+    /// 同一 load 的 `END_FILE(ERROR)` 正常上报（不误杀）。
+    #[test]
+    fn own_end_file_is_reported() {
+        let mut l = LoadState::default();
+        assert!(!l.owns_end_file(55), "没有 load 时任何 END_FILE 都不认");
+        l.start(7);
+        l.bind_start(55);
+        assert!(l.owns_end_file(55), "本次 load 的 END_FILE(ERROR) 必须认（不误杀）");
+        // 结算：entry 清掉，后面的重复 END_FILE 不再认，且不再 active
+        l.entry = None;
+        assert!(!l.owns_end_file(55));
+        assert!(!l.is_active());
+    }
+
+    /// `stop()` 之后旧 load 的迟到事件全部作废。
+    #[test]
+    fn stop_invalidates_in_flight_load() {
+        let mut l = LoadState::default();
+        l.start(1);
+        l.bind_start(11);
+        l.clear(); // stop()
+        assert!(!l.is_active(), "stop 后没有任何进行中的 load");
+        assert!(!l.owns_end_file(11), "旧 load 的 END_FILE 必须丢");
+        // 下一次 play 拿新号（stop 消耗一个号）：旧 entry 依然不认
+        l.start(3);
+        assert!(!l.owns_end_file(11));
+        l.bind_start(12);
+        assert!(l.owns_end_file(12));
+        assert!(!l.owns_end_file(11));
+    }
+
+    /// 旧版 / 异常 libmpv 不给 `playlist_entry_id`（<=0）时退回「当前 load 就认」，不误杀真错误。
+    #[test]
+    fn missing_entry_ids_fall_back_to_epoch_only() {
+        let mut l = LoadState::default();
+        l.start(1);
+        l.bind_start(0); // START_FILE 没带 id
+        assert!(!l.ids_ok);
+        assert!(l.is_active(), "退回模式：没有 entry 也算 active");
+        assert!(l.owns_end_file(0));
+        assert!(l.owns_end_file(123));
+        // 退回模式跨 load 保留（同一个 mpv 实例不会突然又有 id）
+        l.start(2);
+        assert!(!l.ids_ok);
+        assert!(l.owns_end_file(999));
+    }
+
+    /// `epoch` 为 0（stop 后）时 START_FILE 不该绑上 entry。
+    #[test]
+    fn start_file_without_load_is_ignored() {
+        let mut l = LoadState::default();
+        l.bind_start(42);
+        assert_eq!(l.entry, None);
+        assert!(!l.is_active());
+        assert!(!l.owns_end_file(42));
     }
 }

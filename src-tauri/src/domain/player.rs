@@ -119,6 +119,10 @@ fn emit_error_and_stopped(core: &Core, code: &'static str, detail: &str, vid: &s
 
 /// `yt_play{vid?, url?}` → `{started: true}`。
 pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Value, AppError> {
+    // 串行化 play / stop 序列（P1-4）：连点两次 play 不得并发两个 load 序列；
+    // 也保证下面 `next_load_epoch()` 的 peek 与 `kernel.play()` 的递增之间不被插进一次 stop。
+    let _play_guard = lock(&core.play_lock);
+
     // ① 规范化 + 白名单
     let vid11 = resolve_vid(vid.as_deref(), url.as_deref())?;
 
@@ -135,26 +139,26 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
             .map(|(h, p)| format!("{h}:{p}"))
             .unwrap_or_else(|| "invalid proxy url".to_string());
         let detail = format!("proxy preflight failed: {target}");
-        eprintln!("[yt] err code={} detail={}", codes::PROXY_UNREACHABLE, detail);
+        logline!("[yt] err code={} detail={}", codes::PROXY_UNREACHABLE, detail);
         return Err(AppError::with_detail(codes::PROXY_UNREACHABLE, detail));
     }
 
     // ③ yt-dlp 缺失 → YTDLP_MISSING
     if probe::find_ytdlp(&ytdlp_path).is_none() {
-        eprintln!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
+        logline!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
         return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
     }
 
     // ④ kernel 无 → MPV_UNAVAILABLE
     let Some(kernel) = core.kernel() else {
-        eprintln!("[yt] err code={} detail=libmpv unavailable", codes::MPV_UNAVAILABLE);
+        logline!("[yt] err code={} detail=libmpv unavailable", codes::MPV_UNAVAILABLE);
         return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
     };
 
     // ⑤ 引擎：direct 在 M1 无实现 → 本次降级走 ytdlp 主链路（D-19 fallback；不改 settings）
     let engine: &'static str = "ytdlp";
     if engine_cfg == "direct" {
-        eprintln!("[yt] engine=direct not available in M1 (nemo-yt comes in M2.5) → fallback to ytdlp for this play");
+        logline!("[yt] engine=direct not available in M1 (nemo-yt comes in M2.5) → fallback to ytdlp for this play");
     }
 
     // 标题 / 续播（library + history 各锁一次，不嵌套）
@@ -175,40 +179,37 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
     let spec = build_spec(&vid11, start_at, title.clone(), &proxy, max_height);
     // 红线自检：`ytdl=true` 且含 `http-proxy` ⇒ `ytdl-raw-options` 含 `proxy=`（不 ok 就是 bug）
     if !spec.proxy_pairing_ok() {
-        eprintln!("[yt] bug bad-spec detail=proxy pairing broken (http-proxy without ytdl-raw-options=proxy=)");
+        logline!("[yt] bug bad-spec detail=proxy pairing broken (http-proxy without ytdl-raw-options=proxy=)");
         return Err(AppError::with_detail(
             codes::YTDLP_FAIL_UNKNOWN,
             "bug: proxy pairing broken",
         ));
     }
     if let Err(detail) = spec.validate() {
-        eprintln!("[yt] bug bad-spec detail={detail}");
+        logline!("[yt] bug bad-spec detail={detail}");
         return Err(AppError::with_detail(codes::URL_INVALID, detail));
     }
 
     // ⑥ 先 stop 清旧 load（否则旧 load 的迟到事件会污染新进度条）→ 更新 session → emit resolving → play
     let _ = bridge::dispatch_op(&kernel, "stop", Value::Null);
+    // 归属先行（P1-1）：在 dispatch play **之前**把这次 load 的序号（= 内核 `load_seq` 的下一号）
+    // 写进 session。内核每条事件都带 epoch（旧 load 的迟到 END_FILE 在核内就按 mpv playlist
+    // entry id 丢掉了），bridge 再按 `session.epoch == ev.epoch && active` 做第二道过滤。
+    let epoch = kernel.next_load_epoch();
     {
         let mut sess = lock(&core.session);
         *sess = Session::begin(&vid11, title.clone(), engine, proxy_set);
+        sess.epoch = epoch;
     }
-    eprintln!(
-        "[mpv] loadfile youtube.com/watch vid={} ytdlp=1 start_at={:?} proxy={} max_height={}",
-        vid11, start_at, proxy_set, max_height
+    logline!(
+        "[mpv] loadfile youtube.com/watch vid={} ytdlp=1 start_at={:?} proxy={} max_height={} epoch={}",
+        vid11, start_at, proxy_set, max_height, epoch
     );
     let mut resolving = json!({ "phase": "resolving", "vid": vid11 });
     if let Some(t) = &title {
         resolving["title"] = json!(t);
     }
     core.emit(EV_PLAY_STATE, resolving);
-
-    {
-        // 置 active：此后内核事件才归属本次 load（stop 与 play 之间到达的旧事件一律忽略）
-        let mut sess = lock(&core.session);
-        if sess.vid.as_deref() == Some(vid11.as_str()) {
-            sess.active = true;
-        }
-    }
 
     let arg = match serde_json::to_value(&spec) {
         Ok(v) => v,
@@ -221,11 +222,21 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
         }
     };
     match bridge::dispatch_op(&kernel, "play", arg) {
-        Ok(_) => Ok(json!({ "started": true })),
+        Ok(_) => {
+            // active 挪到 dispatch 成功之后（P1-1）：play 失败（BadMedia / Unavailable）不该让
+            // 会话处于「活跃」态。epoch 已先行写入，事件归属靠 epoch 判定。
+            {
+                let mut sess = lock(&core.session);
+                if sess.epoch == epoch && sess.vid.as_deref() == Some(vid11.as_str()) {
+                    sess.active = true;
+                }
+            }
+            Ok(json!({ "started": true }))
+        }
         Err(e) => {
             {
                 let mut sess = lock(&core.session);
-                if sess.vid.as_deref() == Some(vid11.as_str()) {
+                if sess.epoch == epoch {
                     sess.active = false;
                 }
             }
@@ -235,7 +246,7 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
             }
             // LoadFailed → YTDLP_FAIL_UNKNOWN：返回错误码并 emit yt-error
             let detail = e.detail.clone().unwrap_or_default();
-            eprintln!("[yt] err code={} detail={:?} (kernel.play rejected)", e.code, detail);
+            logline!("[yt] err code={} detail={:?} (kernel.play rejected)", e.code, detail);
             emit_error_and_stopped(core, e.code, &detail, &vid11, &title);
             Err(e)
         }
@@ -244,6 +255,8 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
 
 /// `yt_stop` → `{}`：`kernel.stop()` + 最终写 history + emit `yt-play-state{phase:"stopped"}`。
 pub fn stop(core: &Core) -> Result<Value, AppError> {
+    // 与 `play()` 互斥（P1-4）：stop 不得插进 play 的「stop → epoch → dispatch」中间
+    let _play_guard = lock(&core.play_lock);
     if let Some(kernel) = core.kernel() {
         let _ = bridge::dispatch_op(&kernel, "stop", Value::Null);
     }
@@ -269,7 +282,7 @@ pub fn stop(core: &Core) -> Result<Value, AppError> {
     if seen {
         let dur_opt = if dur > 0 { Some(dur) } else { None };
         if let Err(e) = history::upsert(core, &vid, watched as f64, dur_opt) {
-            eprintln!("[yt] err code={} detail=history final write failed", e.code);
+            logline!("[yt] err code={} detail=history final write failed", e.code);
         }
     }
     let mut payload = json!({ "phase": "stopped", "vid": vid });

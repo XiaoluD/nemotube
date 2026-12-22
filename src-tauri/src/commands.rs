@@ -1,7 +1,8 @@
 //! 37 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
 //!
 //! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
-//! **不 throw、不 panic**：域逻辑全部进 `spawn_blocking`（不阻塞主线程），并 `catch_unwind` 兜底。
+//! **不 throw**：域逻辑全部进 `spawn_blocking`（不阻塞主线程）；**dev（unwind）下 `catch_unwind` 兜底，
+//! release（`Cargo.toml` `panic = "abort"`）下 panic 即进程退出**——release 的「不 panic」靠代码不 panic，不靠兜底（`docs/ADR-001-B`）。
 //! `#[tauri::command(rename_all = "snake_case")]`：前端 `invoke('yt_settings_set', {section, patch})` 用 snake_case 键。
 
 use serde_json::Value;
@@ -12,6 +13,7 @@ use crate::error::{self, codes, AppError};
 use crate::state::AppState;
 
 /// 把域闭包丢进阻塞线程池执行；域 panic / JoinError 一律折成 `YTDLP_FAIL_UNKNOWN` 信封，绝不外抛。
+/// （仅 dev/unwind 生效：release 是 `panic = "abort"`，panic 直接终止进程，见 `docs/ADR-001-B`。）
 ///
 /// 为什么签名是 `Result<Value, Value>`：命令带 `State<'_, AppState>` 引用入参时，Tauri 的
 /// `#[tauri::command]` 宏要求 async 命令返回 `Result`（`AsyncCommandMustReturnResult`）。
@@ -27,7 +29,7 @@ where
             Ok(Ok(v)) => error::ok(v),
             Ok(Err(e)) => e.to_value(),
             Err(_) => {
-                eprintln!("[yt] err code={} detail=domain panic", codes::YTDLP_FAIL_UNKNOWN);
+                logline!("[yt] err code={} detail=domain panic", codes::YTDLP_FAIL_UNKNOWN);
                 AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, "internal error: domain panic").to_value()
             }
         }

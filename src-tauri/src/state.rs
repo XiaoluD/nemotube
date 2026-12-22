@@ -4,11 +4,11 @@
 //! 不在一把锁里再去拿另一把锁（先 clone 出需要的数据、放锁，再调别的模块）。
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use nemo_kernel::{KernelEvent, MpvPlayer, PlayerConfig};
+use nemo_kernel::{MpvPlayer, PlayerConfig, TaggedEvent};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
@@ -33,6 +33,11 @@ pub struct Session {
     pub title: Option<String>,
     /// 有一次进行中的 load（`set_paused` / `seek` 判 no-op；bridge 只处理 active 的事件）。
     pub active: bool,
+    /// 本次会话的 load 序号（= 内核 `load_seq` 的下一号，`yt_play` 在 dispatch 之前写入）。
+    ///
+    /// 内核给每条事件打上自己的 load 序号（`TaggedEvent.epoch`），bridge 只放行
+    /// `epoch == session.epoch` 的事件 —— 旧 load 的迟到事件不会算到新会话头上（P1-1）。
+    pub epoch: u64,
     #[allow(dead_code)] // 记录实际走的引擎（ytdlp / direct 降级）；供日志/排障
     pub engine: String,
     /// 本次播放是否配置了代理（`classify_stderr` 的第 3 级判定用）。
@@ -103,6 +108,11 @@ pub struct Core {
     pub favorites: Mutex<FavoritesFile>,
     /// `None` = libmpv 不可用（不是致命；`yt_play` 回 `MPV_UNAVAILABLE`）。
     pub kernel: Mutex<Option<Arc<MpvPlayer>>>,
+    /// 内核事件通道的发送端：重建 mpv 实例时复用同一个通道（bridge 的 `rx` 不变）。
+    kernel_tx: Mutex<Option<Sender<TaggedEvent>>>,
+    /// 串行化 play / stop 序列（P1-4：连点两次 play 不得并发两个 load 序列；
+    /// 也保证「归属先行」的 `next_load_epoch()` peek 与 `play()` 的递增之间不被插进 stop）。
+    pub play_lock: Mutex<()>,
     pub session: Mutex<Session>,
     /// `yt_probe` 结果缓存（60s）。
     pub probe_cache: Mutex<Option<(Instant, Value)>>,
@@ -113,7 +123,9 @@ impl Core {
     pub fn init(app: AppHandle) -> Arc<Core> {
         let data_root = store::data_root();
         store::ensure_dir(&data_root);
-        eprintln!("[yt] data_root={}", data_root.display());
+        // 文件日志（`<data_root>/logs/app.log`）：必须在第一条 `logline!` 之前 init
+        crate::log::init(&data_root);
+        logline!("[yt] data_root={}", data_root.display());
 
         let settings = store::load_or_create_settings(&data_root);
         let library = store::load_or_create_library(&data_root);
@@ -121,14 +133,14 @@ impl Core {
         let favorites = store::load_or_create_favorites(&data_root);
 
         // 内核：libmpv 找不到不是致命（kernel=None → yt_play 回 MPV_UNAVAILABLE）
-        let (tx, rx) = mpsc::channel::<KernelEvent>();
-        let (player, player_err) = match MpvPlayer::new(player_config(&settings), tx) {
+        let (tx, rx) = mpsc::channel::<TaggedEvent>();
+        let (player, player_err) = match MpvPlayer::new(player_config(&settings), tx.clone()) {
             Ok(p) => (Some(Arc::new(p)), None),
             Err(e) => (None, Some(e.code())),
         };
         match &player_err {
-            Some(code) => eprintln!("[mpv] unavailable code={code}（kernel=None；yt_play 将回 MPV_UNAVAILABLE）"),
-            None => eprintln!("[mpv] kernel ready ({})", nemo_kernel::version()),
+            Some(code) => logline!("[mpv] unavailable code={code}（kernel=None；yt_play 将回 MPV_UNAVAILABLE）"),
+            None => logline!("[mpv] kernel ready ({})", nemo_kernel::version()),
         }
 
         let core = Arc::new(Core {
@@ -139,12 +151,14 @@ impl Core {
             history: Mutex::new(history),
             favorites: Mutex::new(favorites),
             kernel: Mutex::new(player),
+            kernel_tx: Mutex::new(Some(tx)),
+            play_lock: Mutex::new(()),
             session: Mutex::new(Session::default()),
             probe_cache: Mutex::new(None),
         });
 
         // 日志首行：契约自述（排障先看它）
-        eprintln!(
+        logline!(
             "[yt] kernel version={} contract={} ops={} events={}",
             nemo_kernel::version(),
             nemo_kernel::contract_version(),
@@ -153,7 +167,8 @@ impl Core {
         );
 
         // 内核事件桥（`kernel:*` 只在这里消费，映射成 `yt-*` 域事件；前端永不订阅 `kernel:*`）
-        bridge::pump(core.app.clone(), rx, core.clone());
+        // 传 `Weak`：桥线程不得把 `Core` 钉死（P1-2：`MpvPlayer::drop` 要能执行）
+        bridge::pump(core.app.clone(), rx, Arc::downgrade(&core));
 
         core
     }
@@ -161,13 +176,45 @@ impl Core {
     /// 发域事件给前端（失败只记日志）。
     pub fn emit(&self, event: &str, payload: Value) {
         if let Err(e) = self.app.emit(event, payload) {
-            eprintln!("[yt] emit {event} failed: {e}");
+            logline!("[yt] emit {event} failed: {e}");
         }
     }
 
     /// 当前 mpv 实例（`None` = libmpv 不可用）。
+    ///
+    /// P1-2：mpv 发过 `MPV_EVENT_SHUTDOWN`（用户关掉 mpv 那个独立窗口等）之后事件线程已退出，
+    /// 旧实例 `is_alive() == false`。这里用保存的发送端**重建**实例（同一个事件通道，bridge 的
+    /// `rx` 不用换），避免此后每次 `yt_play` 都白等 15s 看门狗。
     pub fn kernel(&self) -> Option<Arc<MpvPlayer>> {
-        lock(&self.kernel).clone()
+        let cur = lock(&self.kernel).clone();
+        if let Some(p) = &cur {
+            if p.is_alive() {
+                return Some(p.clone());
+            }
+            logline!("[mpv] kernel instance is dead (shutdown) -> rebuild");
+        }
+        // 先拿通道发送端与 settings 快照（各自放锁后再建实例，不嵌套锁）
+        let tx = lock(&self.kernel_tx).clone()?;
+        let snapshot = self.settings_snapshot();
+        match MpvPlayer::new(player_config(&snapshot), tx) {
+            Ok(p) => {
+                let p = Arc::new(p);
+                let mut g = lock(&self.kernel);
+                // 并发重建：别人已经换上新实例就用它（多建的那个由 Arc 释放时 drop）
+                if let Some(existing) = g.as_ref() {
+                    if existing.is_alive() {
+                        return Some(existing.clone());
+                    }
+                }
+                *g = Some(p.clone());
+                logline!("[mpv] kernel rebuilt ({})", nemo_kernel::version());
+                Some(p)
+            }
+            Err(e) => {
+                logline!("[mpv] kernel rebuild failed code={}", e.code());
+                None
+            }
+        }
     }
 
     /// settings 快照（整份 clone，放锁后再用）。

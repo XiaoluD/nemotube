@@ -200,10 +200,10 @@ fn fetch_entries(core: &Core, kind: &str, canonical: &str) -> Result<(Vec<Entry>
     let proxy = settings::tube_str(&s, "proxy");
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
     let Some(bin) = probe::find_ytdlp(&ytdlp_path) else {
-        eprintln!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
+        logline!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
         return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
     };
-    eprintln!("[yt] fetch source kind={kind} url={canonical}");
+    logline!("[yt] fetch source kind={kind} url={canonical}");
     let info = ytdlp::info_json(&bin, canonical, &proxy, FETCH_TIMEOUT)?;
     let source_name = info
         .get("title")
@@ -230,7 +230,7 @@ fn evict_one_gone(lib: &mut Library) {
         .map(|v| v.vid.clone());
     if let Some(id) = victim {
         lib.videos.remove(&id);
-        eprintln!("[yt] limit videos<={} evict gone vid={}", VIDEOS_LIMIT, id);
+        logline!("[yt] limit videos<={} evict gone vid={}", VIDEOS_LIMIT, id);
     }
 }
 
@@ -264,7 +264,7 @@ pub fn merge_entries(lib: &mut Library, source: &Source, entries: &[Entry]) -> u
                 evict_one_gone(lib);
             }
             if lib.videos.len() >= VIDEOS_LIMIT {
-                eprintln!("[yt] limit videos<={}", VIDEOS_LIMIT);
+                logline!("[yt] limit videos<={}", VIDEOS_LIMIT);
                 continue;
             }
             let mut v = Video::from_entry(&e.vid, &source.id, &source.kind);
@@ -316,7 +316,7 @@ pub fn add_source(core: &Core, url_text: &str) -> Result<Value, AppError> {
         }
         if lib.sources.len() >= SOURCES_LIMIT {
             let detail = format!("limit: sources<={SOURCES_LIMIT}");
-            eprintln!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
+            logline!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
             return Err(AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, detail));
         }
     }
@@ -324,7 +324,7 @@ pub fn add_source(core: &Core, url_text: &str) -> Result<Value, AppError> {
     let (entries, source_name) = fetch_entries(core, kind, &canonical)?;
     if entries.is_empty() {
         let detail = "yt-dlp returned 0 entries for this source";
-        eprintln!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
+        logline!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
         return Err(AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, detail));
     }
 
@@ -370,7 +370,7 @@ pub fn add_source(core: &Core, url_text: &str) -> Result<Value, AppError> {
     *guard = next;
     drop(guard);
 
-    eprintln!(
+    logline!(
         "[yt] source added id={} kind={} entries={} added={}",
         source.id,
         source.kind,
@@ -403,7 +403,7 @@ pub fn refresh_source(core: &Core, id: &str) -> Result<Value, AppError> {
     let now = store::now_secs();
     match fetched {
         Err(e) => {
-            eprintln!("[yt] err code={} refresh failed source={}", e.code, id);
+            logline!("[yt] err code={} refresh failed source={}", e.code, id);
             // 失败：旧数据保留；只把错误码写进 last_error（写盘失败不覆盖原错误）
             let mut guard = lock(&core.library);
             let mut next = guard.clone();
@@ -441,7 +441,7 @@ pub fn refresh_source(core: &Core, id: &str) -> Result<Value, AppError> {
             *guard = next;
             drop(guard);
 
-            eprintln!(
+            logline!(
                 "[yt] source refreshed id={} entries={} new={}",
                 id,
                 entries.len(),
@@ -476,7 +476,7 @@ pub fn remove_source(core: &Core, id: &str) -> Result<Value, AppError> {
         *guard = next;
     }
     drop(guard);
-    eprintln!("[yt] source removed id={} videos={}", id, removed_videos);
+    logline!("[yt] source removed id={} videos={}", id, removed_videos);
     Ok(json!({}))
 }
 
@@ -606,7 +606,7 @@ pub fn mark_played(core: &Core, vid: &str, dur: i64) {
     next.updated_at = store::now_secs();
     match store::save_library(&core.data_root, &next) {
         Ok(()) => *guard = next,
-        Err(e) => eprintln!("[yt] err code={} detail=mark_played save failed", e.code),
+        Err(e) => logline!("[yt] err code={} detail=mark_played save failed", e.code),
     }
 }
 
@@ -638,7 +638,7 @@ pub fn backfill_duration(core: &Core, vid: &str, duration: f64) {
     next.updated_at = store::now_secs();
     match store::save_library(&core.data_root, &next) {
         Ok(()) => *guard = next,
-        Err(e) => eprintln!("[yt] err code={} detail=backfill_duration save failed", e.code),
+        Err(e) => logline!("[yt] err code={} detail=backfill_duration save failed", e.code),
     }
 }
 

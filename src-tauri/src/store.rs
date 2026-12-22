@@ -82,7 +82,7 @@ pub fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
 
 pub fn ensure_dir(dir: &Path) {
     if let Err(e) = std::fs::create_dir_all(dir) {
-        eprintln!("[yt] store mkdir {} failed: {e}", dir.display());
+        logline!("[yt] store mkdir {} failed: {e}", dir.display());
     }
 }
 
@@ -165,7 +165,7 @@ fn quarantine(path: &Path, why: &str) {
     let name = file_label(path);
     let bak = path.with_file_name(format!("{name}.corrupt"));
     let moved = std::fs::rename(path, &bak).is_ok();
-    eprintln!(
+    logline!(
         "[yt] store corrupt {name}: {} (→ {})",
         crate::error::tail_chars(why, 160),
         if moved { format!("{name}.corrupt") } else { "kept".to_string() }
@@ -174,7 +174,7 @@ fn quarantine(path: &Path, why: &str) {
 
 fn write_default<T: Serialize>(path: &Path, value: &T) {
     if let Err(e) = atomic_write(path, pretty(value).as_bytes()) {
-        eprintln!("[yt] store create {} failed: {e}", file_label(path));
+        logline!("[yt] store create {} failed: {e}", file_label(path));
     }
 }
 

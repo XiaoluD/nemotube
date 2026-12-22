@@ -8,11 +8,57 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::error::{codes, sanitize_detail, AppError};
+
+/// `yt-dlp` 子进程并发上限（IPC.md:280「同时最多 3 个 yt-dlp 进程」的服务端约束，P1-5）。
+pub const MAX_CONCURRENT_YTDLP: usize = 3;
+
+/// 计数信号量（std-only）：同一时刻最多 `max` 个持有者，其余在 `Condvar` 上排队。
+struct Gate {
+    used: Mutex<usize>,
+    cv: Condvar,
+    max: usize,
+}
+
+/// 名额凭证：drop 时归还一个名额并唤醒一个等待者（含 panic 展开路径）。
+struct GatePermit(Arc<Gate>);
+
+impl Gate {
+    fn new(max: usize) -> Arc<Gate> {
+        Arc::new(Gate {
+            used: Mutex::new(0),
+            cv: Condvar::new(),
+            max,
+        })
+    }
+
+    fn acquire(self: &Arc<Self>) -> GatePermit {
+        let mut n = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= self.max {
+            n = self.cv.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        GatePermit(self.clone())
+    }
+}
+
+impl Drop for GatePermit {
+    fn drop(&mut self) {
+        let mut n = self.0.used.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        self.0.cv.notify_one();
+    }
+}
+
+fn gate() -> &'static Arc<Gate> {
+    static GATE: OnceLock<Arc<Gate>> = OnceLock::new();
+    GATE.get_or_init(|| Gate::new(MAX_CONCURRENT_YTDLP))
+}
 
 /// 子进程输出。
 #[derive(Debug, Clone)]
@@ -42,12 +88,20 @@ pub enum RunError {
     Timeout,
 }
 
-/// 跑子进程，带硬超时。
+/// 跑子进程，带硬超时。同时最多 [`MAX_CONCURRENT_YTDLP`] 个（超出的在这里排队等名额）。
 pub fn run_with_timeout(
     program: &Path,
     args: &[String],
     timeout: Duration,
 ) -> Result<CmdOutput, RunError> {
+    // 服务端并发上限（P1-5）：IPC.md:280 以前只是前端承诺；这里拿不到名额就排队
+    let wait_start = Instant::now();
+    let _permit = gate().acquire();
+    let waited_ms = wait_start.elapsed().as_millis();
+    if waited_ms >= 250 {
+        logline!("[yt] ytdlp slots busy (max={MAX_CONCURRENT_YTDLP}): waited {waited_ms}ms");
+    }
+
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -212,12 +266,12 @@ fn run_info_json(
     match run_with_timeout(ytdlp, args, timeout) {
         Err(RunError::Timeout) => {
             let detail = format!("yt-dlp timed out after {}s", timeout.as_secs());
-            eprintln!("[yt] err code={} detail={}", codes::NETWORK, detail);
+            logline!("[yt] err code={} detail={}", codes::NETWORK, detail);
             Err(AppError::with_detail(codes::NETWORK, detail))
         }
         Err(RunError::Spawn(e)) => {
             let detail = format!("yt-dlp spawn failed: {e}");
-            eprintln!("[yt] err code={} detail={}", codes::YTDLP_MISSING, detail);
+            logline!("[yt] err code={} detail={}", codes::YTDLP_MISSING, detail);
             Err(AppError::with_detail(codes::YTDLP_MISSING, detail))
         }
         Ok(out) if !out.ok() => {
@@ -227,14 +281,14 @@ fn run_info_json(
             if detail.trim().is_empty() {
                 detail = format!("yt-dlp exited with code {}", out.code);
             }
-            eprintln!("[yt] err code={} stderr_tail={:?}", code, detail);
+            logline!("[yt] err code={} stderr_tail={:?}", code, detail);
             Err(AppError::with_detail(code, detail))
         }
         Ok(out) => {
             let text = out.stdout_str();
             let v: Value = serde_json::from_str(text.trim()).map_err(|e| {
                 let detail = format!("yt-dlp returned invalid json: {e}");
-                eprintln!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
+                logline!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
                 AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, detail)
             })?;
             Ok(v)
@@ -368,5 +422,38 @@ mod tests {
         assert_eq!(out.stdout_str().trim(), "hi");
         assert_eq!(out.stderr_str().trim(), "oops");
         assert!(!out.ok());
+    }
+
+    /// P1-5：服务端并发上限（≤3）。用独立的 `Gate` 验信号量本身（不占全局名额，避免干扰别的单测）。
+    #[test]
+    fn gate_caps_concurrent_ytdlp_at_three() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert_eq!(MAX_CONCURRENT_YTDLP, 3, "IPC.md:280 上限 = 3");
+
+        let g = Gate::new(MAX_CONCURRENT_YTDLP);
+        assert_eq!(g.max, 3);
+        let cur = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let g = g.clone();
+            let cur = cur.clone();
+            let peak = peak.clone();
+            handles.push(std::thread::spawn(move || {
+                let _permit = g.acquire();
+                let n = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(n, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(30));
+                cur.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let p = peak.load(Ordering::SeqCst);
+        assert!(p <= 3, "同时运行的子进程不得超过 3 个，实测峰值 {p}");
+        assert!(p >= 2, "应能并发（不是完全串行），实测峰值 {p}");
+        assert_eq!(*g.used.lock().unwrap(), 0, "全部名额归还");
     }
 }

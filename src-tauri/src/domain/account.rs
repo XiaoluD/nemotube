@@ -46,7 +46,7 @@ pub fn auth_status(core: &Core) -> Value {
 
 /// `yt_auth_login_start`：M1 占位 → `NETWORK`（M2.5：TV OAuth device flow，硬超时 10s）。
 pub fn login_start() -> Result<Value, AppError> {
-    eprintln!("[yt] auth login_start unavailable: {M1_ENGINE_DETAIL}");
+    logline!("[yt] auth login_start unavailable: {M1_ENGINE_DETAIL}");
     Err(AppError::with_detail(codes::NETWORK, M1_ENGINE_DETAIL))
 }
 
@@ -72,7 +72,7 @@ pub fn logout(core: &Core) -> Result<Value, AppError> {
         ("sync_history", json!(false)),
     ];
     settings::update_account_fields(core, &fields)?;
-    eprintln!("[yt] auth logged_out");
+    logline!("[yt] auth logged_out");
     core.emit(EV_AUTH_CHANGED, json!({ "state": "logged_out" }));
     Ok(json!({}))
 }
@@ -81,7 +81,7 @@ fn require_login(core: &Core, what: &str) -> Result<(), AppError> {
     if logged_in(&core.settings_snapshot()) {
         Ok(())
     } else {
-        eprintln!("[yt] err code={} detail={what}: not logged in", codes::AUTH_REQUIRED);
+        logline!("[yt] err code={} detail={what}: not logged in", codes::AUTH_REQUIRED);
         Err(AppError::with_detail(codes::AUTH_REQUIRED, "not logged in"))
     }
 }
@@ -117,7 +117,7 @@ pub fn ai_summarize(core: &Core, _vid: &str) -> Result<Value, AppError> {
         )
     };
     if base_url.is_empty() || model.is_empty() {
-        eprintln!("[yt] err code={} detail=ai not configured", codes::AI_NOT_CONFIGURED);
+        logline!("[yt] err code={} detail=ai not configured", codes::AI_NOT_CONFIGURED);
         return Err(AppError::with_detail(
             codes::AI_NOT_CONFIGURED,
             "tube.ai.base_url / tube.ai.model not configured",
@@ -125,7 +125,7 @@ pub fn ai_summarize(core: &Core, _vid: &str) -> Result<Value, AppError> {
     }
     // TODO(M2): BYOK 摘要（key 从 Keychain 取，非流式；绝不把 key 写进日志 / 错误 detail）
     let detail = "ai summarize not implemented in v1";
-    eprintln!("[yt] err code={} detail={detail}", codes::NETWORK);
+    logline!("[yt] err code={} detail={detail}", codes::NETWORK);
     Err(AppError::with_detail(codes::NETWORK, detail))
 }
 

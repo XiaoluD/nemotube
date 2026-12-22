@@ -118,5 +118,87 @@ if (!fs.existsSync(bridgePath)) {
   if (missing.length) bad(`bridge.rs 未出现的桥事件: ${missing.join(', ')}`); else ok('8 事件全部在 bridge.rs 出现');
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// ⑤ 宿主分发加固（ADR-001 · 2026-12-22；破坏性自测清单见 docs/ADR-001-m1-contract-notes.md 附表）
+//   ⑤.1 bridge.rs::bridge_event_name 的 8 个返回名集合 = spec.events
+//   ⑤.2 bridge.rs::dispatch_op 的 match op 分支字面量集合 = spec.ops（10 个逐一）
+//   ⑤.3 nemo-kernel 的 KernelError::code() 4 个返回码集合 = spec.errors
+//   只验集合（契约面），不验行号 / 内部排布。
+// ─────────────────────────────────────────────────────────────────────────
+console.log('\n⑤ 宿主分发加固（事件名映射 / dispatch_op 分支 / 内核错误码）');
+{
+  function fnBody(src, name) {
+    const i = src.search(new RegExp(`fn\\s+${name}\\b`));
+    if (i < 0) return null;
+    const open = src.indexOf('{', i);
+    if (open < 0) return null;
+    let d = 0;
+    for (let j = open; j < src.length; j++) {
+      if (src[j] === '{') d++;
+      else if (src[j] === '}') { d--; if (d === 0) return src.slice(open, j + 1); }
+    }
+    return null;
+  }
+  const bridge = fs.existsSync(bridgePath) ? fs.readFileSync(bridgePath, 'utf8') : '';
+
+  // ⑤.1 bridge_event_name
+  const ben = fnBody(bridge, 'bridge_event_name');
+  if (!ben) bad('⑤.1 bridge.rs 找不到 bridge_event_name');
+  else {
+    const got = new Set([...ben.matchAll(/"(kernel:[a-z-]+)"/g)].map((m) => m[1]));
+    const missing = spec.events.filter((e) => !got.has(e));
+    const extra = [...got].filter((e) => !spec.events.includes(e));
+    if (missing.length) bad(`⑤.1 bridge_event_name 缺事件名: ${missing.join(', ')}`);
+    if (extra.length) bad(`⑤.1 bridge_event_name 多出非契约事件名: ${extra.join(', ')}`);
+    if (!missing.length && !extra.length) ok(`⑤.1 bridge_event_name 返回名 = spec.events（${got.size} 个）`);
+  }
+
+  // ⑤.2 dispatch_op 的 match op 分支
+  const dop = fnBody(bridge, 'dispatch_op');
+  if (!dop) bad('⑤.2 bridge.rs 找不到 dispatch_op');
+  else {
+    const mi = dop.search(/match\s+op\s*\{/);
+    if (mi < 0) bad('⑤.2 dispatch_op 找不到 match op {');
+    else {
+      const open = dop.indexOf('{', mi);
+      let d = 0, end = dop.length;
+      for (let j = open; j < dop.length; j++) {
+        if (dop[j] === '{') d++;
+        else if (dop[j] === '}') { d--; if (d === 0) { end = j; break; } }
+      }
+      const arms = [];
+      let depth = 0;
+      for (const line of dop.slice(open + 1, end).split('\n')) {
+        if (depth === 0) {
+          const m = line.match(/^\s*"([a-z_][a-z0-9_]*)"\s*(?:\|\s*"[a-z_][a-z0-9_]*"\s*)*=>/);
+          if (m) arms.push(m[1]);
+        }
+        for (const ch of line) { if (ch === '{') depth++; else if (ch === '}') depth--; }
+      }
+      const missing = spec.ops.filter((o) => !arms.includes(o));
+      const extra = arms.filter((o) => !spec.ops.includes(o));
+      const dup = arms.filter((o, i) => arms.indexOf(o) !== i);
+      if (missing.length) bad(`⑤.2 dispatch_op 缺 match op 分支: ${missing.join(', ')}`);
+      if (extra.length) bad(`⑤.2 dispatch_op 有非契约 op 分支: ${extra.join(', ')}`);
+      if (dup.length) bad(`⑤.2 dispatch_op 有重复 op 分支: ${dup.join(', ')}`);
+      if (!missing.length && !extra.length && !dup.length) ok(`⑤.2 dispatch_op match op ${arms.length} 个分支 = spec.ops`);
+    }
+  }
+
+  // ⑤.3 KernelError::code()
+  const eventsPath = path.join(ROOT, 'crates', 'nemo-kernel', 'src', 'events.rs');
+  const eventsRs = fs.existsSync(eventsPath) ? fs.readFileSync(eventsPath, 'utf8') : '';
+  const codeFn = fnBody(eventsRs, 'code');
+  if (!codeFn) bad('⑤.3 events.rs 找不到 KernelError::code');
+  else {
+    const got = [...new Set([...codeFn.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]))];
+    const missing = spec.errors.filter((e) => !got.includes(e));
+    const extra = got.filter((e) => !spec.errors.includes(e));
+    if (missing.length) bad(`⑤.3 KernelError::code 缺内核码: ${missing.join(', ')}`);
+    if (extra.length) bad(`⑤.3 KernelError::code 多出非契约码: ${extra.join(', ')}`);
+    if (!missing.length && !extra.length) ok(`⑤.3 KernelError::code 返回码 = spec.errors（${got.length} 个）`);
+  }
+}
+
 console.log(`\n结果：${failed === 0 ? '绿（0 失败）' : `红（${failed} 项失败 / 待落）`}`);
 process.exit(failed === 0 ? 0 : 1);

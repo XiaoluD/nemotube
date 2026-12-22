@@ -161,8 +161,8 @@ export function Nowbar() {
         type="button"
         className="now-main"
         onClick={actions.focusPlayer}
-        title={play.overlay ? "全屏（F）" : "展开播放面"}
-        aria-label={`${play.overlay ? "全屏" : "展开播放面"}：${play.title ?? "正在播放"}`}
+        title={play.overlay ? "全屏窗口（F）" : "展开播放面"}
+        aria-label={`${play.overlay ? "全屏窗口" : "展开播放面"}：${play.title ?? "正在播放"}`}
       >
         <span className={`now-thumb ${gradientClass(vid)}`} aria-hidden="true">
           {resolving ? <span className="spinner sm" /> : <Icon name={playing ? "play" : "playOutline"} size={18} />}
@@ -295,8 +295,8 @@ export function Nowbar() {
         type="button"
         className="btn btn-icon btn-ghost"
         onClick={() => void actions.toggleFullscreen()}
-        title={state.ui.fullscreen ? "退出全屏（F）" : "全屏（F）"}
-        aria-label={state.ui.fullscreen ? "退出全屏" : "全屏"}
+        title={state.ui.fullscreen ? "退出全屏窗口（F）" : "全屏窗口（F）"}
+        aria-label={state.ui.fullscreen ? "退出全屏窗口" : "全屏窗口"}
         aria-pressed={state.ui.fullscreen}
       >
         <Icon name={state.ui.fullscreen ? "shrink" : "fullscreen"} size={16} />

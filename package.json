@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "npm --prefix web run dev",
     "build": "npm --prefix web run build",
+    "build:app": "bash scripts/bundle-app.sh",
     "tauri": "tauri"
   },
   "devDependencies": {

@@ -46,6 +46,24 @@ impl std::fmt::Display for KernelError {
     }
 }
 
+/// 内核 → 宿主（`bridge.rs`）事件通道的**内部信封**：给每条事件打上 load 身份（`epoch` = load_seq）。
+///
+/// 契约面不变 —— `KERNEL-CONTRACT.md` §5 的 8 个 `kernel:*` 事件名与载荷字段一个不动，`epoch`
+/// 只在宿主内部用于丢弃旧 load 的迟到事件，**不进桥事件载荷**。它落地的是 `KERNEL-CONTRACT.md`
+/// §3 op `play` 那句「每次 `play` 递增 `load_seq`，旧 load 的迟到事件按序号丢弃」。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaggedEvent {
+    /// load 序号（`load_seq`）。`0` = 无 load 归属（`Ready` / `GeometryAck`）。
+    pub epoch: u64,
+    pub event: KernelEvent,
+}
+
+impl TaggedEvent {
+    pub fn new(epoch: u64, event: KernelEvent) -> Self {
+        Self { epoch, event }
+    }
+}
+
 /// 8 个桥事件（`kernel:*`）；只由宿主 `bridge.rs` 消费，前端永不订阅。
 #[derive(Debug, Clone, PartialEq)]
 pub enum KernelEvent {

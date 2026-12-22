@@ -1,11 +1,12 @@
 // Stage（弹性）：stage 头（标题 + 排序副标 + 工具：只看未读 / 刷新 / 清空历史 / 列表-网格）+ 列表或网格 + 空态
 // 覆盖态（PlayerOverlay）与 ErrorPanel 以绝对定位盖在 .stage-wrap 上：Stage 始终挂载 → 返回列表时滚动位置天然保留。
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { VideoRow } from "./VideoRow";
 import { VideoCard } from "./VideoCard";
 import { useStore } from "../store/store";
 import { selectRail, selectViewMeta } from "../store/selectors";
+import { ACTION_LABEL, ACTION_PAYLOAD } from "../core/errors";
 
 export function Stage() {
   const { state, actions } = useStore();
@@ -159,19 +160,52 @@ export function Stage() {
 }
 
 function EmptyStage({ view, unreadOnly, hasSources }: { view: string; unreadOnly: boolean; hasSources: boolean }) {
-  const { actions } = useStore();
+  const { state, actions } = useStore();
+  const ytdlpMissing = state.probe?.ytdlp.ok === false;
   let icon: "inbox" | "clock" | "star" | "film" = "film";
   let title = "这里还没有内容";
-  let sub = "";
+  let sub: ReactNode = "";
   let action: { label: string; onClick: () => void } | null = null;
+
+  // A2（design-m1 改-2 / pm W6）：空库首启 —— 三步清单（真 <ol>，序号由 CSS 计数器生成）
+  if (view === "inbox" && !hasSources) {
+    return (
+      <div className="empty">
+        <Icon name="inbox" size={28} />
+        <b>还没有订阅源</b>
+        <span>点左侧「订阅」栏右上角的 ＋，粘贴频道、@handle 或播放列表链接</span>
+        <ol className="empty-steps">
+          <li className={`empty-step${ytdlpMissing ? " empty-step-warn" : ""}`}>
+            <b>{ytdlpMissing ? "先装 yt-dlp（当前没找到）" : "装好 yt-dlp"}</b>
+            <span>抓取订阅和视频直链都靠它；终端执行一次即可。</span>
+            <button
+              type="button"
+              className="btn btn-sm empty-step-act"
+              onClick={() => actions.handleAction("copy_install_cmd")}
+              title={ACTION_PAYLOAD.copy_install_cmd?.toast}
+            >
+              {ACTION_LABEL.copy_install_cmd}
+            </button>
+          </li>
+          <li className="empty-step">
+            <b>添加订阅源</b>
+            <span>频道主页、@handle 或播放列表链接都行。</span>
+            <button type="button" className="btn btn-brand empty-act empty-step-act" onClick={actions.openAddSource}>
+              添加订阅源
+            </button>
+          </li>
+          <li className="empty-step">
+            <b>或者直接搜一条播</b>
+            <span>按 ⌘K 搜标题，或粘贴视频链接，选中即开始播放。</span>
+          </li>
+        </ol>
+      </div>
+    );
+  }
 
   if (view === "inbox") {
     icon = "inbox";
-    if (!hasSources) {
-      title = "还没有订阅源";
-      sub = "点左上角 ＋（或 rail 头的 ＋）粘贴频道、@handle 或播放列表链接";
-      action = { label: "添加订阅源", onClick: actions.openAddSource };
-    } else if (unreadOnly) {
+    if (unreadOnly) {
       title = "没有未读视频";
       sub = "切到「全部」看看已经读过的；或者点 ↻ 刷新订阅";
       action = { label: "看全部", onClick: () => actions.setUnreadOnly(false) };
@@ -186,7 +220,11 @@ function EmptyStage({ view, unreadOnly, hasSources }: { view: string; unreadOnly
   } else if (view === "favorites") {
     icon = "star";
     title = "还没有收藏";
-    sub = "把鼠标移到列表行尾，点 ☆ 收藏";
+    sub = (
+      <>
+        把鼠标移到列表行尾，点 <Icon name="star" size={12} /> 收藏
+      </>
+    );
   } else {
     icon = "film";
     title = "这个源还没有视频";

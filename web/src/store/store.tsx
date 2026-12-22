@@ -46,6 +46,7 @@ import {
   type ToastItem,
   type ViewKind,
 } from "./state";
+import { isEofStopped, rowClickIntent, shouldDropStopped, shouldDropTimePos } from "./playGuards";
 
 export interface ToastOpts {
   kind?: ToastItem["kind"];
@@ -351,12 +352,18 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
 
   const playVideo = async (t: PlayTargetInfo): Promise<void> => {
     const cur = get().play;
-    // 点正在播的那一行 = 暂停/继续（P01 §02 踩点②）
-    if (cur.vid === t.vid && (cur.phase === "playing" || cur.phase === "paused")) {
+    // 点正在播的那一行 = 暂停/继续（P01 §02 踩点②）；
+    // 但播放面已关（「返回列表」后 overlay=false）时先重开播放面，不再误触暂停（QA P2-1）
+    const intent = rowClickIntent(cur, t.vid);
+    if (intent === "reopen-overlay") {
+      dispatch({ type: "play/overlay", on: true });
+      return;
+    }
+    if (intent === "toggle-pause") {
       await togglePause();
       return;
     }
-    if (cur.vid === t.vid && cur.phase === "resolving") return;
+    if (intent === "ignore") return;
     await startPlay({ vid: t.vid }, { title: t.title ?? null, channel: t.channel ?? null, dur: t.dur ?? 0 });
   };
 
@@ -463,9 +470,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     "yt-play-state": (ev: PlayStateEvent) => {
       const cur = get();
       if (ev.phase === "stopped") {
-        if (ev.vid !== cur.play.vid) return; // 旧 vid 的迟到事件：丢弃
-        if (switching.current) return; // 切行前的清理：丢弃
-        const ended = cur.play.phase === "playing"; // 前端从不主动 stop（除切行前）→ playing 收到 stopped 即 eof
+        // playGuards：旧 vid 的迟到事件 / 切行前清理（switching）→ 丢弃
+        if (shouldDropStopped(ev, cur.play.vid, switching.current)) return;
+        const ended = isEofStopped(cur.play.phase); // 前端从不主动 stop（除切行前）→ playing 收到 stopped 即 eof
         dispatch({ type: "play/state", ev, ended });
         if (ended) handleEnded();
         else {
@@ -485,7 +492,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     "yt-time-pos": (ev) => {
-      if (!scrubbing.current) dispatch({ type: "play/timepos", ev });
+      // playGuards：拖动进度条（scrubbing）期间丢弃在途的 4Hz 回写
+      if (!shouldDropTimePos(scrubbing.current)) dispatch({ type: "play/timepos", ev });
     },
 
     "yt-error": (ev) => {

@@ -9,7 +9,7 @@ fn main() {
     let url = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "http://127.0.0.1:8765/test.mp4".into());
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel::<nemo_kernel::TaggedEvent>();
     let player = match MpvPlayer::new(PlayerConfig::default(), tx) {
         Ok(p) => p,
         Err(e) => {
@@ -43,8 +43,13 @@ fn main() {
     loop {
         match rx.recv_timeout(Duration::from_secs(20)) {
             Ok(ev) => {
-                println!("[{:>6}ms] {:?}", start.elapsed().as_millis(), ev);
-                match ev {
+                println!(
+                    "[{:>6}ms] epoch={} {:?}",
+                    start.elapsed().as_millis(),
+                    ev.epoch,
+                    ev.event
+                );
+                match ev.event {
                     KernelEvent::Eof | KernelEvent::LoadFailed { .. } => break,
                     _ => {}
                 }

@@ -117,13 +117,20 @@ pub fn preflight(proxy: &str) -> (bool, u64) {
     (false, elapsed_ms(start))
 }
 
-/// 找 yt-dlp：`tube.ytdlp_path` 非空 → 只用它（不存在即缺失）；
+/// 找 yt-dlp：`tube.ytdlp_path` 非空 → 只用它（不存在 / 不像 yt-dlp 即缺失）；
 /// 否则 PATH → `/opt/homebrew/bin` → `/usr/local/bin` → `~/.local/bin`。
 pub fn find_ytdlp(configured: &str) -> Option<PathBuf> {
     let c = configured.trim();
     if !c.is_empty() {
         let p = PathBuf::from(c);
-        return if store::is_executable(&p) { Some(p) } else { None };
+        if !store::is_executable(&p) {
+            return None;
+        }
+        // P1-7：可执行还不够，得像 yt-dlp（名字或 `--version` 输出；探活有 2s 超时）
+        if settings::ytdlp_like_name(c) || settings::ytdlp_like_version(&ytdlp_version(&p)) {
+            return Some(p);
+        }
+        return None;
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
@@ -185,7 +192,7 @@ pub fn probe_now(core: &Core) -> Value {
         "proxy": { "ok": proxy_ok, "ms": proxy_ms },
     });
 
-    eprintln!(
+    logline!(
         "[yt] probe ytdlp={} ({} {}) mpv={} proxy={} ({}ms)",
         ytdlp_ok, path_str, version, mpv_ok, proxy_ok, proxy_ms
     );
@@ -281,10 +288,22 @@ mod tests {
     fn find_ytdlp_respects_configured_path() {
         // 非空但不存在 → 不回退 PATH
         assert!(find_ytdlp("/nonexistent/definitely/not/yt-dlp").is_none());
-        // 非空且可执行 → 用它
+        // 可执行但不像 yt-dlp（/bin/sh）→ 缺失，不拿去起子进程（P1-7）
+        assert!(find_ytdlp("/bin/sh").is_none());
+
+        // 可执行且名字像 yt-dlp → 用它
+        let dir = std::env::temp_dir().join(format!("nemotube-probe-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("yt-dlp-fake");
+        std::fs::write(&fake, b"#!/bin/sh\necho 2024.08.06\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert_eq!(
-            find_ytdlp("/bin/sh").map(|p| p.to_string_lossy().to_string()),
-            Some("/bin/sh".to_string())
+            find_ytdlp(&fake.to_string_lossy()).map(|p| p.to_string_lossy().to_string()),
+            Some(fake.to_string_lossy().to_string())
         );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

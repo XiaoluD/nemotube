@@ -81,7 +81,11 @@ export function Rail() {
         {rail.sourceCount === 0 && (
           <div className="rail-empty">
             <p className="rail-empty-b">还没有订阅源</p>
-            <p>点右上角 ＋ 粘贴频道、@handle 或播放列表链接</p>
+            <p>点左侧「订阅」栏右上角的 ＋，粘贴频道、@handle 或播放列表链接</p>
+            <button type="button" className="btn btn-brand btn-sm rail-empty-act" onClick={actions.openAddSource}>
+              <Icon name="plus" size={14} />
+              添加订阅源
+            </button>
           </div>
         )}
       </div>

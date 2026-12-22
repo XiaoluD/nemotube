@@ -22,7 +22,7 @@ fn check_vid(vid: &str) -> Result<(), AppError> {
 pub fn list(vid: &str, _cursor: Option<&str>, _sort: Option<&str>) -> Result<Value, AppError> {
     check_vid(vid)?;
     // TODO(M3.6): engine.comments_list（≤20 条/页；replies_preview ≤3；硬超时 8s；匿名可读）
-    eprintln!("[yt] comments_list unavailable: {M1_ENGINE_DETAIL}");
+    logline!("[yt] comments_list unavailable: {M1_ENGINE_DETAIL}");
     Err(AppError::with_detail(codes::NETWORK, M1_ENGINE_DETAIL))
 }
 
@@ -30,7 +30,7 @@ pub fn list(vid: &str, _cursor: Option<&str>, _sort: Option<&str>) -> Result<Val
 pub fn replies(vid: &str, _cid: &str, _cursor: Option<&str>) -> Result<Value, AppError> {
     check_vid(vid)?;
     // TODO(M3.6): engine.comments_replies（≤20 条/页；返回项 replies_preview 恒 []；硬超时 8s）
-    eprintln!("[yt] comments_replies unavailable: {M1_ENGINE_DETAIL}");
+    logline!("[yt] comments_replies unavailable: {M1_ENGINE_DETAIL}");
     Err(AppError::with_detail(codes::NETWORK, M1_ENGINE_DETAIL))
 }
 

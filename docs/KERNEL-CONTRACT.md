@@ -42,7 +42,7 @@
 pub struct MediaSpec {
     pub url: String,                       // 已由域规范化好的可播地址（不落盘）
     pub headers: Vec<(String, String)>,    // 透传头（Referer / User-Agent / Cookie 由域决定，内核不解释）
-    pub ytdl: bool,                        // 单次 file-local：true 时 loadfile 走 ytdl_hook（每台默认 false）
+    pub ytdl: bool,                        // 单次 file-local：true 时 loadfile 走 ytdl_hook（每台默认 false）；M1 说明见 §4 注
     pub start_at: Option<f64>,             // 起播秒（续播）
     pub title: Option<String>,             // 仅日志用
     pub mpv_options: Vec<(String, String)>,// r2 新增：file-local 选项，白名单 4 个 key（见 §4）
@@ -106,6 +106,8 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 3. **不做语义解析**：内核只校验「值 ≤ 2048 字符、不含 `\n` / `\r` / NUL」，原样下发（`ytdl-raw-options` 里怎么拼是域的事）。
 4. **红线由域保证**：凡 `mpv_options` 出现 `http-proxy`，域必须同时给 `ytdl-raw-options` 含 `proxy=`（闸门：`tools/test/player-args.test.*` 断言两者同进同出）。
 5. `PlayerConfig` 不加 `proxy` 字段：代理是**每次播放**的参数，不是启动配置（Phase C 直播域可以完全不带代理）。
+
+> **M1 说明（`MediaSpec.ytdl` · `docs/ADR-001-A`，语义不变、不动 revision）**：M1 的 `apply_load_options()` **不读 `spec.ytdl`**，也不设 mpv 的 `ytdl` 属性 → `ytdl_hook` **恒加载**（实测：`ytdl=false` 的本地 wav 仍出现 `[ytdl_hook]` 行）。字段仍是 `MediaSpec` 必填（保 schema / 闸门 / 序列化形状），**M1 内核对它不产生行为**；「不经 yt-dlp」的 `direct` 路线（`IPC.md` §3.1 / `ENGINE.md`）由**宿主**承担，别指望内核读 `ytdl`。将来若 `direct` 真机实测被 ytdl_hook 拦 → 内核补读 `spec.ytdl`（行为补齐，PATCH/MINOR）并升 `revision`。
 
 ---
 
@@ -174,3 +176,4 @@ pub enum KernelError { Unavailable, LoadFailed, NoFirstFrame, BadMedia }   // 4 
 |---|---|---|
 | 12-21 | r1 | 设计报告 v2 §3 初稿（10 op · 7 事件 · 4 错误码） |
 | 12-22 | r2 | 事件 7→**8**（补 `kernel:load-failed`）；`MediaSpec` 增 `mpv_options`（白名单 4 key，file-local）；`set_option` 白名单写死 4 key；`detail` 取样规则（§6.1）；`stop` 清 file-local 选项；owner 补为 Sean；错误码映射移入 `IPC.md` §4.2（内核不映射） |
+| 12-22 | r2 注记 | **只加注记、不改语义、不改 `kernel-contract.json`、不动 `revision`（仍 2）**：§2 `MediaSpec.ytdl` 行 + §4 加「M1 说明」——M1 内核不消费 `ytdl`（ytdl_hook 恒加载；`direct` 路线由宿主承担），见 `docs/ADR-001-m1-contract-notes.md`（ADR-001-A） |

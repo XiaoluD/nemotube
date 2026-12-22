@@ -4,11 +4,12 @@
 //!   前端永不订阅 `kernel:*`。
 //! - [`dispatch_op`] 是域层调内核 10 个 op 的唯一入口（`domain/player.rs` 用它）。
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use nemo_kernel::{Geometry, KernelError, KernelEvent, MediaSpec, MpvPlayer};
+use nemo_kernel::{Geometry, KernelError, KernelEvent, MediaSpec, MpvPlayer, TaggedEvent};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
@@ -47,7 +48,7 @@ pub const EV_AUTH_CHANGED: &str = "yt-auth-changed";
 
 fn emit(app: &AppHandle, event: &str, payload: Value) {
     if let Err(e) = app.emit(event, payload) {
-        eprintln!("[yt] emit {event} failed: {e}");
+        logline!("[yt] emit {event} failed: {e}");
     }
 }
 
@@ -68,7 +69,7 @@ pub fn map_kernel_error(ke: &KernelError, detail: &str, proxy_set: bool) -> (&'s
         ),
         KernelError::BadMedia => {
             // 域自己传错 spec 属 bug：先打日志再映射
-            eprintln!("[yt] bug bad-spec detail={}", tail_chars(detail, DETAIL_MAX_CHARS));
+            logline!("[yt] bug bad-spec detail={}", tail_chars(detail, DETAIL_MAX_CHARS));
             (codes::URL_INVALID, detail.to_string())
         }
         KernelError::NoFirstFrame => (codes::MPV_NO_FIRST_FRAME, detail.to_string()),
@@ -82,7 +83,7 @@ fn kernel_err_to_app(ke: &KernelError, detail: &str) -> AppError {
 }
 
 fn bad_spec(detail: String) -> AppError {
-    eprintln!("[yt] bug bad-spec detail={}", tail_chars(&detail, DETAIL_MAX_CHARS));
+    logline!("[yt] bug bad-spec detail={}", tail_chars(&detail, DETAIL_MAX_CHARS));
     AppError::with_detail(codes::URL_INVALID, detail)
 }
 
@@ -176,30 +177,99 @@ pub fn dispatch_op(player: &MpvPlayer, op: &str, arg: Value) -> Result<Value, Ap
 // 内核事件 → 域事件
 // ---------------------------------------------------------------------------
 
-/// 内核事件泵线程：`Receiver<KernelEvent>` → 域事件。通道关闭（内核 drop）即退出。
-pub fn pump(app: AppHandle, rx: Receiver<KernelEvent>, core: Arc<Core>) {
+/// 内核事件泵线程：`Receiver<TaggedEvent>` → 域事件。
+///
+/// - 持 `Weak<Core>`：桥线程不再把 `Core` 钉死（P1-2：以前 `Arc<Core>` 让 `Core` 永不 drop →
+///   `MpvPlayer::drop` 永不执行）；
+/// - 单条事件 panic 不打断事件流（`catch_unwind`，P1-3）；
+/// - `weak.upgrade()` 失败（`Core` 已 drop）→ 打日志退出；
+/// - 事件通道关闭（内核 drop 且未重建）→ 打日志退出。
+pub fn pump(app: AppHandle, rx: Receiver<TaggedEvent>, core: Weak<Core>) {
     let res = std::thread::Builder::new()
         .name("nemo-bridge".into())
         .spawn(move || {
             while let Ok(ev) = rx.recv() {
-                handle_event(&app, &core, ev);
+                let Some(core) = core.upgrade() else {
+                    logline!("[mpv] bridge: core dropped, thread exit");
+                    break;
+                };
+                let r = catch_unwind(AssertUnwindSafe(|| handle_event(&app, &core, ev)));
+                if let Err(p) = r {
+                    logline!("[yt] bug bridge panic name=nemo-bridge detail={}", panic_msg(&*p));
+                }
             }
-            eprintln!("[mpv] bridge: kernel event channel closed");
+            logline!("[mpv] bridge: kernel event channel closed");
         });
     if let Err(e) = res {
-        eprintln!("[yt] bridge thread spawn failed: {e}");
+        logline!("[yt] bridge thread spawn failed: {e}");
     }
 }
 
-fn handle_event(app: &AppHandle, core: &Core, ev: KernelEvent) {
-    let name = bridge_event_name(&ev);
-    match ev {
+/// `catch_unwind` 的 panic 载荷 → 一行可读文本。
+fn panic_msg(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
+}
+
+/// load 归属判定（纯函数）：带 load 身份的事件（`Loaded`/`FirstFrame`/`TimePos`/`Paused`/`Eof`/
+/// `LoadFailed`）必须同时满足：
+/// - 会话 `active`（已 stop / eof / 失败收尾的会话不再接受事件）；
+/// - 事件 `epoch` == 会话 `epoch`，且会话 `epoch != 0`（`epoch` = 内核 `load_seq`）。
+///
+/// 旧 load 的迟到事件（epoch 与当前会话不符）在这里被丢掉 —— QA §3.5 的
+/// 「A 解析中切 B，A 迟到 END_FILE(ERROR) 打死 B」在桥层的第二道防线（第一道在内核
+/// `LoadState::owns_end_file`，按 mpv playlist entry id 归属）。
+fn epoch_allows(session_epoch: u64, active: bool, ev_epoch: u64) -> bool {
+    active && session_epoch != 0 && session_epoch == ev_epoch
+}
+
+/// 事件是否按 load 归属过滤（`Ready` / `GeometryAck` 无 load 身份，`epoch == 0`，不参与过滤）。
+fn is_load_scoped(ev: &KernelEvent) -> bool {
+    matches!(
+        ev,
+        KernelEvent::Loaded { .. }
+            | KernelEvent::FirstFrame { .. }
+            | KernelEvent::TimePos { .. }
+            | KernelEvent::Paused(_)
+            | KernelEvent::Eof
+            | KernelEvent::LoadFailed { .. }
+    )
+}
+
+fn handle_event(app: &AppHandle, core: &Core, tev: TaggedEvent) {
+    let TaggedEvent { epoch, event } = tev;
+    let name = bridge_event_name(&event);
+    if is_load_scoped(&event) {
+        let (s_epoch, s_active) = {
+            let s = lock(&core.session);
+            (s.epoch, s.active)
+        };
+        if !epoch_allows(s_epoch, s_active, epoch) {
+            // 旧 load 的迟到事件：丢掉，不产生任何 yt-* 事件（不能把新 load 的会话打死）
+            match &event {
+                KernelEvent::LoadFailed { code, .. } => logline!(
+                    "[mpv] load-failed ignored (stale epoch={epoch} session_epoch={s_epoch} active={s_active} code={})",
+                    code.code()
+                ),
+                _ => logline!(
+                    "[mpv] stale {name} dropped (epoch={epoch} session_epoch={s_epoch} active={s_active})"
+                ),
+            }
+            return;
+        }
+    }
+    match event {
         KernelEvent::Ready => {
-            eprintln!("[mpv] ready ({name})");
+            logline!("[mpv] ready ({name})");
         }
         KernelEvent::GeometryAck { epoch } => {
             // 嵌入渲染（M1.5）才用得上；M1 只记日志
-            eprintln!("[mpv] geometry-ack epoch={epoch} ({name})");
+            logline!("[mpv] geometry-ack epoch={epoch} ({name})");
         }
         KernelEvent::Loaded {
             duration,
@@ -230,7 +300,7 @@ fn on_loaded(core: &Core, duration: f64, width: u32, height: u32, vcodec: String
         s.acodec = acodec.clone();
         s.vid.clone()
     };
-    eprintln!(
+    logline!(
         "[mpv] loaded {}x{} dur={:.1}s vcodec={} acodec={}",
         width, height, duration, vcodec, acodec
     );
@@ -264,13 +334,13 @@ fn on_first_frame(app: &AppHandle, core: &Core, ms: u32) {
         )
     };
     let (vid, title, media, w, h, watched, dur) = snap;
-    eprintln!("[mpv] 首帧 {}x{} loadfile 后 {}ms", w, h, ms);
+    logline!("[mpv] 首帧 {}x{} loadfile 后 {}ms", w, h, ms);
 
     // 只有 first-frame 才置已读（解析失败不算看过）
     library::mark_played(core, &vid, dur);
     let dur_opt = if dur > 0 { Some(dur) } else { None };
     if let Err(e) = history::upsert(core, &vid, watched as f64, dur_opt) {
-        eprintln!("[yt] err code={} detail=history write at first-frame failed: {}", e.code, e.detail.unwrap_or_default());
+        logline!("[yt] err code={} detail=history write at first-frame failed: {}", e.code, e.detail.unwrap_or_default());
     }
 
     let mut payload = json!({
@@ -321,7 +391,7 @@ fn on_time_pos(app: &AppHandle, core: &Core, pos: f64) {
     if write_history {
         let dur_opt = if dur_secs > 0 { Some(dur_secs) } else { None };
         if let Err(e) = history::upsert(core, &vid, watched as f64, dur_opt) {
-            eprintln!("[yt] err code={} detail=history 5s write failed: {}", e.code, e.detail.unwrap_or_default());
+            logline!("[yt] err code={} detail=history 5s write failed: {}", e.code, e.detail.unwrap_or_default());
         }
     }
     if emit_now {
@@ -391,7 +461,7 @@ fn on_eof(app: &AppHandle, core: &Core) {
         let final_watched = if dur > 0 { dur } else { watched };
         let dur_opt = if dur > 0 { Some(dur) } else { None };
         if let Err(e) = history::upsert(core, &vid, final_watched as f64, dur_opt) {
-            eprintln!("[yt] err code={} detail=history write at eof failed: {}", e.code, e.detail.unwrap_or_default());
+            logline!("[yt] err code={} detail=history write at eof failed: {}", e.code, e.detail.unwrap_or_default());
         }
     }
     let mut payload = json!({ "phase": "stopped", "vid": vid });
@@ -406,7 +476,7 @@ fn on_load_failed(app: &AppHandle, core: &Core, code: KernelError, detail: &str)
     let snap = {
         let mut s = lock(&core.session);
         if !s.active {
-            eprintln!("[mpv] load-failed ignored (no active session) code={}", code.code());
+            logline!("[mpv] load-failed ignored (no active session) code={}", code.code());
             return;
         }
         s.active = false;
@@ -415,7 +485,7 @@ fn on_load_failed(app: &AppHandle, core: &Core, code: KernelError, detail: &str)
     let (vid, title, proxy_set) = snap;
     let (dcode, ddetail) = map_kernel_error(&code, detail, proxy_set);
     let clean = sanitize_detail(&ddetail, DETAIL_MAX_CHARS);
-    eprintln!("[yt] err code={} detail={:?}", dcode, clean);
+    logline!("[yt] err code={} detail={:?}", dcode, clean);
 
     let mut err_payload = json!({ "code": dcode });
     if !clean.is_empty() {
@@ -428,4 +498,60 @@ fn on_load_failed(app: &AppHandle, core: &Core, code: KernelError, detail: &str)
         stopped["title"] = json!(t);
     }
     emit(app, EV_PLAY_STATE, stopped);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// QA §3.5 桥层样本：A（epoch=1）解析中切 B（epoch=2），A 的 `END_FILE(ERROR)` 迟到。
+    #[test]
+    fn late_error_from_previous_load_cannot_kill_new_session() {
+        // 切到 B：session.epoch=2，active（B 的 resolving 阶段）
+        let session_epoch = 2u64;
+        let active = true;
+        // A 迟到的 LoadFailed（epoch=1）→ 必须被丢
+        assert!(!epoch_allows(session_epoch, active, 1));
+        // B 自己的事件（epoch=2）→ 放行
+        assert!(epoch_allows(session_epoch, active, 2));
+        // 无归属事件（epoch=0）带 load 身份 → 丢
+        assert!(!epoch_allows(session_epoch, active, 0));
+        // 会话还没建立 epoch（0）→ 任何 load 事件都不认
+        assert!(!epoch_allows(0, true, 0));
+        assert!(!epoch_allows(0, true, 1));
+        // stop / eof 之后（active=false）：同 epoch 的迟到 time-pos 也丢
+        assert!(!epoch_allows(2, false, 2));
+    }
+
+    /// 同一 load 的错误事件必须照常放行（不误杀）。
+    #[test]
+    fn same_load_error_is_allowed() {
+        assert!(epoch_allows(7, true, 7));
+        assert!(is_load_scoped(&KernelEvent::LoadFailed {
+            code: KernelError::LoadFailed,
+            detail: String::new(),
+        }));
+    }
+
+    /// `Ready` / `GeometryAck` 不带 load 身份，不参与 epoch 过滤。
+    #[test]
+    fn non_load_events_are_not_epoch_filtered() {
+        assert!(!is_load_scoped(&KernelEvent::Ready));
+        assert!(!is_load_scoped(&KernelEvent::GeometryAck { epoch: 3 }));
+        for ev in [
+            KernelEvent::Loaded {
+                duration: 1.0,
+                width: 1,
+                height: 1,
+                vcodec: String::new(),
+                acodec: String::new(),
+            },
+            KernelEvent::FirstFrame { ms: 10 },
+            KernelEvent::TimePos { pos: 1.0 },
+            KernelEvent::Paused(true),
+            KernelEvent::Eof,
+        ] {
+            assert!(is_load_scoped(&ev), "{ev:?} must be load scoped");
+        }
+    }
 }

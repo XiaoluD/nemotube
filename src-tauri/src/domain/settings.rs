@@ -94,7 +94,13 @@ fn merge_over(dst: &mut Value, src: Value) {
     }
 }
 
-/// 载入的 settings 与默认值合并：缺键补默认、未知键保留、`schema_version` 恒 1、`shell`/`tube` 恒为对象。
+/// 载入的 settings 与默认值合并：缺键补默认、**非法值回默认**、未知键保留、`schema_version` 恒 1、
+/// `shell` / `tube` 恒为对象。
+///
+/// 为什么要校验（P1-8）：手改 `settings.json` 绕过了 `yt_settings_set` 的键表 —— `proxy` 里带逗号
+/// 能往 `ytdl-raw-options` 多塞一个 `k=v`；`ytdlp_path` 写成任意可执行文件会被拿去起子进程。
+/// 这里按「与 [`apply_patch`] 同一套键表」把非法值清回默认（load 期只做类型/区间/名字校验，
+/// 不做 fs / `--version` 探活 —— 那两道在 `yt_settings_set` 走 `apply_patch` 时做）。
 pub fn with_defaults(raw: Value) -> Value {
     let mut out = default_settings();
     if raw.is_object() {
@@ -120,7 +126,123 @@ pub fn with_defaults(raw: Value) -> Value {
             }
         }
     }
+    sanitize_known(&mut out);
     out
+}
+
+/// 两个 JSON 值是不是同一「种类」（对象/数组/字符串/布尔/数字/null）。
+fn same_kind(a: &Value, b: &Value) -> bool {
+    matches!(
+        (a, b),
+        (Value::String(_), Value::String(_))
+            | (Value::Bool(_), Value::Bool(_))
+            | (Value::Number(_), Value::Number(_))
+            | (Value::Array(_), Value::Array(_))
+            | (Value::Object(_), Value::Object(_))
+            | (Value::Null, Value::Null)
+    )
+}
+
+/// `tube` 的已知键（键表；`account` 只由账号域写，见 `apply_patch`）。
+pub const TUBE_KEYS: [&str; 12] = [
+    "proxy",
+    "ytdlp_path",
+    "max_height",
+    "volume",
+    "autoplay_next",
+    "auto_sub",
+    "sub_lang",
+    "engine",
+    "ui",
+    "ai",
+    "enhance",
+    "account",
+];
+
+/// 用 `apply_patch` 的同一套键表清洗已合并的 settings：非法值回默认，未知键（含嵌套的）保留。
+fn sanitize_known(out: &mut Value) {
+    // load 期不做 fs / 子进程探活：`is_exec` 恒 true、`--version` 恒空 → 只走名字 / 类型 / 区间校验
+    let is_exec = |_: &str| true;
+    let version = |_: &str| String::new();
+    for section in ["shell", "tube"] {
+        let Some(sec_obj) = out.get(section).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        // 只拿已知键当 patch（未知键不进 patch → 不会被 apply_patch 当成 rejected 丢掉）
+        let mut patch = Map::new();
+        for (k, v) in sec_obj {
+            let known = if section == "shell" {
+                SHELL_KEYS.contains(&k.as_str())
+            } else {
+                TUBE_KEYS.contains(&k.as_str()) && k.as_str() != "account"
+            };
+            if known {
+                patch.insert(k.clone(), v.clone());
+            }
+        }
+        // 以默认值为底跑一遍键表：校验不过的键留在默认值上
+        let mut probe_doc = default_settings();
+        let (rejected, _changed) = apply_patch(&mut probe_doc, section, &patch, &is_exec, &version);
+        let Some(src) = probe_doc.get(section).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(dst) = out.get_mut(section).and_then(|v| v.as_object_mut()) else {
+            continue;
+        };
+        for (k, clean) in src {
+            let bad = rejected.iter().any(|r| r == k || r.starts_with(&format!("{k}.")));
+            let kind_ok = dst.get(k).map(|v| same_kind(v, clean)).unwrap_or(false);
+            if !bad && kind_ok {
+                continue; // 合法：原值就是清洗后的值
+            }
+            if clean.is_object() {
+                // 嵌套对象：以清洗后的为准，把未知子键（含多层嵌套）补回去（未知键保留）
+                let mut merged = clean.clone();
+                if let Some(existing) = dst.get(k) {
+                    merge_unknown(&mut merged, existing);
+                }
+                dst.insert(k.clone(), merged);
+            } else {
+                dst.insert(k.clone(), clean.clone());
+            }
+        }
+    }
+    sanitize_account(out);
+}
+
+/// 把 `dst` 里 `clean` 没有的键（递归进对象）补进 `clean`：未知键（含多层嵌套）保留。
+fn merge_unknown(clean: &mut Value, dst: &Value) {
+    if let (Value::Object(c), Value::Object(d)) = (clean, dst) {
+        for (k, v) in d {
+            match c.get_mut(k) {
+                Some(cv) => merge_unknown(cv, v),
+                None => {
+                    c.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+}
+
+/// `tube.account` 五字段的类型校验（手改 JSON 把 `sync_subs` 写成 `"yes"` 不该传染到账号域）。
+fn sanitize_account(out: &mut Value) {
+    let dflt = default_account();
+    let Some(acct) = out
+        .get_mut("tube")
+        .and_then(|t| t.as_object_mut())
+        .and_then(|t| t.get_mut("account"))
+        .and_then(|a| a.as_object_mut())
+    else {
+        return;
+    };
+    if let Some(d) = dflt.as_object() {
+        for (k, dv) in d {
+            let ok = acct.get(k).map(|v| same_kind(v, dv)).unwrap_or(false);
+            if !ok {
+                acct.insert(k.clone(), dv.clone());
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +327,48 @@ fn valid_sub_lang(v: &Value) -> Option<String> {
     Some(s.to_string())
 }
 
-fn valid_ytdlp_path(v: &Value, is_exec: &dyn Fn(&str) -> bool) -> Option<String> {
+/// `yt-dlp` 可执行文件的 basename 像不像 yt-dlp（`yt-dlp` / `yt-dlp_macos` / `ytdlp`…）。
+pub(crate) fn ytdlp_like_name(path: &str) -> bool {
+    let base = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    base.contains("yt-dlp") || base.contains("ytdlp")
+}
+
+/// `--version` 的输出像不像 yt-dlp：含 `yt-dlp` 字样，或形如 `2024.08.06`（yt-dlp 的版本号就是日期）。
+///
+/// `python3 --version` → `Python 3.11.5`、`bash --version` → `GNU bash, version 3.2.57…` 都不匹配。
+pub(crate) fn ytdlp_like_version(out: &str) -> bool {
+    let first = out.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return false;
+    }
+    if first.to_ascii_lowercase().contains("yt-dlp") {
+        return true;
+    }
+    let seg_ok = |s: &str| !s.is_empty() && s.len() <= 8 && s.chars().all(|c| c.is_ascii_digit());
+    let mut parts = first.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(a), Some(b), Some(c), None) => {
+            a.len() == 4 && seg_ok(a) && seg_ok(b) && seg_ok(c)
+        }
+        _ => false,
+    }
+}
+
+/// `ytdlp_path` 校验（P1-7 收紧）：
+/// - 空 = 走 PATH 查找（合法）；
+/// - 非空必须**可执行**，且**像 yt-dlp**：basename 含 `yt-dlp`，或 `--version`（有超时）输出像 yt-dlp。
+///
+/// 以前只要「可执行」就通过 → 手改 `settings.json` 把 `/bin/sh` 写进去，
+/// `yt_search` / `yt_add_source` 就会拿它当 yt-dlp 起子进程。
+fn valid_ytdlp_path(
+    v: &Value,
+    is_exec: &dyn Fn(&str) -> bool,
+    version: &dyn Fn(&str) -> String,
+) -> Option<String> {
     let s = v.as_str()?.trim();
     if s.is_empty() {
         return Some(String::new());
@@ -213,7 +376,10 @@ fn valid_ytdlp_path(v: &Value, is_exec: &dyn Fn(&str) -> bool) -> Option<String>
     if s.len() > 1024 || s.chars().any(|c| c.is_control()) {
         return None;
     }
-    if is_exec(s) {
+    if !is_exec(s) {
+        return None;
+    }
+    if ytdlp_like_name(s) || ytdlp_like_version(&version(s)) {
         Some(s.to_string())
     } else {
         None
@@ -408,6 +574,7 @@ pub fn apply_patch(
     section: &str,
     patch: &Map<String, Value>,
     is_exec: &dyn Fn(&str) -> bool,
+    version: &dyn Fn(&str) -> String,
 ) -> (Vec<String>, Vec<String>) {
     let mut rejected: Vec<String> = Vec::new();
     let mut changed: Vec<String> = Vec::new();
@@ -447,7 +614,7 @@ pub fn apply_patch(
                         None
                     }
                     "proxy" => valid_proxy(v).map(|s| json!(s)),
-                    "ytdlp_path" => valid_ytdlp_path(v, is_exec).map(|s| json!(s)),
+                    "ytdlp_path" => valid_ytdlp_path(v, is_exec, version).map(|s| json!(s)),
                     "max_height" => as_int(v)
                         .filter(|h| MAX_HEIGHTS.contains(h))
                         .map(|h| json!(h)),
@@ -508,17 +675,18 @@ pub fn set(core: &Core, section: &str, patch: Value) -> Result<Value, AppError> 
             .get(section)
             .cloned()
             .unwrap_or_else(|| json!({}));
-        eprintln!("[settings] reject {section}");
+        logline!("[settings] reject {section}");
         return Ok(json!({ "section": current, "rejected": [section] }));
     }
 
     let patch_obj: Map<String, Value> = patch.as_object().cloned().unwrap_or_default();
     let is_exec = |p: &str| store::is_executable(Path::new(p));
+    let version = |p: &str| probe::ytdlp_version(Path::new(p));
 
     let (rejected, changed, sec_value) = {
         let mut guard = settings_lock(core);
         let mut next = guard.clone();
-        let (rejected, changed) = apply_patch(&mut next, section, &patch_obj, &is_exec);
+        let (rejected, changed) = apply_patch(&mut next, section, &patch_obj, &is_exec, &version);
         if !changed.is_empty() {
             // 写盘失败 → 内存保持旧值，回错误码
             store::save_settings(&core.data_root, &next)?;
@@ -529,13 +697,13 @@ pub fn set(core: &Core, section: &str, patch: Value) -> Result<Value, AppError> 
     };
 
     for r in &rejected {
-        eprintln!("[settings] reject {r}");
+        logline!("[settings] reject {r}");
     }
 
     if changed.iter().any(|k| k == "proxy" || k == "ytdlp_path") {
         probe::invalidate(core);
         let p = probe::probe_now(core);
-        eprintln!("[yt] probe re-run after settings change");
+        logline!("[yt] probe re-run after settings change");
         core.emit(crate::bridge::EV_PROBE_CHANGED, p);
     }
 
@@ -549,7 +717,7 @@ pub fn set(core: &Core, section: &str, patch: Value) -> Result<Value, AppError> 
 pub fn set_app_icon(core: &Core, id: &str) -> Value {
     let id = id.trim();
     if !APP_ICONS.contains(&id) {
-        eprintln!("[settings] reject app_icon");
+        logline!("[settings] reject app_icon");
         return json!({ "ok": false, "applied": false });
     }
     let mut guard = settings_lock(core);
@@ -568,7 +736,7 @@ pub fn set_app_icon(core: &Core, id: &str) -> Value {
             json!({ "ok": true, "applied": false })
         }
         Err(e) => {
-            eprintln!("[yt] err code={} detail=set_app_icon write failed", e.code);
+            logline!("[yt] err code={} detail=set_app_icon write failed", e.code);
             json!({ "ok": false, "applied": false })
         }
     }
@@ -640,6 +808,14 @@ mod tests {
         false
     }
 
+    fn no_version(_: &str) -> String {
+        String::new()
+    }
+
+    fn yes_exec(_: &str) -> bool {
+        true
+    }
+
     #[test]
     fn defaults_match_fixture() {
         let fixture = std::fs::read_to_string(
@@ -677,6 +853,7 @@ mod tests {
             "shell",
             &patch(json!({"skin": "paper", "theme": "neon", "layout": "cinema", "bogus": 1, "app_icon": "collide"})),
             &no_exec,
+            &no_version,
         );
         // serde_json::Map 默认按 key 字典序迭代（bogus < theme），rejected 顺序不保证，按集合断言
         let mut rej_sorted = rej.clone();
@@ -713,6 +890,7 @@ mod tests {
                 "enhance": {"sponsorblock": {"enabled": false, "categories": ["sponsor"]}, "dearrow": {"titles": false, "zzz": 1}}
             })),
             &|p| p == "/usr/local/bin/yt-dlp",
+            &no_version,
         );
         assert!(rej.contains(&"account".to_string()));
         assert!(rej.contains(&"unknown_key".to_string()));
@@ -767,6 +945,7 @@ mod tests {
                 "enhance": {"sponsorblock": {"categories": ["sponsor", "evil"]}, "dearrow": {"enabled": 1}}
             })),
             &no_exec,
+            &no_version,
         );
         for k in [
             "proxy", "ytdlp_path", "max_height", "volume", "autoplay_next", "sub_lang", "engine", "ui",
@@ -783,7 +962,13 @@ mod tests {
     #[test]
     fn unchanged_values_are_not_marked_changed() {
         let mut s = default_settings();
-        let (rej, ch) = apply_patch(&mut s, "tube", &patch(json!({"volume": 80, "proxy": ""})), &no_exec);
+        let (rej, ch) = apply_patch(
+            &mut s,
+            "tube",
+            &patch(json!({"volume": 80, "proxy": ""})),
+            &no_exec,
+            &no_version,
+        );
         assert!(rej.is_empty());
         assert!(ch.is_empty());
     }
@@ -806,5 +991,149 @@ mod tests {
         assert!(valid_proxy(&json!("http://127.0.0.1:7890 extra")).is_none());
         assert!(valid_proxy(&json!("http://")).is_none());
         assert!(valid_proxy(&json!(123)).is_none());
+    }
+
+    // ---- R5 / P1-8：load 期清洗 + ytdlp_path 收紧 ----
+
+    #[test]
+    fn with_defaults_sanitizes_known_values() {
+        // 手改 settings.json 绕过 yt_settings_set：非法值回默认，未知键保留
+        let raw = json!({
+            "shell": { "skin": "evil", "theme": "dark", "layout": "native", "app_icon": "pipe-n", "keep_me": 7 },
+            "tube": {
+                "proxy": "http://127.0.0.1:7890,extractor-args=evil",
+                "ytdlp_path": "/bin/sh",
+                "max_height": 999,
+                "volume": 101,
+                "autoplay_next": "yes",
+                "auto_sub": false,
+                "sub_lang": "",
+                "engine": "magic",
+                "account": { "account_id": 42, "name": "ok", "sync_subs": "yes", "extra": true },
+                "ui": { "view_mode": "bogus", "custom": 1 },
+                "ai": { "base_url": "ftp://x", "model": 5, "api_key_ref": "keychain" },
+                "enhance": {
+                    "sponsorblock": { "enabled": "no", "categories": ["sponsor", "evil"], "future": 1 },
+                    "dearrow": { "enabled": 1, "titles": false, "thumbs": true }
+                },
+                "unknown_tube": { "nested": true }
+            }
+        });
+        let s = with_defaults(raw);
+        let d = default_settings();
+        // 非法 → 回默认
+        assert_eq!(s["shell"]["skin"], d["shell"]["skin"]);
+        assert_eq!(s["tube"]["proxy"], "");
+        assert_eq!(s["tube"]["ytdlp_path"], "");
+        assert_eq!(s["tube"]["max_height"], 1080);
+        assert_eq!(s["tube"]["volume"], 80);
+        assert_eq!(s["tube"]["autoplay_next"], true);
+        assert_eq!(s["tube"]["sub_lang"], d["tube"]["sub_lang"]);
+        assert_eq!(s["tube"]["engine"], "ytdlp");
+        assert_eq!(s["tube"]["ui"]["view_mode"], "list");
+        assert_eq!(s["tube"]["ai"]["base_url"], "");
+        assert_eq!(s["tube"]["ai"]["model"], "");
+        assert_eq!(s["tube"]["enhance"]["sponsorblock"]["enabled"], true);
+        assert_eq!(s["tube"]["enhance"]["sponsorblock"]["categories"], d["tube"]["enhance"]["sponsorblock"]["categories"]);
+        assert_eq!(s["tube"]["enhance"]["dearrow"]["enabled"], true);
+        assert_eq!(s["tube"]["account"]["account_id"], "");
+        assert_eq!(s["tube"]["account"]["sync_subs"], false);
+        assert_eq!(s["tube"]["enhance"]["dearrow"]["titles"], false); // 类型对 → 保留 false
+        // 合法值保留
+        assert_eq!(s["shell"]["theme"], "dark");
+        assert_eq!(s["tube"]["auto_sub"], false);
+        assert_eq!(s["tube"]["account"]["name"], "ok");
+        // 未知键（含嵌套）保留
+        assert_eq!(s["shell"]["keep_me"], 7);
+        assert_eq!(s["tube"]["unknown_tube"]["nested"], true);
+        assert_eq!(s["tube"]["ui"]["custom"], 1);
+        assert_eq!(s["tube"]["enhance"]["sponsorblock"]["future"], 1);
+        assert_eq!(s["tube"]["account"]["extra"], true);
+    }
+
+    #[test]
+    fn with_defaults_keeps_valid_values() {
+        let raw = json!({
+            "tube": {
+                "proxy": "http://127.0.0.1:7890",
+                "ytdlp_path": "/opt/homebrew/bin/yt-dlp",
+                "max_height": 720,
+                "volume": 0,
+                "engine": "direct",
+                "sub_lang": "en"
+            }
+        });
+        let s = with_defaults(raw);
+        assert_eq!(s["tube"]["proxy"], "http://127.0.0.1:7890");
+        assert_eq!(s["tube"]["ytdlp_path"], "/opt/homebrew/bin/yt-dlp");
+        assert_eq!(s["tube"]["max_height"], 720);
+        assert_eq!(s["tube"]["volume"], 0);
+        assert_eq!(s["tube"]["engine"], "direct");
+        assert_eq!(s["tube"]["sub_lang"], "en");
+    }
+
+    #[test]
+    fn ytdlp_path_must_look_like_ytdlp() {
+        // 可执行但不是 yt-dlp：/bin/sh、/usr/bin/python3 → 拒
+        assert!(valid_ytdlp_path(&json!("/bin/sh"), &yes_exec, &no_version).is_none());
+        assert!(valid_ytdlp_path(
+            &json!("/bin/sh"),
+            &yes_exec,
+            &|_| "GNU bash, version 3.2.57(1)-release".to_string()
+        )
+        .is_none());
+        assert!(valid_ytdlp_path(
+            &json!("/usr/bin/python3"),
+            &yes_exec,
+            &|_| "Python 3.11.5".to_string()
+        )
+        .is_none());
+        // 名字像 yt-dlp → 过（即使 --version 探活为空）
+        assert_eq!(
+            valid_ytdlp_path(&json!("/opt/homebrew/bin/yt-dlp"), &yes_exec, &no_version),
+            Some("/opt/homebrew/bin/yt-dlp".to_string())
+        );
+        assert_eq!(
+            valid_ytdlp_path(&json!("/tmp/ytdlp_macos"), &yes_exec, &no_version),
+            Some("/tmp/ytdlp_macos".to_string())
+        );
+        // 名字不像但 --version 像 yt-dlp（2024.08.06 / "yt-dlp 2024.08.06"）→ 过
+        assert_eq!(
+            valid_ytdlp_path(&json!("/tmp/my-fetcher"), &yes_exec, &|_| "2024.08.06".to_string()),
+            Some("/tmp/my-fetcher".to_string())
+        );
+        assert_eq!(
+            valid_ytdlp_path(&json!("/tmp/my-fetcher"), &yes_exec, &|_| "yt-dlp 2024.08.06".to_string()),
+            Some("/tmp/my-fetcher".to_string())
+        );
+        // 不可执行 → 拒；空 → 合法（走 PATH）
+        assert!(valid_ytdlp_path(&json!("/opt/homebrew/bin/yt-dlp"), &no_exec, &no_version).is_none());
+        assert_eq!(valid_ytdlp_path(&json!(""), &no_exec, &no_version), Some(String::new()));
+        // 长度 / 控制符 / 非字符串
+        assert!(valid_ytdlp_path(&json!(123), &yes_exec, &no_version).is_none());
+        let long = format!("/{}/yt-dlp", "a".repeat(1100));
+        assert!(valid_ytdlp_path(&json!(long), &yes_exec, &no_version).is_none());
+        assert!(valid_ytdlp_path(&json!("/tmp/yt-dlp\u{0000}"), &yes_exec, &no_version).is_none());
+    }
+
+    #[test]
+    fn ytdlp_name_and_version_heuristics() {
+        assert!(ytdlp_like_name("/opt/homebrew/bin/yt-dlp"));
+        assert!(ytdlp_like_name("/tmp/yt-dlp_macos"));
+        assert!(ytdlp_like_name("ytdlp"));
+        assert!(!ytdlp_like_name("/bin/sh"));
+        assert!(!ytdlp_like_name("/usr/bin/python3"));
+        assert!(!ytdlp_like_name(""));
+
+        assert!(ytdlp_like_version("2024.08.06"));
+        assert!(ytdlp_like_version("yt-dlp 2024.08.06\n"));
+        assert!(ytdlp_like_version("yt-dlp"));
+        assert!(!ytdlp_like_version(""));
+        assert!(!ytdlp_like_version("GNU bash, version 3.2.57(1)-release"));
+        assert!(!ytdlp_like_version("Python 3.11.5"));
+        assert!(!ytdlp_like_version("3.11.5"));
+        assert!(!ytdlp_like_version("2024.08"));
+        assert!(!ytdlp_like_version("2024.08.06.1"));
+        assert!(!ytdlp_like_version("2024.08.0x"));
     }
 }

@@ -75,8 +75,8 @@ impl Engine {
 | 1 | `GET /healthz` | —（取消） | — | 进程内无健康检查；`Engine::new` 成功即就绪 |
 | 2 | `POST /resolve` | `resolve(&self, req: ResolveReq)` | `{vid?, url?, start_at?}` → `ResolvedStream{url, title?, duration?, expires_at?}` | 只做 `engine=direct`：`Watch` → 解 `n` → 建 SABR 源 → 起 HLS → 回 `http://127.0.0.1:<port>/s/<token>/stream.m3u8` |
 | 3 | `GET /s/<token>/*` | 内部（loopback） | — | §3 规则；不暴露成对外方法 |
-| 4 | `POST /auth/device/start` | `auth_device_start(&self)` | `()` → `DeviceLogin{device_code, user_code, verification_url, expires_in, interval}` | TV OAuth device flow（`TVHTML5`）；`device_code` 只回域层，不进日志 |
-| 5 | `POST /auth/device/poll` | `auth_device_poll(&self, device_code)` | → `DevicePoll{state, tokens?, account?}` | `state ∈ pending\|slow_down\|success\|expired\|failed`；`success` 时 token 存内存并回给域层写 Keychain |
+| 4 | `POST /auth/device/start` | `auth_device_start(&self)` | `()` → `DeviceLogin{device_code, user_code, verification_url, expires_in, interval}` | TV OAuth device flow（`TVHTML5`）；`device_code` 只回域层，不进日志、**不进 IPC**（`IPC.md` #29 出参只有 4 字段：域层把 `device_code` 存进内存 pending flow，见 `docs/ADR-001-C`） |
+| 5 | `POST /auth/device/poll` | `auth_device_poll(&self, device_code)` | → `DevicePoll{state, tokens?, account?}` | `state ∈ pending\|slow_down\|success\|expired\|failed`；`success` 时 token 存内存并回给域层写 Keychain；入参 `device_code` 由域层从 pending flow 取出（`IPC.md` #30 的入参值 = #29 的 `user_code`，域层拿它查 pending flow） |
 | 6 | `POST /session` | `set_session(&self, tokens)` | `Option<Tokens>` → `()` | 热更新登录态 |
 | 7 | `POST /config` | `set_config(&self, proxy, max_height)` | → `()` | 热更新出网 / 选流 |
 | 8 | `POST /account/like` | `account_like(&self, vid, liked)` | → `liked: bool` | 写账号动作；未登录 → `AuthRequired`；401/403 → `AuthFailed` |

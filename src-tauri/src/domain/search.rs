@@ -2,6 +2,7 @@
 //! - `yt_search{q}`：`yt-dlp "ytsearch20:<q>" --flat-playlist -J`（单 arg、不拼 shell），硬超时 8s → `NETWORK`；不落盘；
 //! - `yt_fetch_subs{vid}`：`--write-auto-subs --skip-download --sub-format vtt --sub-langs …`，硬超时 20s；vtt → 纯文本。
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -11,6 +12,7 @@ use crate::domain::{probe, settings, url as urlmod, ytdlp};
 use crate::error::{codes, AppError};
 use crate::model::Video;
 use crate::state::Core;
+use crate::store;
 
 pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
 pub const SEARCH_LIMIT: usize = 20;
@@ -31,13 +33,13 @@ pub fn search(core: &Core, q: &str) -> Result<Value, AppError> {
     let proxy = settings::tube_str(&s, "proxy");
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
     let Some(bin) = probe::find_ytdlp(&ytdlp_path) else {
-        eprintln!("[yt] err code={} detail=yt-dlp not found (search)", codes::YTDLP_MISSING);
+        logline!("[yt] err code={} detail=yt-dlp not found (search)", codes::YTDLP_MISSING);
         return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
     };
 
     // `ytsearch20:<q>` 作为**单个 arg** 传给 Command（经 `--` 分隔，不拼 shell）
     let target = format!("ytsearch{SEARCH_LIMIT}:{q}");
-    eprintln!("[yt] search start timeout={}s", SEARCH_TIMEOUT.as_secs());
+    logline!("[yt] search start timeout={}s", SEARCH_TIMEOUT.as_secs());
     let info = ytdlp::info_json(&bin, &target, &proxy, SEARCH_TIMEOUT)?;
 
     let empty: Vec<Value> = Vec::new();
@@ -89,7 +91,7 @@ pub fn search(core: &Core, q: &str) -> Result<Value, AppError> {
             extra: Default::default(),
         });
     }
-    eprintln!("[yt] search done items={}", items.len());
+    logline!("[yt] search done items={}", items.len());
     Ok(json!({ "items": items }))
 }
 
@@ -187,6 +189,14 @@ fn pick_vtt(dir: &std::path::Path, vid: &str, sub_lang: &str) -> Option<(String,
     found.into_iter().next()
 }
 
+/// `yt_fetch_subs` 的临时目录：`<data_root>/cache/subs/<pid>-<nonce>/`。
+///
+/// P1-9：不再用 `env::temp_dir()`（世界可写目录、符号链接竞态）—— 放 data_root 下的受控目录，
+/// 路径经 `store::safe_join`（只允许相对路径、拒 `..` / 绝对路径 / NUL）。
+fn subs_dir(data_root: &Path, pid: u32, nonce: u128) -> Option<PathBuf> {
+    store::safe_join(data_root, &format!("cache/subs/{pid}-{nonce}"))
+}
+
 /// `yt_fetch_subs{vid}` → `{text, lang}`。
 pub fn fetch_subs(core: &Core, vid: &str) -> Result<Value, AppError> {
     let vid = vid.trim();
@@ -208,12 +218,14 @@ pub fn fetch_subs(core: &Core, vid: &str) -> Result<Value, AppError> {
         return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
     };
 
-    // 临时目录：<tmp>/nemotube-subs-<pid>-<nanos>/
+    // 临时目录：<data_root>/cache/subs/<pid>-<nanos>/（受控目录，用完删；见 `subs_dir`）
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("nemotube-subs-{}-{nonce}", std::process::id()));
+    let dir = subs_dir(&core.data_root, std::process::id(), nonce).ok_or_else(|| {
+        AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, "subs temp dir: invalid data_root")
+    })?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, format!("subs temp dir: {e}")))?;
 
@@ -233,7 +245,7 @@ pub fn fetch_subs(core: &Core, vid: &str) -> Result<Value, AppError> {
     args.push("--".to_string());
     args.push(format!("https://www.youtube.com/watch?v={vid}"));
 
-    eprintln!("[yt] fetch_subs vid={} lang={} timeout={}s", vid, sub_lang, SUBS_TIMEOUT.as_secs());
+    logline!("[yt] fetch_subs vid={} lang={} timeout={}s", vid, sub_lang, SUBS_TIMEOUT.as_secs());
     let run = ytdlp::run_with_timeout(&bin, &args, SUBS_TIMEOUT);
     let result = (|| -> Result<Value, AppError> {
         match &run {
@@ -263,7 +275,7 @@ pub fn fetch_subs(core: &Core, vid: &str) -> Result<Value, AppError> {
                 let stderr = out.stderr_str();
                 let code = ytdlp::classify_stderr(&stderr, !proxy.trim().is_empty());
                 let detail = crate::error::sanitize_detail(&stderr, 300);
-                eprintln!("[yt] err code={} detail={:?}", code, detail);
+                logline!("[yt] err code={} detail={:?}", code, detail);
                 return Err(AppError::with_detail(
                     code,
                     if detail.is_empty() { format!("yt-dlp exited with code {}", out.code) } else { detail },
@@ -271,7 +283,7 @@ pub fn fetch_subs(core: &Core, vid: &str) -> Result<Value, AppError> {
             }
         }
         let detail = format!("no subtitles found for {vid} (langs={sub_lang})");
-        eprintln!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
+        logline!("[yt] err code={} detail={}", codes::YTDLP_FAIL_UNKNOWN, detail);
         Err(AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, detail))
     })();
 
@@ -321,5 +333,17 @@ mod tests {
         assert_eq!(lang, "en", "偏好都没命中 → 任取（字典序）");
         assert!(pick_vtt(&dir, "zzzzzzzzzzz", "en").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subs_dir_lives_under_data_root() {
+        // P1-9：字幕临时目录必须在 data_root 下（不再用 env::temp_dir()）
+        let root = Path::new("/tmp/nemotube-data-root-test");
+        let d = subs_dir(root, 42, 1234).unwrap();
+        assert_eq!(d, root.join("cache").join("subs").join("42-1234"));
+        assert!(d.starts_with(root));
+        // safe_join 拒绝绝对路径 / `..`：pid/nonce 拼出的相对串恒合法（这里只锁语义）
+        assert!(store::safe_join(root, "/etc/passwd").is_none());
+        assert!(store::safe_join(root, "cache/../../etc/passwd").is_none());
     }
 }

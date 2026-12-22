@@ -8,13 +8,18 @@
 # 测试/示例在 target/debug/deps|examples 下，靠 target/debug/Frameworks 软链回到 ../Frameworks。
 #
 # 用法：scripts/dev-mpv.sh   （可重复执行；只读 小丑鱼.app）
+# 换来源：NEMO_MPV_SRC="/path/to/Contents/Frameworks" scripts/dev-mpv.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="/Applications/小丑鱼.app/Contents/Frameworks"
+SRC="${NEMO_MPV_SRC:-/Applications/小丑鱼.app/Contents/Frameworks}"
 DST="$ROOT/target/Frameworks"
 
 if [ ! -d "$SRC" ]; then
-  echo "找不到 $SRC（小丑鱼.app 不在？）" >&2
+  echo "找不到 $SRC（小丑鱼.app 不在？可用 NEMO_MPV_SRC 指定 libmpv 依赖目录：需含 libmpv.2.dylib + 50 个 dylib）" >&2
+  exit 1
+fi
+if [ ! -f "$SRC/libmpv.2.dylib" ]; then
+  echo "$SRC 里没有 libmpv.2.dylib（不是 libmpv 的 Frameworks 目录？）" >&2
   exit 1
 fi
 mkdir -p "$DST" "$ROOT/target/debug"
