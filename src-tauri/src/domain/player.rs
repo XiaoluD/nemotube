@@ -7,8 +7,8 @@
 //! ⑤ 组装 `MediaSpec`（`ytdl=true`、`start_at` 续播、`mpv_options` 红线见 [`build_mpv_options`]）；
 //! ⑥ `kernel.stop()` → session → emit `yt-play-state{resolving}` → `kernel.play(&spec)`。
 //!
-//! `settings.tube.engine == "direct"`：M1 没有 direct 引擎（`crates/nemo-yt` 在 M2.5/M3.5）→
-//! 按 D-19 的降级路径**本次走 ytdlp 主链路**并写日志，不改 `settings.json`。
+//! `settings.tube.engine == "direct"`：走 [`engine::resolve`]（VISIONOS InnerTube → HLS / muxed 直链，
+//! `ytdl=false` 交 mpv）；失败按 D-19 **本次 fallback 到 ytdlp 主链路**并写日志，不改 `settings.json`。
 
 use std::process::{Command, Stdio};
 
@@ -16,7 +16,7 @@ use nemo_kernel::MediaSpec;
 use serde_json::{json, Value};
 
 use crate::bridge::{self, EV_ERROR, EV_PLAY_STATE};
-use crate::domain::{history, probe, settings, sysproxy, url as urlmod};
+use crate::domain::{engine, history, probe, settings, sysproxy, url as urlmod};
 use crate::error::{codes, AppError};
 use crate::state::{lock, Core, Session};
 
@@ -63,6 +63,24 @@ pub fn build_spec(
     spec.start_at = start_at;
     spec.title = title;
     spec.mpv_options = build_mpv_options(proxy, max_height);
+    spec
+}
+
+/// 组装一次 `yt_play` 的 `MediaSpec`（direct 路线）：`ytdl=false`，url = HLS master / muxed 直链；
+/// mpv 自己出网取流，有代理时只给 `http-proxy`（不经 ytdl_hook → 不配 `ytdl-raw-options` / `ytdl-format`）。
+pub fn build_direct_spec(
+    url: &str,
+    start_at: Option<f64>,
+    title: Option<String>,
+    proxy: &str,
+) -> MediaSpec {
+    let mut spec = MediaSpec::new(url.to_string(), false);
+    spec.start_at = start_at;
+    spec.title = title;
+    let p = proxy.trim();
+    if !p.is_empty() {
+        spec.mpv_options.push(("http-proxy".to_string(), p.to_string()));
+    }
     spec
 }
 
@@ -143,22 +161,34 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
         return Err(AppError::with_detail(codes::PROXY_UNREACHABLE, detail));
     }
 
-    // ③ yt-dlp 缺失 → YTDLP_MISSING
-    if probe::find_ytdlp(&ytdlp_path).is_none() {
-        logline!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
-        return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
-    }
-
-    // ④ kernel 无 → MPV_UNAVAILABLE
+    // ③ kernel 无 → MPV_UNAVAILABLE
     let Some(kernel) = core.kernel() else {
         logline!("[yt] err code={} detail=libmpv unavailable", codes::MPV_UNAVAILABLE);
         return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
     };
 
-    // ⑤ 引擎：direct 在 M1 无实现 → 本次降级走 ytdlp 主链路（D-19 fallback；不改 settings）
-    let engine: &'static str = "ytdlp";
+    // ④ 引擎选择：direct → 直连引擎 resolve（失败 fallback ytdlp，D-19；不改 settings.json）
+    let mut engine: &'static str = "ytdlp";
+    let mut direct: Option<engine::Resolved> = None;
     if engine_cfg == "direct" {
-        logline!("[yt] engine=direct not available in M1 (nemo-yt comes in M2.5) → fallback to ytdlp for this play");
+        match engine::resolve(&vid11, &proxy, max_height) {
+            Ok(r) => {
+                logline!("[yt] engine=direct resolved kind={} vid={}", r.kind, vid11);
+                engine = "direct";
+                direct = Some(r);
+            }
+            Err(e) => logline!(
+                "[yt] engine=direct failed code={} detail={} → fallback ytdlp for this play",
+                e.code,
+                e.detail.as_deref().unwrap_or("")
+            ),
+        }
+    }
+
+    // ⑤ yt-dlp 缺失 → YTDLP_MISSING（只有走 ytdlp 路线才检查：direct 不依赖 yt-dlp）
+    if direct.is_none() && probe::find_ytdlp(&ytdlp_path).is_none() {
+        logline!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
+        return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
     }
 
     // 标题 / 续播（library + history 各锁一次，不嵌套）
@@ -176,7 +206,10 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
         .as_ref()
         .and_then(|h| resume_start_at(h.watched_s, h.dur, lib_dur));
 
-    let spec = build_spec(&vid11, start_at, title.clone(), &proxy, max_height);
+    let spec = match &direct {
+        Some(r) => build_direct_spec(&r.url, start_at, title.clone(), &proxy),
+        None => build_spec(&vid11, start_at, title.clone(), &proxy, max_height),
+    };
     // 红线自检：`ytdl=true` 且含 `http-proxy` ⇒ `ytdl-raw-options` 含 `proxy=`（不 ok 就是 bug）
     if !spec.proxy_pairing_ok() {
         logline!("[yt] bug bad-spec detail=proxy pairing broken (http-proxy without ytdl-raw-options=proxy=)");
@@ -202,8 +235,15 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
         sess.epoch = epoch;
     }
     logline!(
-        "[mpv] loadfile youtube.com/watch vid={} ytdlp=1 start_at={:?} proxy={} max_height={} epoch={}",
-        vid11, start_at, proxy_set, max_height, epoch
+        "[mpv] loadfile {} vid={} engine={} ytdlp={} start_at={:?} proxy={} max_height={} epoch={}",
+        if spec.ytdl { "youtube.com/watch" } else { "direct://stream" },
+        vid11,
+        engine,
+        if spec.ytdl { 1 } else { 0 },
+        start_at,
+        proxy_set,
+        max_height,
+        epoch
     );
     let mut resolving = json!({ "phase": "resolving", "vid": vid11 });
     if let Some(t) = &title {

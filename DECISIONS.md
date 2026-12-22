@@ -394,3 +394,14 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - 仍偏离基准（非缺陷，已记录）：nowbar 无底纹；960 保留品牌头（搜索 y102）；vrail 4 键 vs 7 键（产品裁剪）；topbar border-bottom 0（按设计规格）；rail-search 宽 276 vs 275
 
 **留给阶段 3 / 后续**：皮肤底纹 `--skin-art-bg` 10 条（sync-tokens 扩块 → 上游 proposal）· `--radius-xs→--radius-key` + U-01 · 图标 size 收 16/20/24 与 palette/contrast 去实心 · nowbar 四槽信息条 / 画面 playbar（B 档依赖 M1.5 W3/W4）· focus/cinema 布局（B3/B4）· tokens.lint 改 walk 新 CSS · GPL 与 M1.5 三决策仍挂（§13.4）
+
+## 15. YouTube 账号登录 + 直连引擎 v0.1（2026-12-22 16:5x–17:2x）
+
+| 项 | 决定 | 落点 |
+|---|---|---|
+| 账号登录（D-19 增量） | TV OAuth 设备码（`domain/ytapi.rs`，curl 子进程）+ Keychain（`domain/keychain.rs`，`security -i` stdin）+ 启动回载 + 过期自动 refresh；登录成功后订阅库为空自动导入一次 | `domain/account.rs` `/ keychain.rs` `/ sysproxy.rs`（代理空值回落系统代理） |
+| 订阅导入上限 | `yt_account_import_subs` 默认 50 → **200**（= `SOURCES_LIMIT`）：旧值下再点一次只重复取前 50（`added=0 skipped=50`），>50 的订阅永久导不进 | `commands.rs` / `store.tsx` / `SettingsAdvanced.tsx` / IPC.md #33 |
+| 拉取超时 | `FETCH_TIMEOUT` 20s → **60s** + 非缺失类失败**重试 1 次**（大频道 JSON 数 MB，并发 3 下 20s 常被误杀；并发触发 YouTube 偶发 400） | `domain/library.rs` / IPC.md §7 |
+| mpv 找不到 yt-dlp | Finder 启动 PATH 无 `/opt/homebrew/bin` → `ytdl_hook.lua` 报 `youtube-dl failed: not found`；`run()` 启动时把 homebrew / usr-local / `~/.local/bin` 补进进程 PATH | `lib.rs::ensure_tool_path` |
+| 直连引擎 v0.1 | `engine=direct` 真正生效：`watch` 页取 `visitorData` → InnerTube `player`（**VISIONOS** 客户端，匿名）→ `streamingData.hlsManifestUrl`（老视频回落 `formats` muxed）→ `MediaSpec{ytdl:false, http-proxy}` 交 mpv；失败本次 fallback ytdlp。**不建 `crates/nemo-yt`、无 loopback HLS、SABR 未做**；`max_height` 只在 muxed 回落生效 | `domain/engine.rs` / `player.rs::build_direct_spec` / IPC.md §3.1 / ENGINE.md 顶部备注 |
+| 直连验证 | 单测 91 passed；真联网 `live_direct` resolve=HLS（1.2s）；libmpv（ctypes）带 `http-proxy` 播 HLS 直链：`duration=313.08`、`time-pos` 前进 ✓ | — |

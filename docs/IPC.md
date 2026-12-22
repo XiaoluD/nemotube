@@ -189,10 +189,10 @@
 | engine | `kernel.play(MediaSpec{…})` | 说明 |
 |---|---|---|
 | `ytdlp`（默认） | 上面 §3 主链路原样：`url = https://www.youtube.com/watch?v=<vid>`，`ytdl: true`，`mpv_options` 含 `http-proxy` + `ytdl-raw-options` + `ytdl-format` | 零变化，v1 无账号路径 |
-| `direct`（实验） | 先 `engine.resolve({vid|url, start_at})`（进程内，≤20s）→ `url = http://127.0.0.1:<port>/s/<token>/stream.m3u8`，`ytdl: false`，`mpv_options` **只给 `http-proxy`**（mpv 取的是本机回环地址，不经代理；引擎自己按 `tube.proxy` 出网）；`headers` / `title` / `start_at` 同主链路 | 引擎已选好流（HLS 主播放列表含 1080p 档）；**不改 `KERNEL-CONTRACT`**（`url` 仍是 http） |
-| `direct` 起播失败 | `/resolve` 失败或 `kernel:load-failed` → 自动 fallback：按 `ytdlp` 路线重试 1 次（`kernel.stop()` 后新车 `play`）；连续 2 次 fallback → 本次会话 `engine` 内存切回 `ytdlp` + toast | 不改 `settings.json`（下次启动仍按用户选择） |
+| `direct`（实验 · **v0.1 实装 2026-12-22**） | `domain::engine::resolve(vid)`（`/usr/bin/curl`，15s×2）：`GET /watch?v=<vid>` 取 `visitorData` → `POST /youtubei/v1/player`（**VISIONOS** 客户端，匿名）→ `streamingData.hlsManifestUrl` 直接当 `url`（无 HLS 的老视频回落 `formats` 里 muxed 直链，按 `max_height` 取最高）→ `MediaSpec{url: <googlevideo 直链>, ytdl: false, mpv_options: [http-proxy]}`；`title` / `start_at` 同主链路 | mpv 自己经 `http-proxy` 取流（**不经 ytdl_hook** → 无 `ytdl-raw-options` / `ytdl-format`）；不依赖登录态（token 不进 player 请求）；**不改 `KERNEL-CONTRACT`** |
+| `direct` 起播失败 | resolve 失败（playability 非 OK / 网络 / 无流）→ **本次** 同一 `yt_play` 内 fallback ytdlp 主链路（写日志，不改 settings） | v0.1 未做：`kernel:load-failed` 后自动重试、连续 2 次会话内切回 `ytdlp` + toast、loopback HLS、SABR、`max_height` 对 HLS 档位的裁剪 |
 
-`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 由引擎 `resolve` 读 `settings.tube.max_height` 决定档位（域层在 `set_config` 热推；无独立进程、无 stdin 握手）。
+`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 仅在 muxed 回落路径参与选档（HLS 路径由 mpv 自选最高带宽档）。v0.1 不建 `crates/nemo-yt` / 不起 loopback 服务（`docs/ENGINE.md` 的完整形态留后续里程碑）。
 
 ---
 

@@ -10,6 +10,13 @@
 
 ---
 
+> **实装状态（2026-12-22）**：v0.1 直连引擎已落 `src-tauri/src/domain/engine.rs`（未新建 `crates/nemo-yt`、无 loopback HLS）：
+> `watch` 页取 `visitorData` → InnerTube `player`（VISIONOS 客户端，匿名）→ `streamingData.hlsManifestUrl`
+> （老视频回落 `formats` muxed 直链）直接交 mpv（`ytdl=false` + `http-proxy`）。
+> 账号/订阅/评论等 `nemo-yt` 能力仍走 `domain/ytapi.rs` / `domain/account.rs`（curl 子进程）。本文其余为完整形态目标。
+
+---
+
 ## 1. 角色与边界
 
 ```

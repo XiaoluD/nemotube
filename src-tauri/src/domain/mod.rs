@@ -14,6 +14,7 @@
 pub mod account;
 pub mod b64;
 pub mod comments;
+pub mod engine;
 pub mod enhance;
 pub mod favorites;
 pub mod history;
