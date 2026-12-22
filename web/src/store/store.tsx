@@ -128,6 +128,8 @@ export interface Actions {
   /* 账号 */
   logout(): Promise<void>;
   importSubs(): Promise<void>;
+  /** 登录成功收口：刷状态 + toast；订阅库为空时自动导入一次订阅（之后源落 library.json，不再重复导入） */
+  afterLogin(name: string): Promise<void>;
 
   /* 壳层 UI */
   toast(text: string, opts?: ToastOpts): void;
@@ -1003,13 +1005,22 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         toast("需要先登录 YouTube 账号", { kind: "error" });
         return;
       }
-      const r = await api.ytAccountImportSubs(50);
+      const r = await api.ytAccountImportSubs(200); // 拉全部订阅（源库上限 200），不再卡在 50 个
       if (!r.ok) {
         toast(errorToastText(r.error), { kind: "error", ttl: 5000 });
         return;
       }
       await refreshLibraryAndStage();
       toast(`已导入 ${r.value.added} 个频道${r.value.skipped > 0 ? `，跳过 ${r.value.skipped} 个` : ""}`, { kind: "ok" });
+    },
+
+    afterLogin: async (name) => {
+      await refreshAuth();
+      toast(`已登录：${name}`, { kind: "ok" });
+      // 首次登录 + 订阅库为空 → 自动导入订阅（一次）。之后订阅源落在 library.json，重开应用直接可用，不必再导入。
+      if (selectRail(get()).sources.length === 0) {
+        await actions.importSubs();
+      }
     },
 
     /* 壳层 UI */

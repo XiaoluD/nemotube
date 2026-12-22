@@ -319,24 +319,27 @@ pub async fn yt_auth_status(state: State<'_, AppState>) -> Result<Value, Value> 
 
 /// #29 `yt_auth_login_start{}` → `{user_code, verification_url, expires_in, interval}`
 #[tauri::command(rename_all = "snake_case")]
-pub async fn yt_auth_login_start(_state: State<'_, AppState>) -> Result<Value, Value> {
-    run(move || domain::account::login_start()).await
+pub async fn yt_auth_login_start(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::login_start(&core)).await
 }
 
 /// #30 `yt_auth_login_poll{device_code}` → `{state, account?}`
 #[tauri::command(rename_all = "snake_case")]
 pub async fn yt_auth_login_poll(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     device_code: Option<String>,
 ) -> Result<Value, Value> {
+    let core = state.core.clone();
     let code = device_code.unwrap_or_default();
-    run(move || domain::account::login_poll(&code)).await
+    run(move || domain::account::login_poll(&core, &code)).await
 }
 
 /// #31 `yt_auth_cancel{}` → `{}`
 #[tauri::command(rename_all = "snake_case")]
-pub async fn yt_auth_cancel(_state: State<'_, AppState>) -> Result<Value, Value> {
-    run(move || domain::account::cancel()).await
+pub async fn yt_auth_cancel(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::account::cancel(&core)).await
 }
 
 /// #32 `yt_auth_logout{}` → `{}`
@@ -350,7 +353,7 @@ pub async fn yt_auth_logout(state: State<'_, AppState>) -> Result<Value, Value> 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn yt_account_import_subs(state: State<'_, AppState>, limit: Option<f64>) -> Result<Value, Value> {
     let core = state.core.clone();
-    let lim = as_i64_opt(limit, 50).clamp(1, 200);
+    let lim = as_i64_opt(limit, 200).clamp(1, 200);
     run(move || domain::account::account_import_subs(&core, lim)).await
 }
 

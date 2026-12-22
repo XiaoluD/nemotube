@@ -1,7 +1,8 @@
 //! 订阅库（`docs/DATA-MODEL.md` §3）：`yt_add_source` / `yt_refresh_source` / `yt_remove_source` /
 //! `yt_rename_source` / `yt_list_videos`，以及起播置已读（`mark_played`）与时长回填（`backfill_duration`）。
 //!
-//! - 拉清单：`yt-dlp -J --flat-playlist -- <url>`，硬超时 20s；单源条目截断 ≤200；失败不动旧库；
+//! - 拉清单：`yt-dlp -J --flat-playlist -- <url>`，硬超时 60s（大频道 JSON 可达数 MB，20s 时会误杀）；
+//!   非缺失类失败自动重试 1 次（并发下 YouTube 偶发 HTTP 400）；单源条目截断 ≤200；失败不动旧库；
 //! - 源 id = `src_` + 26 位 ULID（Crockford base32：48 位毫秒时间戳 + 80 位随机，不引 crate）；
 //! - diff 合并规则见 `merge_entries`（与 DATA-MODEL §3 表逐行对应）；
 //! - `yt_list_videos` 纯本地 0 网络。
@@ -13,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::bridge::EV_SOURCE_UPDATED;
-use crate::domain::{page_bounds, probe, settings, url as urlmod, ytdlp};
+use crate::domain::{page_bounds, probe, settings, sysproxy, url as urlmod, ytdlp};
 use crate::error::{codes, AppError};
 use crate::model::{Library, Source, Video};
 use crate::state::{lock, Core};
@@ -24,7 +25,7 @@ pub const VIDEOS_LIMIT: usize = 20000;
 pub const SOURCE_ENTRIES_LIMIT: usize = 200;
 pub const TITLE_MAX_CHARS: usize = 180;
 pub const NAME_MAX_CHARS: usize = 80;
-pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
 // 源 id：src_ + 26 位 ULID（自写，不引 crate）
@@ -197,14 +198,28 @@ fn fallback_source_name(canonical: &str) -> String {
 /// 调 yt-dlp 拉清单 → `(条目, 源名)`。失败回错误码（`YTDLP_MISSING` / `NETWORK` / `YTDLP_FAIL_*`）。
 fn fetch_entries(core: &Core, kind: &str, canonical: &str) -> Result<(Vec<Entry>, String), AppError> {
     let s = core.settings_snapshot();
-    let proxy = settings::tube_str(&s, "proxy");
+    // 设置优先，空则回落 macOS 系统代理（否则本机网络下 yt-dlp 会一直挂到 20s 超时）
+    let proxy = sysproxy::effective_proxy(&settings::tube_str(&s, "proxy"));
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
     let Some(bin) = probe::find_ytdlp(&ytdlp_path) else {
         logline!("[yt] err code={} detail=yt-dlp not found", codes::YTDLP_MISSING);
         return Err(AppError::with_detail(codes::YTDLP_MISSING, "yt-dlp not found"));
     };
     logline!("[yt] fetch source kind={kind} url={canonical}");
-    let info = ytdlp::info_json(&bin, canonical, &proxy, FETCH_TIMEOUT)?;
+    // 并发抓多个频道时 YouTube 偶发 400 / 瞬时失败：非「yt-dlp 缺失」类错误重试一次
+    let info = match ytdlp::info_json(&bin, canonical, &proxy, FETCH_TIMEOUT) {
+        Ok(v) => v,
+        Err(e) if e.code != codes::YTDLP_MISSING => {
+            logline!(
+                "[yt] retry source url={canonical} after code={} detail={}",
+                e.code,
+                e.detail.as_deref().unwrap_or("")
+            );
+            std::thread::sleep(Duration::from_millis(1500));
+            ytdlp::info_json(&bin, canonical, &proxy, FETCH_TIMEOUT)?
+        }
+        Err(e) => return Err(e),
+    };
     let source_name = info
         .get("title")
         .and_then(|v| v.as_str())
@@ -381,6 +396,86 @@ pub fn add_source(core: &Core, url_text: &str) -> Result<Value, AppError> {
     Ok(json!({ "source": source, "added": added }))
 }
 
+/// 账号导入专用：**不跑 yt-dlp**，只把频道登记成源（去重 + 源数上限），视频交给后台刷新拉。
+/// 返回 `Ok(Some(source))` = 新建；`Ok(None)` = 已存在（按规范化 url）或已到 200 上限（计入 skipped）。
+pub fn add_source_stub(core: &Core, kind: &str, url: &str, name: &str) -> Result<Option<Source>, AppError> {
+    let kind = if kind == "playlist" { "playlist" } else { "channel" };
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let mut guard = lock(&core.library);
+    let mut next = guard.clone();
+    if next.find_source_by_url(url).is_some() {
+        return Ok(None);
+    }
+    if next.sources.len() >= SOURCES_LIMIT {
+        return Ok(None);
+    }
+    let now = store::now_secs();
+    let nm = if name.trim().is_empty() {
+        url.to_string()
+    } else {
+        truncate_chars(name.trim(), NAME_MAX_CHARS)
+    };
+    let source = Source {
+        id: new_source_id(),
+        kind: kind.to_string(),
+        url: url.to_string(),
+        name: nm,
+        avatar: None,
+        added_at: now,
+        // 还没拉过清单：等后台刷新成功后再写 last_refresh（失败时 last_error 记码）
+        last_refresh: None,
+        last_error: None,
+        extra: Default::default(),
+    };
+    next.sources.push(source.clone());
+    next.updated_at = now;
+    store::save_library(&core.data_root, &next)?;
+    *guard = next;
+    drop(guard);
+    logline!("[yt] source stub added id={} kind={} url={}", source.id, source.kind, source.url);
+    core.emit(EV_SOURCE_UPDATED, json!({ "source": source, "new_count": 0 }));
+    Ok(Some(source))
+}
+
+/// 后台 3 并发刷新一组源（`import_subs` 用）：每个源完成 / 失败都 emit `yt-source-updated`
+/// （成功走 `refresh_source` 内部 emit；失败补一条 `yt-source-updated` 带 `last_error`，让前端收口）。
+pub fn spawn_refresh_sources(core: &std::sync::Arc<Core>, ids: Vec<String>) {
+    use std::sync::{Arc, Mutex};
+    if ids.is_empty() {
+        return;
+    }
+    let queue = Arc::new(Mutex::new(ids));
+    for _ in 0..3 {
+        let core = Arc::clone(core);
+        let queue = Arc::clone(&queue);
+        std::thread::spawn(move || loop {
+            let id = {
+                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                q.pop()
+            };
+            let Some(id) = id else { break };
+            match refresh_source(&core, &id) {
+                Ok(v) => logline!(
+                    "[yt] auto-refresh source={} new={}",
+                    id,
+                    v.get("new_count").and_then(|x| x.as_i64()).unwrap_or(0)
+                ),
+                Err(e) => {
+                    logline!("[yt] auto-refresh source={} failed code={}", id, e.code);
+                    // 失败也让前端收口（refresh_source 失败分支不 emit）：把带 last_error 的源推出去
+                    let src = { lock(&core.library).find_source(&id).cloned() };
+                    if let Some(src) = src {
+                        core.emit(EV_SOURCE_UPDATED, json!({ "source": src, "new_count": 0 }));
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// `yt_refresh_source{id}` → `{source, new_count}`；失败回码、旧数据保留、`last_error` 写错误码。
 pub fn refresh_source(core: &Core, id: &str) -> Result<Value, AppError> {
     let id = id.trim();
@@ -403,7 +498,12 @@ pub fn refresh_source(core: &Core, id: &str) -> Result<Value, AppError> {
     let now = store::now_secs();
     match fetched {
         Err(e) => {
-            logline!("[yt] err code={} refresh failed source={}", e.code, id);
+            logline!(
+                "[yt] err code={} detail={} refresh failed source={}",
+                e.code,
+                e.detail.as_deref().unwrap_or(""),
+                id
+            );
             // 失败：旧数据保留；只把错误码写进 last_error（写盘失败不覆盖原错误）
             let mut guard = lock(&core.library);
             let mut next = guard.clone();

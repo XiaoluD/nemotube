@@ -6,9 +6,11 @@
 
 use serde_json::Value;
 
-use crate::domain::account::M1_ENGINE_DETAIL;
 use crate::domain::url;
 use crate::error::{codes, AppError};
+
+/// 占位 detail（评论引擎 M3.6 才接；与旧 `account::M1_ENGINE_DETAIL` 同文案，单测按 "not implemented in M1" 断言）。
+const M1_ENGINE_DETAIL: &str = "nemo-yt engine not implemented in M1 (M2.5)";
 
 fn check_vid(vid: &str) -> Result<(), AppError> {
     if url::is_vid(vid.trim()) {

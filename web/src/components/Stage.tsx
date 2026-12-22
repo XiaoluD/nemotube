@@ -222,10 +222,35 @@ function EmptyStage({ view, unreadOnly, hasSources }: { view: string; unreadOnly
               {ACTION_LABEL.copy_install_cmd}
             </button>
           </li>
+          {!state.auth.logged_in ? (
+            <li className="empty-step">
+              <b>登录 YouTube 账号</b>
+              <span>设备码登录一次，登录态保存在本机；登录后自动导入你订阅的频道。</span>
+              <button
+                type="button"
+                className="btn ok empty-act empty-step-act"
+                onClick={() => actions.openSettings("account")}
+              >
+                去登录
+              </button>
+            </li>
+          ) : (
+            <li className="empty-step">
+              <b>导入订阅频道</b>
+              <span>已登录账号，把这台机器上没有的订阅频道一次导入订阅库。</span>
+              <button
+                type="button"
+                className="btn ok empty-act empty-step-act"
+                onClick={() => void actions.importSubs()}
+              >
+                导入订阅
+              </button>
+            </li>
+          )}
           <li className="empty-step">
             <b>添加订阅源</b>
             <span>频道主页、@handle 或播放列表链接都行。</span>
-            <button type="button" className="btn ok empty-act empty-step-act" onClick={actions.openAddSource}>
+            <button type="button" className="btn empty-act empty-step-act" onClick={actions.openAddSource}>
               添加订阅源
             </button>
           </li>

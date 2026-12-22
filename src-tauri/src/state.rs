@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
 use crate::bridge;
+use crate::domain::account::AuthRuntime;
 use crate::domain::settings;
 use crate::model::{FavoritesFile, HistoryFile, Library};
 use crate::store;
@@ -116,6 +117,8 @@ pub struct Core {
     pub session: Mutex<Session>,
     /// `yt_probe` 结果缓存（60s）。
     pub probe_cache: Mutex<Option<(Instant, Value)>>,
+    /// 账号运行时（Keychain 凭据 + 等待授权的设备码流程）。
+    pub auth: Mutex<AuthRuntime>,
 }
 
 impl Core {
@@ -128,6 +131,8 @@ impl Core {
         logline!("[yt] data_root={}", data_root.display());
 
         let settings = store::load_or_create_settings(&data_root);
+        // 登录态保持：凭据在 Keychain，启动即载回内存（不触网）
+        let auth = crate::domain::account::load_runtime();
         let library = store::load_or_create_library(&data_root);
         let history = store::load_or_create_history(&data_root);
         let favorites = store::load_or_create_favorites(&data_root);
@@ -155,6 +160,7 @@ impl Core {
             play_lock: Mutex::new(()),
             session: Mutex::new(Session::default()),
             probe_cache: Mutex::new(None),
+            auth: Mutex::new(auth),
         });
 
         // 日志首行：契约自述（排障先看它）

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::domain::library::truncate_chars;
-use crate::domain::{probe, settings, url as urlmod, ytdlp};
+use crate::domain::{probe, settings, sysproxy, url as urlmod, ytdlp};
 use crate::error::{codes, AppError};
 use crate::model::Video;
 use crate::state::Core;
@@ -30,7 +30,7 @@ pub fn search(core: &Core, q: &str) -> Result<Value, AppError> {
         return Ok(json!({ "items": [] }));
     }
     let s = core.settings_snapshot();
-    let proxy = settings::tube_str(&s, "proxy");
+    let proxy = sysproxy::effective_proxy(&settings::tube_str(&s, "proxy"));
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
     let Some(bin) = probe::find_ytdlp(&ytdlp_path) else {
         logline!("[yt] err code={} detail=yt-dlp not found (search)", codes::YTDLP_MISSING);
@@ -204,7 +204,7 @@ pub fn fetch_subs(core: &Core, vid: &str) -> Result<Value, AppError> {
         return Err(AppError::with_detail(codes::URL_INVALID, "vid must be 11 chars [A-Za-z0-9_-]"));
     }
     let s = core.settings_snapshot();
-    let proxy = settings::tube_str(&s, "proxy");
+    let proxy = sysproxy::effective_proxy(&settings::tube_str(&s, "proxy"));
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
     let sub_lang = {
         let v = settings::tube_str(&s, "sub_lang");

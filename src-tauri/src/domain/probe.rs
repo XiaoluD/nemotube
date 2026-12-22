@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::domain::{settings, ytdlp};
+use crate::domain::{settings, sysproxy, ytdlp};
 use crate::state::Core;
 use crate::store;
 
@@ -172,7 +172,7 @@ pub fn ytdlp_version(path: &Path) -> String {
 pub fn probe_now(core: &Core) -> Value {
     let s = core.settings_snapshot();
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
-    let proxy = settings::tube_str(&s, "proxy");
+    let proxy = sysproxy::effective_proxy(&settings::tube_str(&s, "proxy"));
 
     let (ytdlp_ok, path_str, version) = match find_ytdlp(&ytdlp_path) {
         Some(p) => (

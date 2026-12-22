@@ -12,16 +12,20 @@
 //! | H 评论 | `comments` | `yt_comments_list` `yt_comments_replies` |
 
 pub mod account;
+pub mod b64;
 pub mod comments;
 pub mod enhance;
 pub mod favorites;
 pub mod history;
+pub mod keychain;
 pub mod library;
 pub mod player;
 pub mod probe;
 pub mod search;
 pub mod settings;
+pub mod sysproxy;
 pub mod url;
+pub mod ytapi;
 pub mod ytdlp;
 
 /// 分页边界：`offset` 负值按 0；`limit` ≤0 用默认值、超过上限截到上限。

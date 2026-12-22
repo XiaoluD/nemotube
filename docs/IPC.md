@@ -75,8 +75,8 @@
 
 | # | 命令 | 入参 | 出参 | 控件 | 备注 |
 |---|---|---|---|---|---|
-| 12 | `yt_add_source` | `{ url: string }` | `{ source: Source, added: number }` | #4 | `kind` 判：`@handle` / `channel/UC…` / `playlist?list=` / `watch?v=`；非频道/列表 → `URL_INVALID`；单源条目截断 ≤200；超时 20s → `NETWORK`；失败不动旧库；成功 emit `yt-source-updated` |
-| 13 | `yt_refresh_source` | `{ id: string }` | `{ source: Source, new_count: number }` | #8 右键 / #20 | 单源 20s；失败回码（`YTDLP_FAIL_*` / `NETWORK`）**旧数据保留**；成功 emit `yt-source-updated`；并发由前端聚合 ≤3（`#20` 只刷 `last_refresh` > 30min 的源） |
+| 12 | `yt_add_source` | `{ url: string }` | `{ source: Source, added: number }` | #4 | `kind` 判：`@handle` / `channel/UC…` / `playlist?list=` / `watch?v=`；非频道/列表 → `URL_INVALID`；单源条目截断 ≤200；硬超时 60s → `NETWORK`，失败自动重试 1 次（间隔 1.5s，并发下 YouTube 偶发 400）；失败不动旧库；成功 emit `yt-source-updated` |
+| 13 | `yt_refresh_source` | `{ id: string }` | `{ source: Source, new_count: number }` | #8 右键 / #20 | 单源硬超时 60s、失败自动重试 1 次（间隔 1.5s）；失败回码（`YTDLP_FAIL_*` / `NETWORK`）**旧数据保留**；成功 emit `yt-source-updated`；并发由前端聚合 ≤3（`#20` 只刷 `last_refresh` > 30min 的源） |
 | 14 | `yt_remove_source` | `{ id: string }` | `{}` | #8 右键 | 删源 + 该源 videos 条目；`history.json` / `favorites.json` 里的 vid **保留** |
 | 15 | `yt_rename_source` | `{ id: string, name: string }` | `{ source: Source }` | #8 右键 | `name` trim 后 ≤80 字符；空串 → `URL_INVALID`（前端已禁空提交） |
 | 16 | `yt_list_videos` | `{ view: "inbox"\|"channel"\|"playlist"\|"all", src?: string, query?: string, filter?: "all"\|"unread", offset?: number=0, limit?: number=50（≤200） }` | `{ total: number, items: Video[] }` | #5 #6 #8 #9 | **纯本地，0 网络**；`inbox` 按 `pub` desc；`playlist` 按 `index` asc；`query` 为本地标题/频道子串过滤；`filter=unread` 只给 `inbox` 用 |
@@ -118,7 +118,7 @@
 | 30 | `yt_auth_login_poll` | `{ device_code: string }` | `{ state: "pending"\|"slow_down"\|"success"\|"expired"\|"failed", account?: { account_id, name, avatar } }` | 登录弹层轮询 | 一次调用 = 一轮 `auth_device_poll`（**不阻塞**）；`pending`/`slow_down` 前端按 `interval`（`slow_down` 时 +5s）排下一次；`success` 时写 Keychain + `settings.tube.account` → `engine.set_session(tokens)` 热推引擎 → emit `yt-auth-changed{logged_in}`；`expired`/`failed` 不 emit；超时 10s → `NETWORK`。**入参 `device_code` 字段名沿用 v1.2，但值 = #29 的 `user_code`（原样传入）**（ADR-001-C）：后端以该值查内存 pending flow，取出真正的 `device_code` 再调引擎 `auth_device_poll`；改字段名属主版本变更，M1/M1.5 不做 |
 | 31 | `yt_auth_cancel` | `{}` | `{}` | 弹层「取消」 | 丢弃等待中的 device code（内存）；不触网；重复调用 no-op |
 | 32 | `yt_auth_logout` | `{}` | `{}` | 设置·账号「断开账号」 | 删 Keychain 条目 → 清 `settings.tube.account` 五字段 → `POST /session {tokens:null}` → emit `yt-auth-changed{state:"logged_out"}`；**`library.json` / `history.json` / `favorites.json` 一字节不动**；未登录调用也回 ok（幂等） |
-| 33 | `yt_account_import_subs` | `{ limit?: number = 50 }`（1–200） | `{ total: number, added: number, skipped: number }` | 设置·账号「导入订阅」 | 引擎 `account_subs` 分页读订阅（最多 `limit` 个频道）→ 映射 `source.kind="channel"`，走 `yt_add_source` 同一合并路径；`added` = 新增源数，`skipped` = 已在库（按规范化 url 去重）；仍受源 ≤200 上限（超出的计入 skipped，不报错）；未登录 → `AUTH_REQUIRED`；超时 20s → `NETWORK` |
+| 33 | `yt_account_import_subs` | `{ limit?: number = 200 }`（1–200，默认拉全部；源库上限 200） | `{ total: number, added: number, skipped: number }` | 设置·账号「导入订阅」 | 引擎 `account_subs` 分页读订阅（最多 `limit` 个频道）→ 映射 `source.kind="channel"`，走 `yt_add_source` 同一合并路径；`added` = 新增源数，`skipped` = 已在库（按规范化 url 去重）；仍受源 ≤200 上限（超出的计入 skipped，不报错）；未登录 → `AUTH_REQUIRED`；超时 20s → `NETWORK` |
 | 34 | `yt_account_set_like` | `{ vid: string, liked: boolean }` | `{ liked: boolean }` | 播放覆盖态「赞」按钮 | 引擎 `account_like`；`liked:true` = 点赞 / `false` = 取消；未登录 → `AUTH_REQUIRED`，YouTube 拒（401/403）→ `AUTH_FAILED`；**不动本地 `favorites.json`**（那是本地收藏，两套语义，UI 分开显示）；超时 10s |
 | 35 | `yt_account_add_watch_later` | `{ vid: string }` | `{ added: true }` | 播放覆盖态「稍后看」 | 引擎 `account_watch_later`；幂等（已在列表也回 `added:true`）；未登录 → `AUTH_REQUIRED`；超时 10s |
 
@@ -273,7 +273,8 @@
 | 项 | 值 | 出处 |
 |---|---|---|
 | 代理 preflight | ≤1s；结果缓存 60s（60s 内命中 = 0ms） | P01 §04 |
-| yt-dlp 子进程：`yt_add_source` / `yt_refresh_source` / `yt_fetch_subs` | 硬超时 **20s** | 公约 §3.2 |
+| yt-dlp 子进程：`yt_add_source` / `yt_refresh_source` | 硬超时 **60s**（大频道 JSON 数 MB，20s 会误杀；失败重试 1 次） | v1.1 调整 |
+| `yt_fetch_subs` | 硬超时 **20s** | 公约 §3.2 |
 | yt-dlp 子进程：`yt_search` | 硬超时 **8s**；前端 3s 只切 UI 态，**不取消** | 本文（R5 收口） |
 | 播放首帧 | **15s** → `MPV_NO_FIRST_FRAME` + `kernel.stop()` | 内核契约 §6 |
 | 增强层 `yt_enhance_get` | 连接 2s / 总 4s，不重试 | plan §3.9 |

@@ -20,7 +20,31 @@ use commands::*;
 use state::AppState;
 use tauri::Manager;
 
+/// 从 Finder 启动时 PATH 只有 `/usr/bin:/bin:/usr/sbin:/sbin`：
+/// - mpv 的 `ytdl_hook.lua` 靠 PATH 找 `yt-dlp`，找不到就报 `youtube-dl failed: not found`（播放全挂）；
+/// - 这里把包管理器常见路径补到本进程 PATH 头部，libmpv 与所有子进程都继承这份环境。
+fn ensure_tool_path() {
+    let cur = std::env::var("PATH").unwrap_or_default();
+    let mut extra: Vec<String> = vec!["/opt/homebrew/bin".into(), "/usr/local/bin".into()];
+    if let Some(home) = std::env::var_os("HOME") {
+        extra.push(format!("{}/.local/bin", std::path::Path::new(&home).display()));
+    }
+    let existing: Vec<&str> = cur.split(':').collect();
+    let mut head: Vec<String> = extra
+        .into_iter()
+        .filter(|d| !existing.contains(&d.as_str()) && std::path::Path::new(d).is_dir())
+        .collect();
+    if head.is_empty() {
+        return;
+    }
+    if !cur.is_empty() {
+        head.push(cur);
+    }
+    std::env::set_var("PATH", head.join(":"));
+}
+
 pub fn run() {
+    ensure_tool_path();
     tauri::Builder::default()
         .setup(|app| {
             let state = AppState::init(app.handle().clone());

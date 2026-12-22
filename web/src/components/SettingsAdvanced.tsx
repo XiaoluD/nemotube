@@ -288,8 +288,7 @@ export function AccountTab() {
           setLogin(null);
           setPhase("idle");
           setErr("");
-          await actions.refreshAuth();
-          actions.toast(`已登录：${name}`, { kind: "ok" });
+          await actions.afterLogin(name);
           return;
         }
         case "pending":
@@ -363,7 +362,7 @@ export function AccountTab() {
               ) : (
                 <>
                   <Icon name="plus" size={14} />
-                  导入订阅频道（最多 50 个）
+                  导入订阅频道（最多 200 个）
                 </>
               )}
             </button>
@@ -408,7 +407,7 @@ export function AccountTab() {
               <Icon name="user" size={14} />
               登录 YouTube 账号
             </button>
-            <span className="hint">设备码流程：点登录后显示 8 位码，再到浏览器打开验证地址输入。</span>
+            <span className="hint">设备码流程：点登录后显示登录码，再到浏览器打开验证地址输入；登录一次后本机保持登录。</span>
           </div>
         )}
 

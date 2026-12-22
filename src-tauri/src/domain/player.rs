@@ -16,7 +16,7 @@ use nemo_kernel::MediaSpec;
 use serde_json::{json, Value};
 
 use crate::bridge::{self, EV_ERROR, EV_PLAY_STATE};
-use crate::domain::{history, probe, settings, url as urlmod};
+use crate::domain::{history, probe, settings, sysproxy, url as urlmod};
 use crate::error::{codes, AppError};
 use crate::state::{lock, Core, Session};
 
@@ -127,7 +127,7 @@ pub fn play(core: &Core, vid: Option<String>, url: Option<String>) -> Result<Val
     let vid11 = resolve_vid(vid.as_deref(), url.as_deref())?;
 
     let s = core.settings_snapshot();
-    let proxy = settings::tube_str(&s, "proxy");
+    let proxy = sysproxy::effective_proxy(&settings::tube_str(&s, "proxy"));
     let proxy_set = !proxy.trim().is_empty();
     let ytdlp_path = settings::tube_str(&s, "ytdlp_path");
     let max_height = settings::tube_i64(&s, "max_height", 1080);
