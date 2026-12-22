@@ -1,0 +1,16 @@
+[package]
+name = "nemo-kernel"
+version = "1.0.0"
+edition = "2021"
+description = "NemoTube 播放内核（契约 1.0）：libmpv dlopen / MediaSpec 校验 / 事件与错误码"
+publish = false
+
+[package.metadata.kernel]
+contract = "1.0"
+schema = "nemo-kernel-contract/1"
+revision = 2
+
+[dependencies]
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

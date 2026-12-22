@@ -1,0 +1,294 @@
+# NemoTube · IPC 清单（唯一真值）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | **v1.1 · 2026-12-22**（v1.0 冻结；v1.1 追加账号域 + 评论：+10 命令 / +1 事件 / +2 错误码，见 §8 变更记录） |
+| 地位 | 命令名 / 入参 / 出参 / 事件 / 错误码的**唯一清单**。开发公约 §3.2 指向本文；plan §3.8、设计报告 v2 §8.3、P01 §05 与本文冲突的，**以本文为准** |
+| 来源 | plan §3.8 + 报告 v2 §8.3 + P01 定稿 v0.2（22 控件）+ 2026-12-22 拍板（见 `DECISIONS.md` D-01…D-17）；v1.1 追加 = D-19（账号域 + 双引擎 + 评论，`DECISIONS.md` §8） |
+| 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
+| 维护 | owner：Sean。加/改命令 = 改本文 + `web/src/core/ipc.ts` + `src-tauri/src/commands.rs` + `tools/test/ipc-contract.test.js`，四处缺一不可 |
+
+**规模：37 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
+
+| 域 | 命令数 | 版本 |
+|---|---|---|
+| A 探活与设置 | 4 | v1.0 |
+| B URL 与播放 | 7 | v1.0 |
+| C 订阅库 | 5 | v1.0 |
+| D 搜索 / 字幕 / 摘要 | 3 | v1.0 |
+| E 历史与收藏 | 6 | v1.0 |
+| F 增强层与图标 | 2 | v1.0 |
+| **G 账号（TV OAuth · 标准档）** | **8** | **v1.1** |
+| **H 评论（只读）** | **2** | **v1.1** |
+
+---
+
+## 1. 通用约定
+
+| 项 | 约定 |
+|---|---|
+| 命令命名 | `yt_` + snake_case 动词短语 |
+| 事件命名 | `yt-` + kebab-case（内核桥是 `kernel:` 前缀，两套不混） |
+| 入参 | JSON 对象；字段 snake_case；可选项在表里写 `?` |
+| 返回 | `Result<T> = { ok: true, value: T } \| { ok: false, error: AppError }`，**不 throw** |
+| `AppError` | `{ code: ErrorCode; detail?: string }` —— 对公约 §3.2 的**收窄**：`message` / `hint` 不再由 Rust 填，中文文案一律由 `core/errors.ts` 按 `code` 生成（§4 表即唯一文案源） |
+| 错误码 | 12 条封闭集合（§4）；未知/未归类一律 `YTDLP_FAIL_UNKNOWN` |
+| 时间与单位 | 时间戳 UTC 秒整数；时长秒（`f64` 仅播放位置）；音量 0–100 |
+| URL 校验 | 输入白名单 5 域：`youtube.com` / `www.youtube.com` / `m.youtube.com` / `youtu.be` / `music.youtube.com`；`googlevideo.com` 只作载流地址，**不作输入** |
+| 路径 | 一切落盘路径走 `safe_join(data_root, …)`；不把用户路径拼进日志之外任何地方 |
+| 子进程 | 参数一律 `--` 分隔、数组传参不拼 shell；yt-dlp 永不在主线程；并发 ≤3（线程池 N=4） |
+| 日志锚点 | `[yt] probe …` / `[mpv] loadfile <host>?…` / `[mpv] 首帧 1920x1080 loadfile 后 <ms>ms` / `[yt] err code=<CODE> stderr_tail="…"`（≤300 字） |
+| 超时 | 见 §7；超时一律回对应错误码，不挂死 |
+
+---
+
+## 2. 命令全表（37）
+
+> 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
+
+### A · 探活与设置（4）
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 1 | `yt_probe` | `{}` | `{ ytdlp:{ok,path,version}, mpv:{ok}, kernel:{version,contract}, proxy:{ok,ms} }` | #3 #10 #11 | 设置页打开 / 启动时调用；代理 preflight ≤1s，结果缓存 60s；**4 项出参**（含 kernel、proxy） |
+| 2 | `yt_kernel_info` | `{}` | `{ version, contract, ops: 10, events: 8 }` | — | 只读；设置页「引擎」行与日志首行打它；排障先看它 |
+| 3 | `yt_settings_get` | `{}` | `{ schema_version, shell:{…}, tube:{…} }` | 启动水合 | Phase A 没有 `live` 段（Phase C 才出现）；未知键原样返回 |
+| 4 | `yt_settings_set` | `{ section: "shell" \| "tube", patch: object }` | `{ section: object, rejected: string[] }` | #3 #14 #21 + 设置页全字段 | `patch` **浅合并**一层；未知 / 非法字段**不写**，键名列进 `rejected`（不报错、不崩溃、日志 `[settings] reject <key>`）；写盘后若改了 `proxy` / `ytdlp_path` → 自动复测并 emit `yt-probe-changed`。`section` 仅 `shell` / `tube`（`live` 在 Phase A 回 `rejected:["live"]`） |
+
+**`shell` 段字段（壳层所有，由 `yt_settings_set("shell", …)` 写）**：`skin`（`default|graphite|paper|celadon|indigo`）· `theme`（`light|dark|system`）· `layout`（`native|focus|cinema`）· `app_icon`（`pipe-n|fast-forward|collide|bookmark`）。
+
+**`tube` 段字段**：见 `DATA-MODEL.md` §2（`settings.json`）。
+
+### B · URL 与播放（7）
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 5 | `yt_parse_url` | `{ text: string }` | `{ kind: "video"\|"shorts"\|"live"\|"channel"\|"playlist"\|"unknown", id: string\|null, url: string\|null }` | #12 #13 | 纯本地正则，**不触网**；`unknown` 是正常返回，不是错误 |
+| 6 | `yt_play` | `{ vid?: string, url?: string }` **二选一必填** | `{ started: true }` | #13 #15 | `vid` = 列表已有 11 位 ID，内部拼 `watch?v=` 不再 parse；`url` = 剪贴板/输入框来，先走 `url.rs` 规范化；**两者都缺或都给 → `URL_INVALID`**。主链路见 §3 |
+| 7 | `yt_play_from_clipboard` | `{}` | `{ started: true }` | 菜单 `tube.paste-and-play`（⌘⇧V） | 读剪贴板 → `parse_url` → 命中才播；未命中回 `URL_INVALID`（前端 toast「剪贴板里没有可播放的链接」，不弹 ErrorPanel） |
+| 8 | `yt_stop` | `{}` | `{}` | #17 / 切行前 | `kernel.stop()` + 历史最终写 + `yt-play-state{phase:"stopped"}` |
+| 9 | `yt_set_paused` | `{ paused: boolean }` | `{}` | #17 | 当前无 active load → `ok`（no-op，不报错） |
+| 10 | `yt_seek` | `{ pos: number }`（秒） | `{ applied: boolean }` | #17 跳过片头 / #18 拖动松手 | clamp 到 `[0, duration]`；无 active load → `applied:false`；拖动过程只改前端本地 pos（乐观），松手才发 |
+| 11 | `yt_set_volume` | `{ volume: number }`（0–100） | `{}` | #19 | 写 `tube.volume`（松手时写一次，不随拖动写盘） |
+
+### C · 订阅库（5）
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 12 | `yt_add_source` | `{ url: string }` | `{ source: Source, added: number }` | #4 | `kind` 判：`@handle` / `channel/UC…` / `playlist?list=` / `watch?v=`；非频道/列表 → `URL_INVALID`；单源条目截断 ≤200；超时 20s → `NETWORK`；失败不动旧库；成功 emit `yt-source-updated` |
+| 13 | `yt_refresh_source` | `{ id: string }` | `{ source: Source, new_count: number }` | #8 右键 / #20 | 单源 20s；失败回码（`YTDLP_FAIL_*` / `NETWORK`）**旧数据保留**；成功 emit `yt-source-updated`；并发由前端聚合 ≤3（`#20` 只刷 `last_refresh` > 30min 的源） |
+| 14 | `yt_remove_source` | `{ id: string }` | `{}` | #8 右键 | 删源 + 该源 videos 条目；`history.json` / `favorites.json` 里的 vid **保留** |
+| 15 | `yt_rename_source` | `{ id: string, name: string }` | `{ source: Source }` | #8 右键 | `name` trim 后 ≤80 字符；空串 → `URL_INVALID`（前端已禁空提交） |
+| 16 | `yt_list_videos` | `{ view: "inbox"\|"channel"\|"playlist"\|"all", src?: string, query?: string, filter?: "all"\|"unread", offset?: number=0, limit?: number=50（≤200） }` | `{ total: number, items: Video[] }` | #5 #6 #8 #9 | **纯本地，0 网络**；`inbox` 按 `pub` desc；`playlist` 按 `index` asc；`query` 为本地标题/频道子串过滤；`filter=unread` 只给 `inbox` 用 |
+
+### D · 搜索 / 字幕 / 摘要（3）
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 17 | `yt_search` | `{ q: string }` | `{ items: Video[] }`（≤20） | #12 | 子进程 `yt-dlp "ytsearch20:<q>" --flat-playlist -J`；**硬超时 8s**（超时 → `NETWORK`）；**不落盘**（会话内）；前端 3s 未回只切「搜索中…」态并继续等，**不取消请求** |
+| 18 | `yt_fetch_subs` | `{ vid: string }` | `{ text: string, lang: string }` | v1.5 摘要抽屉 | `--write-auto-subs --skip-download --sub-langs zh-Hans,zh,en`；硬超时 20s；vtt → 纯文本；v1 的 P01 没有入口 |
+| 19 | `yt_ai_summarize` | `{ vid: string }` | `{ text: string }` | v1.5（P01 无入口） | 未配 `tube.ai.base_url` / `model` → **`AI_NOT_CONFIGURED` 且不发任何网络请求**；v1 非流式，流式事件留 v1.1 |
+
+### E · 历史与收藏（6）
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 20 | `yt_history_add` | `{ vid: string, watched_s: number, dur?: number }` | `{}` | 起播即写 + 每 5s + 停播/切行 | 同 `vid` 覆盖（`at` = 当前 UTC 秒）；LRU 1000；`dur` 缺省取 `kernel:loaded.duration` |
+| 21 | `yt_history_list` | `{ offset?: number=0, limit?: number=50 }` | `{ total: number, items: HistoryItem[] }` | #6 | 按 `at` desc；`HistoryItem = { vid, watched_s, dur, at, video?: Video }`（`video` 从 library 关联，gone 也返回；`library` 没有该 vid 时 `video` 缺省，用 `dur` 显示「共 mm:ss」） |
+| 22 | `yt_history_clear` | `{}` | `{}` | 历史视图「清空」 | 前端先图确认；清空后 `total=0` |
+| 23 | `yt_fav_add` | `{ vid: string }` | `{ added: true }` | #22 | 幂等（已存在直接 ok）；LRU 2000；写失败前端回滚星标 |
+| 24 | `yt_fav_remove` | `{ vid: string }` | `{ removed: boolean }` | #22 | 幂等（不存在回 `removed:false`，不报错） |
+| 25 | `yt_fav_list` | `{ offset?: number=0, limit?: number=50 }` | `{ total: number, items: FavItem[] }` | #7 | 按 `added_at` desc；`FavItem = { vid, added_at, video?: Video }` |
+
+### F · 增强层与图标（2）
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 26 | `yt_enhance_get` | `{ vid: string, need?: ("sb"\|"da")[] }`（缺省两者都要） | `{ sb: SkipSegment[], da: { titles: DeArrowTitle[], thumbs: DeArrowThumb[] } }` | 起播旁路 / 「跳过片头」 | **永不报错给 UI**：查缓存 → 过期拉 API（`ureq` 走 `tube.proxy`，连接 2s / 总 4s，不重试）→ 失败回旧值或空；TTL 24h；LRU 2000；默认只发 `sha256(vid)` 前 4 位前缀（`privacy_hash` 关闭才发完整 ID） |
+| 27 | `yt_set_app_icon` | `{ id: "pipe-n"\|"fast-forward"\|"collide"\|"bookmark" }` | `{ ok: boolean, applied: boolean }` | 设置·外观（图标 4 选 1） | 写 `shell.app_icon` → `NSApplication.setApplicationIconImage`；失败**回滚旧值**并 `applied:false`（`ok` 仍 true 表示已写入偏好）；包图标固定 `pipe-n`（ADR-14） |
+
+### G · 账号（8 · v1.1 新增，D-19 标准档）
+
+> 账号域是**可选增强**：所有命令在未登录时都要能走通「未登录」分支，不得让 v1 的无账号路径停摆（D-19 降级路径）。token 只进 Keychain（`DATA-MODEL.md` §2 Keychain 键约定），任何 JSON / 日志 / 事件载荷里都没有 token 明文。所有网络请求经 sidecar（`docs/SIDECAR.md`），不走 Rust 进程直连 YouTube。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 28 | `yt_auth_status` | `{}` | `{ logged_in: boolean, account: { account_id, name, avatar, expires_at } \| null }` | 设置·账号行 | **纯本地**（Keychain 有无 refresh token + `settings.tube.account`），**不触网**；`expires_at` = access token 到期 UTC 秒（refresh 成功后更新）；`logged_in=false` 时 `account:null` |
+| 29 | `yt_auth_login_start` | `{}` | `{ user_code: string, verification_url: string, expires_in: number, interval: number }` | 设置·账号「登录」 | sidecar `POST /auth/device/start`（TV OAuth device flow）；`user_code` 8 位（如 `K4P-9QX2`，展示原样）；`verification_url` 固定 `https://www.google.com/device`；硬超时 10s → `NETWORK`；并发的第二次调用先取消上一次 |
+| 30 | `yt_auth_login_poll` | `{ device_code: string }` | `{ state: "pending"\|"slow_down"\|"success"\|"expired"\|"failed", account?: { account_id, name, avatar } }` | 登录弹层轮询 | 一次调用 = 一轮 sidecar poll（**不阻塞**）；`pending`/`slow_down` 前端按 `interval`（`slow_down` 时 +5s）排下一次；`success` 时写 Keychain + `settings.tube.account` → `POST /session` 热推 sidecar → emit `yt-auth-changed{logged_in}`；`expired`/`failed` 不 emit；超时 10s → `NETWORK` |
+| 31 | `yt_auth_cancel` | `{}` | `{}` | 弹层「取消」 | 丢弃等待中的 device code（内存）；不触网；重复调用 no-op |
+| 32 | `yt_auth_logout` | `{}` | `{}` | 设置·账号「断开账号」 | 删 Keychain 条目 → 清 `settings.tube.account` 五字段 → `POST /session {tokens:null}` → emit `yt-auth-changed{state:"logged_out"}`；**`library.json` / `history.json` / `favorites.json` 一字节不动**；未登录调用也回 ok（幂等） |
+| 33 | `yt_account_import_subs` | `{ limit?: number = 50 }`（1–200） | `{ total: number, added: number, skipped: number }` | 设置·账号「导入订阅」 | sidecar 分页读订阅（最多 `limit` 个频道）→ 映射 `source.kind="channel"`，走 `yt_add_source` 同一合并路径；`added` = 新增源数，`skipped` = 已在库（按规范化 url 去重）；仍受源 ≤200 上限（超出的计入 skipped，不报错）；未登录 → `AUTH_REQUIRED`；超时 20s → `NETWORK` |
+| 34 | `yt_account_set_like` | `{ vid: string, liked: boolean }` | `{ liked: boolean }` | 播放覆盖态「赞」按钮 | sidecar `POST /account/like`；`liked:true` = 点赞 / `false` = 取消；未登录 → `AUTH_REQUIRED`，YouTube 拒（401/403）→ `AUTH_FAILED`；**不动本地 `favorites.json`**（那是本地收藏，两套语义，UI 分开显示）；超时 10s |
+| 35 | `yt_account_add_watch_later` | `{ vid: string }` | `{ added: true }` | 播放覆盖态「稍后看」 | sidecar `POST /account/watch_later`；幂等（已在列表也回 `added:true`）；未登录 → `AUTH_REQUIRED`；超时 10s |
+
+### H · 评论（2 · v1.1 新增，D-19 全套 · 只读）
+
+> 评论是**旁路**：任何评论失败**不得** `yt-error` 事件、不得进 ErrorPanel、不得阻塞播放；错误由抽屉内联显示（「评论加载失败 · 重试」）。匿名可读（不需登录，spike 已验 20 条 871ms）；匿名被 Google 拦时回 `NETWORK`。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 36 | `yt_comments_list` | `{ vid: string, cursor?: string, sort?: "top" \| "new" }`（缺省 `top`） | `{ items: Comment[], cursor: string \| null, total?: string }` | 评论抽屉（P01 补屏，见 `docs/P01-COMMENTS.md`） | sidecar `GET /comments`；**≤20 条/页**；`cursor:null` = 没有更多；每条内嵌 `replies_preview ≤3` 条；`total` = 原样字符串（如 `"2,464,084 条评论"`，可能缺省）；硬超时 8s → `NETWORK`；`vid` 非 11 位 → `URL_INVALID` |
+| 37 | `yt_comments_replies` | `{ vid: string, cid: string, cursor?: string }` | `{ items: Comment[], cursor: string \| null }` | 抽屉·「展开 N 条回复」 | sidecar `GET /comments/replies`；`cid` = 顶层评论 `cid`；≤20 条/页；返回项 `replies_preview` 恒为 `[]`；超时 8s → `NETWORK` |
+
+**`Comment` 结构（snake_case，`web/src/core/types.ts` 镜像）**
+
+```
+{ cid: string, author: string, author_id?: string, avatar?: string,
+  text: string,                      // 纯文本（不渲染 HTML；换行保留）
+  likes: number, pinned: boolean, hearted: boolean,
+  published_at: number,              // UTC 秒；解析不出给 0
+  replies_preview: Comment[] }       // 顶层评论 ≤3 条；回复项恒 []
+```
+
+**账号域 / 评论域硬项**
+1. **token 不进 JSON / 日志 / 事件**：`yt_auth_status` 出参无 token；日志只打 `[yt] auth logged_in name=…`；错误 detail 不得含 token。
+2. **未登录一律 `AUTH_REQUIRED`（不是 `AUTH_FAILED`）**：`AUTH_FAILED` 只表示「有凭据但被拒」（401/403 / refresh 被撤销）。refresh 失败时自动清 Keychain + emit `yt-auth-changed{state:"expired"}`，本条命令回 `AUTH_FAILED`。
+3. **评论不影响播放状态机**：抽屉开关 / 分页 / 失败重试都不发 `yt-play-state`、不写 `history.json`。
+
+---
+
+## 3. 主链路：`yt_play`（域侧编排，报告 v2 §8.4 的落地写法）
+
+```
+前端                          commands.rs / domain::player              nemo-kernel
+ │  yt_play{vid|url}  ───────▶  ① url.rs 规范化 + 白名单（5 域）
+ │  (phase=resolving)          ② 预检：proxy ≤1s（缓存 60s）→ 失败 PROXY_UNREACHABLE
+ │                             ③      yt-dlp 缺失        → YTDLP_MISSING
+ │                             ④ kernel.play(MediaSpec{
+ │                                  url, headers: [],
+ │                                  ytdl: true,                 // 单次 file-local
+ │                                  start_at: 续播秒 | null,
+ │                                  title,
+ │                                  mpv_options: [
+ │                                    ("http-proxy",  "<proxy>"),
+ │                                    ("ytdl-raw-options", "proxy=<proxy>"),         // + extractor-args 按需（防爬）
+ │                                    ("ytdl-format", "<1080 档 | 最佳档，见 domain/player.rs>"),
+ │                                  ]})
+ │                                └▶ mpv loadfile（所有 mpv_options 只对本次 load 生效，stop 时清）
+ │                                           │ kernel:loaded{duration,width,height,vcodec,acodec}
+ │                                           │ kernel:first-frame{ms}（黑帧不计）
+ │  yt-play-state{playing,       ◀──────────┘
+ │    first_frame_ms, media}                   │ kernel:time-pos 4Hz
+ │  yt-time-pos{vid,pos,duration}◀─────────────┘
+ │                              ⑤ 旁路：yt_enhance_get（异步；失败只写日志）
+ │                              ⑥ 历史：起播即写 → 每 5s 覆盖 → 停播/切行最终写
+ │                             ⑦ 15s 无首帧 → kernel.stop() + yt-error{MPV_NO_FIRST_FRAME}
+ │                             ⑧ kernel:load-failed → classify(detail) → yt-error{…}
+```
+
+**三条不可省的硬项**
+1. `http-proxy` 与 `ytdl-raw-options=proxy=<proxy>` **必须同时给**（本机实测：googlevideo 直连 code=000、走代理 code=206；漏一个的症状 = 列表能刷、点开 15s 超时）。**仅 `ytdl=true` 时适用**——`direct` 引擎不经 ytdl_hook（见下），闸门写为「`ytdl=true` 且含 `http-proxy` ⇒ `ytdl-raw-options` 含 `proxy=`」。
+2. `ytdl-raw-options` 的值用**逗号**分隔多个 `k=v`（mpv 语法），值里不允许换行；内核不做语义解析，只做长度/字符白名单校验。
+3. 切行 / 停止 / 重播前必须先 `kernel.stop()`（清 `load_seq`），否则旧 load 的迟到事件会污染新进度条。
+
+### 3.1 双引擎分支（v1.1 · D-19）
+
+`settings.tube.engine` 决定 `yt_play` 走哪条路（默认 `ytdlp`，`direct` 标「实验」）：
+
+| engine | `kernel.play(MediaSpec{…})` | 说明 |
+|---|---|---|
+| `ytdlp`（默认） | 上面 §3 主链路原样：`url = https://www.youtube.com/watch?v=<vid>`，`ytdl: true`，`mpv_options` 含 `http-proxy` + `ytdl-raw-options` + `ytdl-format` | 零变化，v1 无账号路径 |
+| `direct`（实验） | 先 `POST /resolve {vid, engine:"direct"}`（sidecar，≤20s）→ `url = http://127.0.0.1:<port>/s/<token>/stream.m3u8`，`ytdl: false`，`mpv_options` **只给 `http-proxy`**（mpv 取的是本机回环地址，不经代理；sidecar 自己按 `tube.proxy` 出网）；`headers` / `title` / `start_at` 同主链路 | sidecar 已选好流（HLS 主播放列表含 1080p 档）；**不改 `KERNEL-CONTRACT`**（`url` 仍是 http） |
+| `direct` 起播失败 | `/resolve` 失败或 `kernel:load-failed` → 自动 fallback：按 `ytdlp` 路线重试 1 次（`kernel.stop()` 后新车 `play`）；连续 2 次 fallback → 本次会话 `engine` 内存切回 `ytdlp` + toast | 不改 `settings.json`（下次启动仍按用户选择） |
+
+`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 由 sidecar `/resolve` 读 `settings.tube.max_height` 决定档位（sidecar 启动时经 stdin 配置收到，设置变更时 `POST /config` 热更新）。
+
+---
+
+## 4. 错误码（12 条封闭集合）与内核映射
+
+### 4.1 域码表（`web/src/core/errors.ts` + Rust `enum AppError` 双写）
+
+| # | 码 | 触发 | 内核 / 来源 | 类 | 动作枚举 |
+|---|---|---|---|---|---|
+| 1 | `URL_INVALID` | 非白名单域名 / 解析失败 / `yt_play` 入参缺失 | 预检；`MEDIA_BAD_SPEC` | 不可恢复 | — |
+| 2 | `YTDLP_MISSING` | 探测不到 yt-dlp | 预检 | 可恢复 | `open_settings` · `copy_install_cmd` |
+| 3 | `YTDLP_FAIL_BOT` | detail 含 bot / sign-in / 403 | `MEDIA_LOAD_FAILED` 分类；刷新/搜索 stderr | 可恢复 | `copy_upgrade_cmd` · `open_settings` |
+| 4 | `YTDLP_FAIL_UNAVAILABLE` | 私有 / 地区 / 版权 / 已删 / 会员 | 同上 | 不可恢复 | `back` |
+| 5 | `YTDLP_FAIL_UNKNOWN` | 其它（detail 尾 300 字进日志） | 同上 + 兜底 | 可恢复 | `copy_log_path` · `retry` |
+| 6 | `PROXY_UNREACHABLE` | preflight ≤1s 失败；detail 命中代理连接错误 | 预检；`MEDIA_LOAD_FAILED` 分类 | 可恢复 | `open_settings` · `retry` |
+| 7 | `NETWORK` | 超时 / DNS / 拒绝 / 子进程超时 | 子进程；`MEDIA_LOAD_FAILED` 分类 | 可恢复 | `retry` |
+| 8 | `MPV_NO_FIRST_FRAME` | 15s 无首帧 | `MPV_NO_FIRST_FRAME`（透传） | 可恢复 | `retry` · `copy_log_path` |
+| 9 | `MPV_UNAVAILABLE` | 找不到 libmpv（**12-22 新增**） | `KERNEL_UNAVAILABLE` | 不可恢复 | `copy_log_path` · `open_settings` |
+| 10 | `AI_NOT_CONFIGURED` | 未配 BYOK | 域内 | 可恢复 | `open_settings` |
+| 11 | `AUTH_REQUIRED` | 账号域命令被调用但当前未登录（含 refresh token 已不存在） | 域内（Keychain 无条目） | 可恢复 | `open_settings` · `login` |
+| 12 | `AUTH_FAILED` | 有凭据但被拒：refresh 被撤销 / YouTube 账号接口 401·403 | sidecar `/auth/*` `/account/*` | 可恢复 | `login` · `retry` |
+
+动作枚举：`open_settings` · `copy_install_cmd` · `copy_upgrade_cmd` · `copy_log_path` · `retry` · `back` · `login`（v1.1 新增：打开登录弹层）。Rust 只回 `{code, detail?}`，**不填文案、不填动作**——都由 `errors.ts` 的 `CODE → {text, actions}` 表生成。
+
+### 4.2 内核 4 码 → 域码（**唯一映射表**，域代码里只能按此表写）
+
+| 内核码（`KernelError`） | 域码 | 处理规则 |
+|---|---|---|
+| `KERNEL_UNAVAILABLE` | `MPV_UNAVAILABLE` | 直接映射；**v1 不做外部播放器降级**（报告 §3.4「降级为外部播放器」一句作废） |
+| `MEDIA_BAD_SPEC` | `URL_INVALID` | 域自己传错 spec 属 bug：日志先打 `[yt] bug bad-spec detail=…` 再映射 |
+| `MEDIA_LOAD_FAILED` | 用 `classify_stderr(detail)` 分类 → `YTDLP_FAIL_BOT` / `YTDLP_FAIL_UNAVAILABLE` / `PROXY_UNREACHABLE` / `NETWORK` / `YTDLP_FAIL_UNKNOWN` | 播放期 yt-dlp 是 mpv 的 `ytdl_hook` 子进程，Rust 拿不到它的 stderr；**detail 由内核从 mpv 日志取样**（`KERNEL-CONTRACT.md` §6），域用与刷新/搜索**同一个** `classify_stderr()` 分类 |
+| `MPV_NO_FIRST_FRAME` | `MPV_NO_FIRST_FRAME` | 透传（15s 由内核 `load_seq` 机制计时） |
+
+`classify_stderr(detail)` 判定优先级（自上而下，命中即停）：
+1. `bot` / `sign in` / `Sign in to confirm` / `HTTP Error 403` → `YTDLP_FAIL_BOT`
+2. `private` / `unavailable` / `removed` / `members-only` / `not available in your country` / `age` → `YTDLP_FAIL_UNAVAILABLE`
+3. 已配置代理 且 含 `proxy` / `Connection refused` / `Failed to connect` → `PROXY_UNREACHABLE`
+4. `timeout` / `timed out` / `Temporary failure in name resolution` / `Network is unreachable` → `NETWORK`
+5. 其余 → `YTDLP_FAIL_UNKNOWN`
+
+---
+
+## 5. 事件（7 个域事件）
+
+| 事件 | 载荷 | 时机 | 主要消费方 |
+|---|---|---|---|
+| `yt-play-state` | `{ phase: "resolving"\|"playing"\|"paused"\|"stopped", vid: string, title?: string, first_frame_ms?: number, pos?: number, media?: { duration, width, height, vcodec, acodec } }` | 状态机推进（时机见 P01 §02） | nowbar / 行高亮 / store |
+| `yt-time-pos` | `{ vid: string, pos: number, duration: number }` | 播放中 4Hz（**12-22 补入清单**） | nowbar 进度、历史 5s 写 |
+| `yt-error` | `{ code: ErrorCode, detail?: string, action?: Action }` | 任一失败（**评论失败不发**，§2 H） | ErrorPanel / toast；文案查 `errors.ts` |
+| `yt-source-updated` | `{ source: Source, new_count: number }` | 添加 / 刷新完成 | rail 角标、stage 列表、toast |
+| `yt-probe-changed` | `{ ytdlp:{…}, mpv:{ok}, kernel:{version,contract}, proxy:{ok,ms} }` | 设置变更 / 启动复测 | 设置页三灯、rail 底 chip |
+| `yt-skip` | `{ vid: string, category: string, from: number, to: number }` | 刚跳过一段 | SkipToast「已跳过 赞助 12s · 撤销」 |
+| `yt-auth-changed` | `{ state: "logged_out"\|"logged_in"\|"expired", account?: { account_id, name, avatar } }` | 登录成功 / 断开 / refresh 失效（v1.1 新增） | 设置·账号行、播放覆盖态点赞按钮、rail 底 chip |
+
+规则：
+- 事件**只在** `web/src/core/events.ts` 订阅，组件经 store 读状态；
+- 事件载荷加字段 = MINOR，消费方必须忽略未知键；
+- `kernel:*` 是宿主内部桥事件（8 个，见 `KERNEL-CONTRACT.md` §5），**不得**出现在 `events.ts`。
+
+---
+
+## 6. 快捷键与菜单（v1 锁定 7 项，Y9）
+
+| 菜单 id | 键 | 动作 | 生效范围 |
+|---|---|---|---|
+| `tube.search` | `⌘K` | 聚焦搜索胶囊 / 打开 ⌘K 面板（P05） | 全局 |
+| `tube.escape` | `Esc` | 退出全幅播放（回覆盖态）/ 关面板 / 收起 ⌘K | 全局 |
+| `tube.play-pause` | `Space` | `yt_set_paused(!paused)` | 非输入框焦点，且当前有 active load |
+| `tube.seek-back` | `←` | `yt_seek(pos − 10)`（= #17「上一段」） | 播放中 |
+| `tube.seek-fwd` | `→` | `yt_seek(pos + 10)` | 播放中 |
+| `tube.fullscreen` | `F` | 壳层窗口全屏切换（**不进内核契约**） | 全局 |
+| `tube.paste-and-play` | `⌘⇧V` | `yt_play_from_clipboard` | 全局（菜单项声明于 manifest `menus`） |
+
+---
+
+## 7. 超时与并发（口径统一，Y6）
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 代理 preflight | ≤1s；结果缓存 60s（60s 内命中 = 0ms） | P01 §04 |
+| yt-dlp 子进程：`yt_add_source` / `yt_refresh_source` / `yt_fetch_subs` | 硬超时 **20s** | 公约 §3.2 |
+| yt-dlp 子进程：`yt_search` | 硬超时 **8s**；前端 3s 只切 UI 态，**不取消** | 本文（R5 收口） |
+| 播放首帧 | **15s** → `MPV_NO_FIRST_FRAME` + `kernel.stop()` | 内核契约 §6 |
+| 增强层 `yt_enhance_get` | 连接 2s / 总 4s，不重试 | plan §3.9 |
+| 子进程并发 | 刷新 / 添加 **≤3** 源；线程池 N=4；yt-dlp 永不在主线程 | Y6（取代 plan R-07 的 ≤2） |
+| 启动静默刷新 | 只刷 `last_refresh` > 30min 的源，并发 ≤3，不阻塞渲染 | P01-3 |
+| 写盘 | tmp → fsync → rename 原子写；单写者 Rust | 公约 §3.3 |
+| sidecar `/resolve`（direct 起播） | 硬超时 **20s**（超时 → `NETWORK` → 触发 fallback ytdlp） | v1.1 |
+| sidecar `/auth/*` · `/account/*` | 硬超时 **10s** | v1.1 |
+| sidecar `/comments*` | 硬超时 **8s**（超时 → `NETWORK`，抽屉内联失败） | v1.1 |
+
+---
+
+## 8. 变更记录
+
+| 版本 | 日期 | 变更 |
+|---|---|---|
+| v1.0 | 2026-12-22 | 首版冻结（Sean 拍板「按建议全定」，`DECISIONS.md` D-01…D-17）：把 plan §3.8 + 报告 §8.3 + P01 §05 合成唯一清单；27 命令 / 6 事件 / 10 错误码；`yt_play{vid?\|url?}` 二选一；`yt_settings_set(section, patch)`；`yt_probe` 出参 4 项；补 `yt_kernel_info` / `yt_seek` / `yt_fav_*` / `yt_history_list` / `yt-play` 之外的事件 `yt-time-pos` / `yt_play_from_clipboard`；新增 `MPV_UNAVAILABLE`；搜索超时 8s |
+| **v1.1** | 2026-12-22 | D-19 落字（账号域 + 双引擎 + 评论只读）：**+10 命令**（G 账号 8 条 #28–#35、H 评论 2 条 #36–#37）→ **37 命令**；**+1 事件** `yt-auth-changed` → **7 事件**；**+2 错误码** `AUTH_REQUIRED` / `AUTH_FAILED` → **12 码**；+动作枚举 `login`；§3.1 双引擎分支（`engine: ytdlp\|direct`）；§7 加 sidecar 三条超时；配套 `docs/SIDECAR.md`、`docs/P01-COMMENTS.md`、`DATA-MODEL.md` settings.tube 增 `engine` + `account`。**`KERNEL-CONTRACT` 不改** |

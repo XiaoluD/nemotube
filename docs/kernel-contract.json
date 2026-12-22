@@ -1,0 +1,62 @@
+{
+  "schema": "nemo-kernel-contract/1",
+  "contract": "1.0",
+  "revision": 2,
+  "crate_version": "1.0.0",
+  "status": "rc",
+  "owner": "Sean",
+  "updated_at": "2026-12-22",
+  "frozen_after": "M1",
+  "ops": [
+    "play",
+    "stop",
+    "pause",
+    "seek",
+    "set_volume",
+    "set_option",
+    "get_option",
+    "media",
+    "geometry",
+    "pip"
+  ],
+  "events": [
+    "kernel:ready",
+    "kernel:loaded",
+    "kernel:first-frame",
+    "kernel:time-pos",
+    "kernel:paused",
+    "kernel:eof",
+    "kernel:geometry-ack",
+    "kernel:load-failed"
+  ],
+  "errors": [
+    "KERNEL_UNAVAILABLE",
+    "MEDIA_BAD_SPEC",
+    "MEDIA_LOAD_FAILED",
+    "MPV_NO_FIRST_FRAME"
+  ],
+  "media_spec": {
+    "required": ["url", "ytdl"],
+    "optional": ["headers", "mpv_options", "start_at", "title"]
+  },
+  "player_config": ["hwdec", "max_height", "volume", "cache_secs"],
+  "mpv_options_allowlist": [
+    "http-proxy",
+    "ytdl-raw-options",
+    "ytdl-format",
+    "http-header-fields"
+  ],
+  "set_option_allowlist": ["hwdec", "vf", "ytdl-format", "cache-secs"],
+  "limits": {
+    "first_frame_timeout_ms": 15000,
+    "time_pos_hz": 4,
+    "detail_max_chars": 300,
+    "mpv_option_value_max_chars": 2048,
+    "mpv_log_ring_lines": 64
+  },
+  "tombstones": ["render", "fullscreen", "logo", "rect"],
+  "compat": {
+    "consumer_range": "^1.0",
+    "major_parallel_releases": 1
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "shell": {
+    "skin": "default",
+    "theme": "system",
+    "layout": "native",
+    "app_icon": "pipe-n"
+  },
+  "tube": {
+    "proxy": "",
+    "ytdlp_path": "",
+    "max_height": 1080,
+    "volume": 80,
+    "autoplay_next": true,
+    "auto_sub": false,
+    "sub_lang": "zh-Hans,zh,en",
+    "engine": "ytdlp",
+    "account": {
+      "account_id": "",
+      "name": "",
+      "avatar": "",
+      "sync_subs": false,
+      "sync_history": false
+    },
+    "ui": {
+      "view_mode": "list"
+    },
+    "ai": {
+      "base_url": "",
+      "model": "",
+      "api_key_ref": "keychain"
+    },
+    "enhance": {
+      "sponsorblock": {
+        "enabled": true,
+        "privacy_hash": true,
+        "categories": [
+          "sponsor",
+          "selfpromo",
+          "interaction",
+          "intro",
+          "outro",
+          "music_offtopic"
+        ]
+      },
+      "dearrow": {
+        "enabled": true,
+        "titles": true,
+        "thumbs": true
+      }
+    }
+  }
+}

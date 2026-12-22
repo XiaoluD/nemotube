@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "vid": "enhance_demo",
+  "fetched_at": 1734500000,
+  "sb": [
+    {
+      "category": "sponsor",
+      "s": 41.2,
+      "e": 78.0,
+      "uuid": "b1c2d3e4-0000-4000-8000-000000000000",
+      "action": "skip"
+    }
+  ],
+  "da": {
+    "titles": [
+      {
+        "text": "DeArrow 标题示例",
+        "locked": false
+      }
+    ],
+    "thumbs": [
+      {
+        "url": "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=enhance_demo&time=0",
+        "orig": 0.0
+      }
+    ]
+  }
+}

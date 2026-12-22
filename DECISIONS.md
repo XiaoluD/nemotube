@@ -1,0 +1,206 @@
+# NemoTube · 开工决策台账（DECISIONS）
+
+| 项 | 内容 |
+|---|---|
+| 版本 | **v1.2 · 2026-12-22**（v1.0 冻结；12:1x 追加 D-18、D-19；**12:18 D-19 修订 1 = 加评论**；**12:40 D-19 修订 2 = spike 三条全绿**；**13:07 mpv 首帧补验（黑帧发现，SPIKE ⑤）**；**13:11 追加 D-20 = libmpv 交付形态对齐小丑鱼**；**13:2x D-19 修订 3 = 契约正文 v1.1 落字**（§10）） |
+| 拍板人 | **Sean**（2026-12-22，原话：「按建议全定」）—— 对象 = `nemotube-pre-coding-decisions.md` 的 7 条 P0 + 9 条 P1 + 5 条旧账 + 6 条勘误 |
+| 效力 | 本文 + `docs/IPC.md` + `docs/KERNEL-CONTRACT.md` + `docs/DATA-MODEL.md` 四份 = **M0 开工的契约包**；与旧文档冲突以这四份为准 |
+| 落地 | 新建契约包：本文 + `docs/` 4 份契约（IPC / KERNEL-CONTRACT / kernel-contract.json / DATA-MODEL）+ 5 份 fixture；回改 4 份基线文档（§5 清单）；备份在 `.backup/2026-12-22/` |
+| 变更 | 之后改任何一条：加一行「D-xx 修订」+ 版本 +1，并同步落点文件 |
+
+---
+
+## 0. 融合路线（回答「全新 app 还是现在就并进小丑鱼」）
+
+**都不是二选一——既定三阶段（设计报告 v2 A1/A2，本次确认不改）：**
+
+| 阶段 | 时间 | 做什么 | 小丑鱼仓库 |
+|---|---|---|---|
+| **A · 独立成型**（现在 → M0–M4） | 12-22 → 约 3.5 周 | 新建独立仓 `XiaoluD/nemotube`：`crates/nemo-kernel` 1.0 + 契约 + 视频域壳。bundle id `top.wusi321.nemotube`，数据根 `top.wusi321.nemotube/` | **一行不改** |
+| **B · 契约对照验收** | 2027-02 上旬（D3 窗口），1–2 人日 | 小丑鱼把 `src-tauri/src/mpv/*` 换成依赖 `nemo-kernel`；跑现有 181 项闸门 + 真机探针；全绿 = 契约 1.0 等价；可回退到旧 mpv 目录 | 只替换 mpv 模块 |
+| **C · 单壳挂域**（发 Nemo 3.0） | +3–5 人日 | 小丑鱼外壳加域轨道「视频 / 直播」；`yt_*` 并入同一 builder；`tube/` 迁入 `top.wusi321.nemo/tube/`；feature flag 可隐藏视频域 | 加域，不改现有 |
+
+**为什么现在不并进去**：小丑鱼是 52.5k 行 / 181 道闸门 / 月 359 commit 的活产品，三套前端栈、bus factor=1；今天往里塞第二个域，等于把「上线中」和「从 0 到 1」两件事绑同一个发布节奏，任何一边出事两边停。Phase A 只共享两样东西（Day Glass tokens 只读拷贝 + 内核契约），把耦合压到 Phase B/C 两个可停可回退的小窗口里。**Phase C 的形态已锁**：一个 Nemo、一个 `.app`、一个 bundle id（`top.wusi321.nemo`）、一个进程、两个域——所以 Phase A 的每个命名（`yt_` / `tube.*` / `tube/`）都是按「要搬进 Nemo」设计的，不会返工。
+
+---
+
+## 1. P0 · 契约阻断项（7 条，已落字）
+
+| 决策 | 决定 | 落点 |
+|---|---|---|
+| **D-01**（R1）内核事件数 | 定 **8 事件**，补 `kernel:load-failed { code, detail }`；所有「7 事件」作废 | `KERNEL-CONTRACT.md` §5、`kernel-contract.json` `events`(8)、报告 v2 全文 4 处已改 |
+| **D-02**（R2）代理 / ytdl 参数进内核 | `MediaSpec` 增 `mpv_options: Vec<(String,String)>`，白名单锁 4 个 key（`http-proxy` / `ytdl-raw-options` / `ytdl-format` / `http-header-fields`），**只对本次 load 生效**，`stop` 清；`set_option` 白名单独立（`hwdec` / `vf` / `ytdl-format` / `cache-secs`） | `KERNEL-CONTRACT.md` §2 §4、报告 §3.2/§3.3 已改、`IPC.md` §3 给了完整 MediaSpec 样例 |
+| **D-03**（R3）错误码 10 条 + 映射 + detail | 新增第 10 条 **`MPV_UNAVAILABLE`**（对应 `KERNEL_UNAVAILABLE`；**v1 不做外部播放器降级**）；`MEDIA_BAD_SPEC → URL_INVALID`；`MEDIA_LOAD_FAILED → classify_stderr(detail)`；`MPV_NO_FIRST_FRAME` 透传；**detail = 内核从 mpv 日志环形缓冲取 `[ytdl_hook]` / `ERROR:` / `end-file` 行尾 ≤300 字、脱敏、换行换 ⏎** | `IPC.md` §4.1 §4.2、`KERNEL-CONTRACT.md` §6、公约 §4.1、P01 §07、报告 §3.4 均已改 |
+| **D-04**（R4）`yt_play` 入参 | `yt_play { vid?: string, url?: string }` **二选一必填**（都缺 / 都给 → `URL_INVALID`）；`vid` 直接拼 `watch?v=`，`url` 走 `url.rs` 规范化 | `IPC.md` 命令 #6、报告 §8.4 已改 |
+| **D-05**（R5）IPC 唯一清单 | 新建 `docs/IPC.md` v1.0 冻结为唯一真值：**27 命令 / 6 域事件 / 10 错误码**；公约 §3.2 改指向它；plan §3.8 标注「已被取代」；`yt_probe` 出参定 **4 项**（含 `kernel`、`proxy`）；补 `yt_kernel_info` / `yt_seek` / `yt_fav_add|remove|list` / `yt_history_list` / `yt_play_from_clipboard` / 事件 `yt-time-pos`；**`yt_search` 硬超时 8s**（前端 3s 只切 UI 态、不取消） | `docs/IPC.md`、公约 §3.2、plan §3.8 |
+| **D-06**（R6）数据模型 | ① 新增独立 **`favorites.json`**（`vid` + `added_at`，LRU 2000，登记进公约 §3.5）；② `library.json` 字段冻结：Video 补 `unread` / `gone` / `view_count` / `index` / `live`，Source 补 `last_error`，未读**不落盘**由 videos 聚合；③ settings Phase A 就写 **`{schema_version, shell, tube}`** 分段（`live` 段 Phase C 才出现）；④ **`yt_settings_set { section, patch }`**（浅合并，未知字段进 `rejected[]` 不报错），`shell.skin/theme/layout/app_icon` 走它；`yt_set_app_icon` 保留为「写偏好 + 立即应用 Dock 图标」的命令 | `docs/DATA-MODEL.md`、`docs/fixtures/*.json`（5 份）、公约 §3.1 §3.5、IPC.md #3 #4 #27 |
+| **D-07**（R7）M1 的壳 | M1 **直接搭 P01 五区壳**（vrail 直播域置灰 / rail 空态 / topbar / stage 输入框+播放覆盖态 / nowbar 60px），M2 只往里填数据，不重写布局与 store | `DECISIONS` 本文；M1 退出条件补一句「壳 = P01 五区」 |
+
+---
+
+## 2. P1 · 开工前顺手定（9 条，已落字）
+
+| 决策 | 决定 | 落点 |
+|---|---|---|
+| **D-08**（Y1）皮肤口径 | **原样 vendor** 小丑鱼 Day Glass v1.2 tokens：5 皮肤（default / graphite / paper / celadon / indigo）× 2 明暗 + vrail 肤/亮按钮；**不重设品牌色**（要自有品牌色另立设计任务）；P09 当验收页 | `DATA-MODEL.md` §2 `shell.skin`；报告 §7 口径为准（交接 §6「取体系重设值」一句作废） |
+| **D-09**（Y2）视图集合 | 以 P01 rail 为准：`manifest.views = ["inbox","history","favorites","search","settings"]`；频道 / 播放列表是 inbox 的过滤态（`yt_list_videos.view=channel\|playlist`）不单列视图；**订阅墙（P02）与「按天分组」→ backlog** | 报告 §5 收件箱一条已改为 backlog；manifest 示例待 M1 按此写 |
+| **D-10**（Y3）其余 6 视图逻辑 | M2 开工前补一份同规格《P01 之外 6 视图页面逻辑》（历史 / 收藏 / 频道 / 播放列表 / 搜索 / 设置，每视图 1 页）；**M1 不做这 6 个视图**，不受阻 | 待办（M1 期间产出） |
+| **D-11**（Y4）P01 的 7 处「推断」 | **全部按默认接受**：① 无播放时 nowbar 保留最后一条（显示「看到 mm:ss」）② 历史落盘 = 起播即写 + 每 5s 覆盖 + 停播/切行最终写 ③ 播放列表源不计未读（`unread` 恒 false）④ 网格 = 同一行数据卡片化（`ui.view_mode=grid`）⑤ 上一段 = `seek(pos−10)` ⑥ 未读 = first-frame 才置已读 ⑦ `view_count` 缺失整段隐藏不显示假数 | `DATA-MODEL.md` §3 §4；`IPC.md` §6；`DECISIONS` 本文 |
+| **D-12**（Y5）FR-12 / FR-13 | 直播视频（`watch?v=` 的 live）走 yt-dlp 天然能播，不算新需求；**`.m3u8` 直链 + `nemotube://` 深链 → backlog，v1 不做**（剪贴板识别已进 P01 #13 保留） | backlog |
+| **D-13**（Y6）并发口径 | 统一 **≤3**（刷新 / 添加子进程并发）；`yt_search` 硬超时 8s、其余子进程 20s；G2「单源刷新 ≤8s」按 P50 目标理解（硬超时仍 20s） | `IPC.md` §7；plan R-07「≤2」作废 |
+| **D-14**（Y7）首启向导三问 | **保留**（语言 / 代理(占位) / 画质上限 1080p）；排期放 M1 设置页做完之后顺手做（设置页已有同字段，向导只写同一批 key：`tube.max_height` / `tube.proxy`），M1 若超时则挪 M2 第一件，不砍 | M1 待办 |
+| **D-15**（Y8）悬停预解析 spike | **默认不做**；进 v1 的门槛预先写死：实测首帧 **P50 ≤ 2.5s** 才进，否则记 backlog；M2 起用小丑鱼真机探针只读试跑一次（R-02 既有缓解） | backlog + M2 测点 |
+| **D-16**（Y9）快捷键 | 锁 **7 项**（6 个键位：「←→」算一项）：`⌘K` 搜索 · `Esc` 退出覆盖/关面板 · `Space` 暂停 · `← / →` seek ∓10s · `F` 全屏 · `⌘⇧V` 粘贴并播（菜单 id 前缀 `tube.`） | `IPC.md` §6 |
+
+**边界补一条（D-17）**：`yt_add_source` 源数达上限 200 时回 `YTDLP_FAIL_UNKNOWN` + `detail:"limit: sources<=200"`，前端 `errors.ts` 对 `limit:` 前缀特判文案；**10 条封闭码表不动**（真有人撞上再走 ADR 加 `LIMIT_EXCEEDED`）。videos 达 20000 时先丢最老 `gone`，无空位则只更新不新增（日志 `[yt] limit videos<=20000`）。
+
+---
+
+## 3. 旧账确认（5 条）
+
+| 项 | 结论 |
+|---|---|
+| 公约 §8 Q1 错误码 | **10 条**（9 + `MPV_UNAVAILABLE`）；`YtdlpUnknown` 定名 `YTDLP_FAIL_UNKNOWN`；plan ADR-08「7 个」作废已改 |
+| 公约 §8 Q2 版本字段 | **`schema_version`**（`version` 作废） |
+| 公约 §8 Q3 命名 | JSON 与 TS 镜像同用 **snake_case** |
+| 公约 §8 Q4 类型对齐 | v1 **手写 TS 镜像 + 5 份 golden fixture + 双向断言**；`tauri-specta` 留 v1.1 |
+| 交接 §7 P2 tokens | **沿用 v1.2 原样 vendor**（配合 D-08） |
+
+**另补 3 项**（交接 §7 剩项 + 报告空缺）：① 主骨架 **P01 不换**；② 内核契约最小交付 = **`nemo-kernel/1.0`**（M1 产出并冻结，r2 已备好）；③ **契约 owner = Sean**，契约变更走 ADR（已写进 `KERNEL-CONTRACT.md` 头部）。
+
+---
+
+## 4. 文档勘误（6 条已回改）
+
+| # | 文档 | 改了什么 | 状态 |
+|---|---|---|---|
+| E1 | `P01-页面逻辑与YouTube交互.html` | 「19 个控件」→ **22**（左目录 + §05 标题）；§07 标题 / KPI / 目录「9 码」→ **10 码**，表内补 `MPV_UNAVAILABLE` 一行 | ✅ |
+| E2 | `youtube-app-project-plan.md` §3.7 | 数据目录 `top.wusi321.tubefish` → **`top.wusi321.nemotube`**（并注 Phase C 迁 `top.wusi321.nemo/tube/`） | ✅ |
+| E3 | 同上 §NFR 安全行 + §6.4.4 | 输入白名单统一 **5 域**（youtube.com / www / m / youtu.be / music.youtube.com），`googlevideo.com` 只作载流不作输入（§6.4.1 代码骨架本来就对，未动）；错误码表补 `YTDLP_FAIL_UNKNOWN` / `MPV_UNAVAILABLE` / `AI_NOT_CONFIGURED` 三行 | ✅ |
+| E4 | 同上 ADR-08 + §3.8 | ADR-08 改「**10 个**」；§3.8 头部加警告：**已被 `docs/IPC.md` 取代**（表留存档）；文档版本升 v1.2.1 记勘误 | ✅ |
+| E5 | `NemoTube-整体设计报告-v2.html` §9 G5 | `b-vendor-fresh`（小丑鱼 web-next 机制）→ **`tokens-source.test.js`（tokens.css 来源 hash）+ `kernel-contract.test.js`（JSON ↔ crate 常量）** | ✅ |
+| E6 | 同上 §5 收件箱 | 「按天分组（可关）」删去 → 标 backlog（Y2） | ✅ |
+| E7（附带） | 报告 v2 全文 | 「7 事件 / events 7」→ **8**（4 处）；「4 错误码」表内 `KERNEL_UNAVAILABLE` 说明、`MEDIA_BAD_SPEC`、`MEDIA_LOAD_FAILED` 行按 D-03 改；`MediaSpec` 代码块加 `mpv_options`；`yt_play` 行、错误码 9→10、M1 退出条件「9 个错误码」→10、§8.3 标签改「唯一清单见 docs/IPC.md」、§3.3 play 行注 `mpv_options` | ✅ |
+| E8（附带） | `nemotube-dev-contract.md` | §3.1 数据文件加 `favorites.json`；§3.2 指向 `docs/IPC.md`；§3.3 版本字段拍板；§3.5 登记 `favorites.json`；§4.1 加 `MPV_UNAVAILABLE` + 注释改 10 条；§8 表尾注「已全部拍板」 | ✅ |
+
+---
+
+## 5. 本次落地清单（文件级）
+
+**新建（契约包，M0 建仓后原样进 `docs/`）**
+
+```
+nemotube/DECISIONS.md                ← 本文
+nemotube/docs/IPC.md                 ← 27 命令 / 6 事件 / 10 码（唯一真值）
+nemotube/docs/KERNEL-CONTRACT.md     ← 内核契约 r2（10 op / 8 事件 / 4 码 / mpv_options / detail 规则）
+nemotube/docs/kernel-contract.json   ← 机器真值（G3 四方比对的 JSON 一侧）
+nemotube/docs/DATA-MODEL.md          ← 落盘字段表（settings / library / history / favorites / enhance）
+nemotube/docs/fixtures/{settings,library,history,favorites,enhance}.json  ← golden fixture
+```
+
+**回改（已先备份到 `.backup/2026-12-22/`）**
+
+| 文件 | 原路径 |
+|---|---|
+| `NemoTube-整体设计报告-v2.html` | `/Users/sean/WorkBuddy/2026-12-21-18-19-18/` |
+| `P01-页面逻辑与YouTube交互.html` | `/Users/sean/WorkBuddy/2026-12-21-18-19-18/` |
+| `youtube-app-project-plan.md` | `/Users/sean/WorkBuddy/spaces/2026_12_16_00-29-36/` |
+| `nemotube-dev-contract.md` | 本工作区根 |
+
+**一键回退**（把 4 个基线文件还原到 12-22 11:17 之前）：
+
+```bash
+B=/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-07/.backup/2026-12-22
+cp "$B/NemoTube-整体设计报告-v2.html" "/Users/sean/WorkBuddy/2026-12-21-18-19-18/"
+cp "$B/P01-页面逻辑与YouTube交互.html" "/Users/sean/WorkBuddy/2026-12-21-18-19-18/"
+cp "$B/youtube-app-project-plan.md" "/Users/sean/WorkBuddy/spaces/2026_12_16_00-29-36/"
+cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-07/"
+# 新建的 nemotube/ 契约包可直接删：rm -rf /Users/sean/WorkBuddy/spaces/2026_12_18_11-00-07/nemotube
+```
+
+---
+
+## 6. 留给后面的事（不是未决，是排期）
+
+| 事项 | 时点 | 说明 |
+|---|---|---|
+| M0 发令（12 步第 0 天清单，见报告 §12） | 拍板后即可 | 先 `cargo check -p nemo-kernel` 绿 + G3 会红 + 真机首帧日志三条 |
+| P01 之外 6 视图页面逻辑 | M2 开工前（D-10） | 历史 / 收藏 / 频道 / 播放列表 / 搜索 / 设置 |
+| 首启向导三问 | M1 设置页完成后（D-14） | 写同一批 key |
+| backlog | — | 按天分组 · P02 订阅墙 · `.m3u8` 直链 · `nemotube://` 深链 · 悬停预解析（门槛 P50 ≤2.5s）· tauri-specta · `LIMIT_EXCEEDED` 码 · 自有品牌色 |
+
+---
+
+## 7. 参考对象：MyDouyin（2026-12-22 追加 · D-18）
+
+| 项 | 决定 |
+|---|---|
+| **D-18** | `margbug01/MyDouyin` @`0571090`（Apache-2.0）列为 NemoTube 的**重要参考对象**；**Phase A 保持独立性**：技术栈不动（Tauri + React + libmpv + yt-dlp）、不并入其代码、不改任何冻结契约。路线维持 O0（只抄点子 / 工程治理 / 协议知识），**O1 Go 侧车不进主线**（要动 `KERNEL-CONTRACT` 才另开 ADR + spike）。评估与可抄清单见 `docs/BORROW-MYDOUYIN.md` |
+
+**「参考」的边界（能用 / 不能用）**
+
+| 维度 | 怎么用 |
+|---|---|
+| 可拿 | 产品点子（章节抽屉 / 多音轨 / 双语字幕 / `?` 快捷键 / CLI 控播 / 响度均衡 → v1.5 或 backlog）；工程治理（`DESIGN_INVARIANTS` 硬规则、`diff-guard` 式门禁、回归测试编号、实测基准、一模式一指南）；协议知识（SABR / InnerTube / BotGuard / TV OAuth 端点与常量，若将来做 O1 时省掉逆向） |
+| 不可拿 | 代码（Go + MyGo + AVFoundation/MF ≠ Rust + Tauri + libmpv，且它无 `schema_version`）；数据模型（已冻结 `DATA-MODEL.md`）；账号体系（v1 仍按 NG2 不做） |
+| 触发重评的条件 | 若将来 v1.5+ 要「登录 / 点赞 / 稍后看 / 订阅同步」→ 先按 `BORROW-MYDOUYIN.md` §5 的 0.5 天 spike 验 O1（Go 侧车直连 Today）是否成立，再提 ADR 改 `KERNEL-CONTRACT`；此前不预写任何 O1 代码 |
+
+---
+
+## 8. 范围变更：账户体系 + 双引擎对比（2026-12-22 12:1x · D-19）
+
+> 触发：Sean 12:03「肯定还是要账户体系的，这样子体验不会拉跨」→ 12:1x「2 和 3 都做一套，我对比看一下」→ **12:18「做 B 吧」**（全套边界 = 取流 + 评论）。**NG2「账号登录」解禁**；排期定在 **v1 内、M2.5**。
+> 修订：**D-19 修订 1（12:18）** —— 全套边界由「仅取流」扩为「取流 + 评论（只读）」；直播聊天 / 直播直连 / 写评论仍不做。
+
+| 项 | 决定 |
+|---|---|
+| **D-19** | v1 内交付 **账号域（标准档：读写）** + **双引擎对比（全套的取流部分）**；以**同一个 App 的引擎开关**交付：`settings.tube.engine: "ytdlp" \| "direct"`（默认 `ytdlp`，direct 标「实验」）。**不写两个 App**——对比要公平只能同 UI / 同库 / 同 data 根 |
+| 档位口径 | **标准档** = TV OAuth device flow + InnerTube 读写（订阅列表导入 / 稍后观看当源 / 点赞读写 / 加稍后看 / 观看历史可选同步，默认关）；播放仍 yt-dlp + mpv。**全套** = 标准档 + 直连取流（SABR → 本地 HTTP → mpv）+ **评论面板（只读：顶层评论 + 回复展开 / 分页 / 按热度或最新，可复制；不点赞不回复不写）**；**直播聊天 / 直播直连播放不做**（v1.5 / backlog） |
+| spike 门槛（0.5d，先跑） | ① device flow 今天能拿 token 且能刷新；② token 能读订阅列表 / 稍后观看 / 点赞；③ SABR 直连能拿流并让 mpv 出首帧（经 7890）。①② 通 → M2.5 开工；③ 通 → M3.5 开工；③ 红 → 全套不做，只交标准档 |
+| 排期 | M2.5 账号域（0.5d spike + 4–5d）→ M3.5 直连引擎（3–4d）→ **M3.6 评论面板（1.5–2d：sidecar 调 `Comments()` + 2 条 IPC + 播放页右侧评论抽屉，复用 P07 右栏位）** → M4 发布。**总工期 16.5 → ~26 人日（3.5 周 → ~5.5 周含缓冲）** |
+| 对比指标（写进 `docs/ENGINE-AB.md`） | 首帧 P50 / P90、起播失败率（同一批 20 条视频）、可选档位（1080p / avc1 / opus）、seek 松手到画面 ms、被 bot 拦次数 / 24h、内存常驻、CPU 峰值、安装包增量；结论按数据判，不按体感 |
+| 契约增量（v1.0 → **v1.1**，spike 绿后落字） | `IPC.md`：+账号域命令约 7–8 条（`yt_auth_*` / `yt_account_*`）+ **评论 2 条（① `yt_comments_list { vid, cursor? }` → `{ items, cursor? }` 顶层评论，游标分页 ≤20/页、每条内嵌 `replies_preview ≤3`；② `yt_comments_replies { vid, cid, cursor? }` → `{ items, cursor? }` 展开回复）** + 错误码 10 → **12**（`AUTH_REQUIRED`、`AUTH_FAILED`）+ 1 事件 `yt-auth-changed`；`DATA-MODEL.md`：settings.tube 增 `engine` / `account`（`account_id` / `name` / `avatar` / `sync_subs` / `sync_history`），token 只进 Keychain 不落盘；新增 `docs/SIDECAR.md`（进程契约：启动/端口/健康/退出）；**`KERNEL-CONTRACT.md` 不改**（direct 引擎 = `MediaSpec.url` 填 `http://127.0.0.1:<port>/…`，已符合 http(s)） |
+| 回改基线的时间点 | **不现在改**：报告 v2 / P01 / plan 的 NG2、里程碑、工期在 spike 绿（或红）后再一次性回改，避免改两遍。**P01 需补一屏**：评论抽屉（只读）页面逻辑，随 v1.1 一并出；抽屉形态复用 P07 右栏（播放中覆盖 stage 右侧，不打断播放） |
+| 降级路径（必须保留） | 账号域是可选增强：TV 凭据哪天收紧 → 断开账号即退回「手动加源」现状；direct 引擎起播失败 → 自动 fallback yt-dlp 重试一次，连续 2 次则本次会话切回 ytdlp 并 toast。**v1 无账号路径必须一直可跑** |
+| **spike 结果（12:40，三条全绿）** | ① device flow：8 位码 → 登录成功（`Sean Wu` / `@seanwu3543`）；清空 access 后再读仍成功（refresh 生效，新 `expiresAt` 次日）。② 读：订阅 **205 个频道** / 稍后看 15 / 点赞 15 / 历史 15。③ SABR：`Watch` 0.7–1.2s、HLS 代理 0.35–1.6s 就绪、ffmpeg 解 1920×1080 首帧 0.19s、4/4 视频 1080p、84MB 全量 14.5s。附加：评论 20 条/页 871ms、回复展开 152ms。**详见 `docs/SPIKE-2026-12-22.md`** |
+| **spike 带来的 3 个改动** | ① **不用隐藏 WebView**：解 `n` 用纯 Go `moejs`，poToken 今日**不需要**（不签名直接 403 → 只解 `n` 就通）→ R-09 降级为「YouTube 哪天强制 poToken 才启用」；② **匿名也能直连**（全新 profile 无登录同样 1080p），登录只影响账号数据不影响取流；③ **mpv 未实测**（本机没装，未擅自装），用 ffmpeg 解首帧代替；`MediaSpec.url` 直接填 `http://127.0.0.1:<port>/s/<token>/stream.m3u8`，**`KERNEL-CONTRACT` 仍不改** |
+
+**新增风险（入 plan 风险表）**：R-08 TV 客户端凭据被 YouTube 收紧（中 / 高）→ 缓解：账号域完全可断开 + 数据全落本地 library；R-09 隐藏 WebView 跑 BotGuard 在 Tauri 侧需额外窗口生命周期（中 / 中）→ spike 里验；R-10 双引擎并存增加包体与测试面（10–20MB sidecar + 两套集成用例）→ 引擎开关只在设置页，默认 ytdlp；R-11 评论接口需登录态或触发 Google sorry wall（中 / 中）→ 走 sidecar 时匿名/登录各验一次，失败回 `NETWORK` + 面板内联「评论加载失败 · 重试」，不阻塞播放（评论是旁路，永不进 ErrorPanel）。
+
+---
+
+## 9. 播放内核交付形态：对齐小丑鱼（2026-12-22 13:1x · D-20）
+
+> 触发：13:06「那就选 A」→ 13:07 借小丑鱼 app 内嵌 libmpv 实测首帧（`docs/SPIKE-2026-12-22.md` ⑤）→ 13:11「那就按这个来，尽量匹配小丑鱼」。
+
+| 项 | 决定 |
+|---|---|
+| **D-20** | NemoTube 的 libmpv **交付/加载形态照抄小丑鱼 2.1.4**：app 自带 `Contents/Frameworks/libmpv.2.dylib` + 49 个依赖 dylib（64 MB；FFmpeg 8 系 `libavcodec 63.24.100` / libass / libplacebo / luajit / mujs / dav1d…，依赖写成 `@executable_path/../Frameworks/<name>.dylib`）；Rust 内核 `dlopen`，不静态链接；**开发机不装 brew mpv** |
+| 探测顺序（内核 `ffi.rs`） | 与 Nemo 一致（strings 实证）：app 内 `lib/libmpv.dylib` → `Frameworks/libmpv.dylib` → `Frameworks/libmpv.2.dylib` → `~/.nemo/mpv/` → `/opt/homebrew/lib/libmpv.dylib` → `/usr/local/lib/libmpv.dylib`；全找不到 → `KERNEL_UNAVAILABLE`（域映射 `MPV_UNAVAILABLE`）。Phase A 内核从 Nemo `mpv/` 原样移植 → 候选路径照抄（`~/.nemo/mpv` 保留作 fallback），Phase C 归位 |
+| 版本钉死 | 以 Nemo 2.1.4 打包的为准：**client api 2.6**（`libmpv.2.dylib`）；13:07 实测 dlopen / initialize / loadfile 全通。打包时固定同版本，不跟 brew 漂移 |
+| **首帧口径（新增硬点）** | 实测第 1 帧是**纯黑帧**（YMIN=YAVG=YMAX=16，`vo=image` 落 PNG 21.5KB 全黑），第 2 帧才有画面（YAVG 94.6）→ `kernel:first-frame { ms }` 必须「黑帧不计」：**不能拿 `time-pos` 首现（17–34ms）当首帧**，要等首个非黑帧（实测 `vo=null --frames=2` END_FILE **125–274ms**） |
+| 开发期取证 | 不装任何东西：探针已进仓 `nemotube/spikes/libmpv-probe/probe.c`（100 行 C：dlopen → mpv_create → loadfile → 等事件）；运行需 `/tmp/libmpv-probe/{MacOS/probe, Frameworks/}` 目录同构（`@executable_path` 解析），步骤见 SPIKE ⑤ 复现命令 |
+| 留给 M1 | 渲染上屏（`mpv_render_context_create` + OpenGL/Metal，同小丑鱼 `gl.rs / view.rs` 路径）、hwdec、seek、暂停恢复；第二例视频因 429 未补 |
+
+**`KERNEL-CONTRACT.md` 不动**（接口 10 op / 8 事件 / 4 错误码 / `MediaSpec` 6 字段不变；D-20 是内核实现与打包侧的形态约束，不改契约面）。
+
+---
+
+## 10. 契约 v1.1 落字（2026-12-22 13:2x · D-19 修订 3）
+
+> 触发：13:15「你直接做吧，最后再来和我确定不确定项目。开始干活吧。」—— D-19 决议的「v1.1 待落字」直接执行，不再另问。
+
+| 项 | 落字结果 | 落点 |
+|---|---|---|
+| IPC 规模 | **37 命令**（v1.0 的 27 + G 账号 8 条 #28–#35 + H 评论 2 条 #36–#37）· **7 域事件**（+ `yt-auth-changed`）· **12 错误码**（+ `AUTH_REQUIRED` / `AUTH_FAILED`）· 动作枚举 + `login` | `docs/IPC.md` v1.1 |
+| 账号域 8 命令 | `yt_auth_status` / `yt_auth_login_start` / `yt_auth_login_poll{device_code}` / `yt_auth_cancel` / `yt_auth_logout` / `yt_account_import_subs` / `yt_account_set_like` / `yt_account_add_watch_later` | `docs/IPC.md` §2 G |
+| 评论 2 命令 | `yt_comments_list{vid,cursor?,sort?}` → `{items,cursor,total?}`；`yt_comments_replies{vid,cid,cursor?}`；`Comment` 结构 9 字段（含 `replies_preview ≤3`）；**旁路：失败不发 `yt-error`** | `docs/IPC.md` §2 H、`docs/P01-COMMENTS.md` |
+| 双引擎 | `settings.tube.engine: "ytdlp" \| "direct"`（默认 ytdlp）；`direct` = `/resolve` → `MediaSpec{url: 127.0.0.1 m3u8, ytdl:false}`，失败自动 fallback 一次、连续 2 次本会话切回（不改盘） | `docs/IPC.md` §3.1 |
+| 数据模型 | `settings.tube` + `engine` + `account{account_id,name,avatar,sync_subs,sync_history}`；**Keychain 键约定**（service `top.wusi321.nemotube.youtube` / account `oauth`）；fixture settings.json 同步 | `docs/DATA-MODEL.md` v1.1、`docs/fixtures/settings.json` |
+| Sidecar 契约 | 新建：stdin 首行配置（`auth`/`proxy`/`max_height`/`tokens`）· stdout 首行 `{port,version,contract}` · 仅 `127.0.0.1` · 13 条路由 · 错误映射 · 生命周期（崩溃重拉 ≤3 次/5min） | `docs/SIDECAR.md` v1 |
+| 不改 | `docs/KERNEL-CONTRACT.md` / `kernel-contract.json` **零改动**（direct 仍符合 `MediaSpec.url` http(s)） | — |
+| 口径修正 | D-18 表里「账号体系（v1 仍按 NG2 不做）」**以 D-19 为准**（NG2 已解禁） | 本文 §7 那张表作历史留存 |
+
+---
+
+*本文随 2026-12-22 拍板生效；M0 建仓时与 `docs/*` 一起提交，作为第一批 commit。*

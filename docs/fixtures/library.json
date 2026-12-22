@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "updated_at": 1734503600,
+  "sources": [
+    {
+      "id": "src_01J9Z3K7QK8V2M4T6R8W0X2Y4Z",
+      "kind": "channel",
+      "url": "https://www.youtube.com/@veritasium",
+      "name": "Veritasium",
+      "avatar": "thumbs/av_src_01J9Z3K7QK8V2M4T6R8W0X2Y4Z.jpg",
+      "added_at": 1734500000,
+      "last_refresh": 1734503600,
+      "last_error": null
+    }
+  ],
+  "videos": {
+    "dQw4w9WgXcQ": {
+      "vid": "dQw4w9WgXcQ",
+      "src": "src_01J9Z3K7QK8V2M4T6R8W0X2Y4Z",
+      "title": "为什么光纤能装下整个互联网",
+      "channel": "Veritasium",
+      "dur": 756,
+      "pub": 1734400000,
+      "thumb": "thumbs/dQw4w9WgXcQ.jpg",
+      "live": false,
+      "index": 0,
+      "view_count": 81000,
+      "unread": true,
+      "gone": false
+    }
+  }
+}
