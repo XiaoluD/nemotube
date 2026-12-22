@@ -3,6 +3,7 @@
 > 评估日期 2026-12-22 · 对象 `margbug01/MyDouyin` @ `0571090`（Desktop v0.3.32 / Mobile v0.4.11，2026-12-22 发版）· Apache-2.0 · Go 1.27.3 + MyGo（自研 UI 框架）
 > 一句话：**代码不能复制粘贴（栈不同），但「YouTube 协议层」整块可以白拿（Go 侧车 / 移植）；产品点子和工程规范零成本照抄。**
 > **状态：重要参考对象（2026-12-22，DECISIONS D-18）· Phase A 保持独立：不改栈、不并入代码、不改契约；路线 O0。**
+> **2026-12-22 13:3x 更新（D-21）**：O1（Go sidecar）**不采纳**——直连引擎改为 **Rust 重写**（进程内 `crates/nemo-yt`，无 Go、无 sidecar；结论与评估见 `DECISIONS.md` §11、模块契约见 `docs/ENGINE.md`）。本文 §0–§10 的参考清单仍有效，凡涉及「Go 侧车 / O1 / 4–6 周」的段落作历史留存；O2 的工期与「要改内核契约」两条已被 D-21 更正。
 
 ## 0. 先纠一个预期：「省代码」不是它的价值
 
@@ -39,6 +40,8 @@ NemoTube 现方案里，YouTube 取流本来就是外包给 `yt-dlp` 的，我�
 | **O1 · Go 侧车** | 保留 Tauri / libmpv；sidecar（`yt` + `sabr`）解析后本地 HTTP 输出 muxed fMP4 / TS 喂 mpv；yt-dlp 降级为兜底 | 5–8 人日 + sidecar 二进制（约 10–20 MB，arm64+amd64 两份） | **KERNEL-CONTRACT 不改**（`MediaSpec.url` 填 `http://127.0.0.1:PORT/…` 即可）；IPC 不改；错误码复用 `MEDIA_LOAD_FAILED`；要新增 `docs/SIDECAR.md` | ① BotGuard 要在 Tauri 的 WKWebView 里跑（隐藏窗口 + 注入），最不确定 ② mpv 拖进度要 sidecar 支持 Range（需重新规划 SABR plan） ③ 长期跟 YouTube 对抗（人家日更发版） |
 | **O2 · 重写成 Rust** | 把 sabr / yt 逻辑译成 Rust | 4–6 周 + 持续维护 | 内核契约要改（新增 stream 产出层） | 不推荐：等于重写一遍协议逆向 |
 | **O3 · 换栈 fork MyDouyin** | 直接 fork，删掉其余九个模式，UI 按 P01 重做 | 重来 | 全部契约作废（Tauri / libmpv / IPC / DATA-MODEL / P01） | 不推荐：MyGo 自研 UI 不熟、2,486 文件/8 端负担重 |
+
+> **D-21 更正（2026-12-22）**：O1 不采纳；O2 改为采纳——但口径变了：① 有现成 Go 实现 + 149 个测试当 oracle，是**移植**不是从零逆向，估 **8–12 人日**（不是 4–6 周）；② 不需要改 `KERNEL-CONTRACT`（spike 已证 `MediaSpec.url` 填 `http://127.0.0.1:<port>/…m3u8` 即可）。
 
 **注意一个已证伪的念头**：想「让 yt-dlp 也走它的 TV OAuth 登录」——不行。yt-dlp 的 OAuth 登录已被 YouTube 封（2026-08 起报 `Login with OAuth is no longer supported`），cookie 是 yt-dlp 唯一的账号路径。TV OAuth 只有走 O1 才拿得到。
 

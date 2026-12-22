@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.2 · 2026-12-22**（v1.0 冻结；12:1x 追加 D-18、D-19；**12:18 D-19 修订 1 = 加评论**；**12:40 D-19 修订 2 = spike 三条全绿**；**13:07 mpv 首帧补验（黑帧发现，SPIKE ⑤）**；**13:11 追加 D-20 = libmpv 交付形态对齐小丑鱼**；**13:2x D-19 修订 3 = 契约正文 v1.1 落字**（§10）） |
+| 版本 | **v1.3 · 2026-12-22**（v1.0 冻结；12:1x 追加 D-18、D-19；**12:18 D-19 修订 1 = 加评论**；**12:40 D-19 修订 2 = spike 三条全绿**；**13:07 mpv 首帧补验（黑帧发现，SPIKE ⑤）**；**13:11 追加 D-20 = libmpv 交付形态对齐小丑鱼**；**13:2x D-19 修订 3 = 契约正文 v1.1 落字**（§10）；**13:3x 追加 D-21 = 直连引擎改 Rust 重写、Go sidecar 取消**（§11）） |
 | 拍板人 | **Sean**（2026-12-22，原话：「按建议全定」）—— 对象 = `nemotube-pre-coding-decisions.md` 的 7 条 P0 + 9 条 P1 + 5 条旧账 + 6 条勘误 |
 | 效力 | 本文 + `docs/IPC.md` + `docs/KERNEL-CONTRACT.md` + `docs/DATA-MODEL.md` 四份 = **M0 开工的契约包**；与旧文档冲突以这四份为准 |
 | 落地 | 新建契约包：本文 + `docs/` 4 份契约（IPC / KERNEL-CONTRACT / kernel-contract.json / DATA-MODEL）+ 5 份 fixture；回改 4 份基线文档（§5 清单）；备份在 `.backup/2026-12-22/` |
@@ -197,9 +197,69 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 | 评论 2 命令 | `yt_comments_list{vid,cursor?,sort?}` → `{items,cursor,total?}`；`yt_comments_replies{vid,cid,cursor?}`；`Comment` 结构 9 字段（含 `replies_preview ≤3`）；**旁路：失败不发 `yt-error`** | `docs/IPC.md` §2 H、`docs/P01-COMMENTS.md` |
 | 双引擎 | `settings.tube.engine: "ytdlp" \| "direct"`（默认 ytdlp）；`direct` = `/resolve` → `MediaSpec{url: 127.0.0.1 m3u8, ytdl:false}`，失败自动 fallback 一次、连续 2 次本会话切回（不改盘） | `docs/IPC.md` §3.1 |
 | 数据模型 | `settings.tube` + `engine` + `account{account_id,name,avatar,sync_subs,sync_history}`；**Keychain 键约定**（service `top.wusi321.nemotube.youtube` / account `oauth`）；fixture settings.json 同步 | `docs/DATA-MODEL.md` v1.1、`docs/fixtures/settings.json` |
-| Sidecar 契约 | 新建：stdin 首行配置（`auth`/`proxy`/`max_height`/`tokens`）· stdout 首行 `{port,version,contract}` · 仅 `127.0.0.1` · 13 条路由 · 错误映射 · 生命周期（崩溃重拉 ≤3 次/5min） | `docs/SIDECAR.md` v1 |
+| Sidecar 契约 | 新建：stdin 首行配置（`auth`/`proxy`/`max_height`/`tokens`）· stdout 首行 `{port,version,contract}` · 仅 `127.0.0.1` · 13 条路由 · 错误映射 · 生命周期（崩溃重拉 ≤3 次/5min）。**→ D-21 起作废**（§11；由 `docs/ENGINE.md` v2 取代） | `docs/SIDECAR.md` v1（历史；现名 `docs/ENGINE.md`） |
 | 不改 | `docs/KERNEL-CONTRACT.md` / `kernel-contract.json` **零改动**（direct 仍符合 `MediaSpec.url` http(s)） | — |
 | 口径修正 | D-18 表里「账号体系（v1 仍按 NG2 不做）」**以 D-19 为准**（NG2 已解禁） | 本文 §7 那张表作历史留存 |
+
+---
+
+
+## 11. 语言决定：直连引擎改 Rust 重写，Go sidecar 取消（2026-12-22 13:3x · D-21）
+
+> 触发：13:24「关于原先的 Go 实现，请先确认是否建议改用我们的 Rust 重写，并结合『小丑鱼』相关架构评估继续用 Go 是否必要、改为 Rust 是否更合适，然后给出明确结论。暂不执行测试，只需确保功能完整。依赖尽量保持干净、最小化。其余未明确事项按你的判断处理。最后清理本次探讨产生的相关目录。」
+
+| 项 | 决定 |
+|---|---|
+| **D-21** | **改用 Rust 重写**：进程内 crate `crates/nemo-yt`（workspace member），**不保留 Go、不做 sidecar**；`docs/SIDECAR.md` v1 作废，由 `docs/ENGINE.md` v2 取代；MyDouyin 只作**只读参照 + 测试 oracle**（不 vendor / 不上传 / 不进 CI） |
+| 口径变更范围 | **仅实现指向**：`IPC.md` v1.2（37 命令 / 7 事件 / 12 错误码 / 入参出参**零改动**，只把 `sidecar /…` 换成引擎方法名）· `DATA-MODEL.md` v1.2（仅 Keychain 禁忌行措辞）· `ENGINE.md` v2 · `BORROW-MYDOUYIN.md` 顶部更新；`KERNEL-CONTRACT` / `kernel-contract.json` / fixtures **零改动** |
+
+### 11.1 事实底座（13:2x 实测，非印象）
+
+| 事实 | 数据 | 来源 |
+|---|---|---|
+| 小丑鱼的技术构成 | **纯 Rust**：Tauri 壳（`src/bridge.rs` / `mpv/{ffi,gl,view,mod}.rs` / `relay/*` / `recording.rs` / `remux.rs` / `static_server.rs` / `updater.rs` / `hotkeys.rs` / `dock.rs` / `ai.rs`）+ app 内嵌 libmpv（D-20）+ yt-dlp 外部子进程；二进制 11.6 MB，**无 Go 符号 / 无 Go 运行时 / 无 sidecar** | `strings /Applications/小丑鱼.app/Contents/MacOS/nemo`、`ls -la` 13:2x |
+| MyDouyin 为什么是 Go | 它**整个 app 是 Go**（UI 框架 MyGo + 十个平台模式）；YouTube 只是其中一个模块。Go 对它必要，对 NemoTube 不必要 | `go.mod`（15 个 direct 依赖：`moejs` / `purego` / `mygo` / `brotli` / `websocket` / `opus` / `h265` …） |
+| 可「白拿」的 Go 代码真实规模 | `internal/yt` 非测试 **6,666 行（纯 stdlib）**；`internal/media` 的 SABR 子集（`sabr.go` 1,769 + `sabr_wire.go` 904 + `sabr_download.go` 122 + `hls_split.go` 633）**3,428 行（纯 stdlib）**；`internal/core/mode_youtube_sign.go` **485 行**（moejs + WebView）；其余 ~55k 行 media 是抖音 / tiktok / AVFoundation / 响度 / 播放层，与 NemoTube 无关；测试 **89（yt）+ 60（SABR/代理）** | `wc -l` 13:2x |
+| Go 侧的**隐藏**依赖 | n-sig 解算依赖第三方 Go JS 引擎 **`moejs`（19 MB module、626 个 `.go`）**；BotGuard 依赖隐藏 WebView（`ytSigner` / `ytLocalSigner`）；`go 1.27.3` + MyGo 工具链生态。所以「Go = stdlib 零依赖」只对 yt / sabr 核心成立，对整个引擎**不成立** | `go.mod`、`~/go/pkg/mod/.../moejs@v0.1.1` |
+| 保留 Go 的边界代价 | 第二工具链（Go 1.27.3，本地 + CI）· externalBin 单独签名 / 公证 · 子进程生命周期 + 崩溃重拉 · stdin 握手 · 127.0.0.1 端口 + Bearer · 错误映射 HTTP ↔ IPC · 双运行时内存 · **Phase C 合并时小丑鱼被迫永久带一个 Go 进程** | `SIDECAR.md` v1（已作废） |
+
+### 11.2 对齐小丑鱼架构的评估表
+
+| 维度 | 保留 Go sidecar | **Rust 重写（进程内）** |
+|---|---|---|
+| 与小丑鱼同构 | ❌ 小丑鱼零 Go；Phase C 要往里塞第二个运行时（§0 锁的是「一个 Nemo、一个进程」） | ✅ 同栈：Rust + libmpv + yt-dlp（默认兜底） |
+| 工具链 | 2 套（cargo + go 1.27.3） | **1 套（cargo）** |
+| 打包 / 签名 | sidecar 另需签名 + 公证 + `externalBin` 三元组命名 | 无额外制品，随主二进制 |
+| 进程边界 | spawn / 握手 / 健康 / 重拉 / 退出 / 孤儿 | **无** |
+| 攻击面 | 本机 HTTP 端口 + Bearer（外加无论如何都要的 loopback HLS 端口） | 只剩 loopback HLS 端口（mpv 要 HTTP，与语言无关；手写 HTTP/1.1） |
+| 依赖面 | 原样复用：moejs 19 MB + purego + Go brotli…；只抄算法自写 Go：仍多 1 套工具链 | 新增仅 `reqwest` + `rquickjs`；tokio / serde 已在树内（`nemo-kernel` lock 15 包） |
+| 代码复用 | ✅ 现成（≈0 行新写） | 移植 ≈9,000 行 Rust（有 Go 源码 + 149 测试当 oracle） |
+| 工期（M2.5 + M3.5 + M3.6） | 26 人日（D-19） | **~31 人日**（M2.5 5–6d / M3.5 7–9d / M3.6 1.5–2d；+5d 净增，已扣掉省下的 sidecar 基建 2–3d） |
+| 长期维护 | YouTube 协议一变，Go 与 Rust 两侧契约都要跟；Phase C 还债 | 一处改 |
+| 风险 | 中低（代码现成）；但 Phase C 债务是确定性的 | 中（SABR 移植、QuickJS 跑 `base.js`）→ 缓解见 §11.4 |
+
+### 11.3 明确结论
+
+**Go 不是必要依赖，只是「原样复用 MyDouyin 代码」这一条捷径的成本；改成 Rust 更合适。** 三条判词：
+
+1. **小丑鱼架构里没有 Go 的位置。** 小丑鱼是纯 Rust（+ 内嵌 libmpv + yt-dlp 子进程），Phase C 锁死「一个 Nemo、一个 `.app`、一个进程」。Go sidecar 省下约 5 人日移植，换来的是每次发布都要维护第二工具链、签名、进程管理与启动握手，而且这笔债在 Phase C 还要再还一次。
+2. **Go 在 MyDouyin 里是「因为它整个 app 是 Go」，不是 SABR / InnerTube 需要 Go。** 协议核心（`internal/yt` 6.7k + SABR 子集 3.4k）就是 HTTP + JSON + 二进制解析，纯 stdlib，Rust 侧 `reqwest` / `serde` / 手写 HTTP 没有短板。真正只有 Go 才有的东西是 `moejs`（跑 `base.js` 解 `n`），而 Rust 侧 `rquickjs`（QuickJS）是成熟等价物（yt-dlp 生态同样靠 JS 引擎），体积与依赖都远小于 moejs。
+3. **边界成本已经算清：** 保留 Go = 2 套工具链 + externalBin 签名 + 进程生命周期 + 本地端口鉴权 + Phase C 永久双运行时；移植 = **+5 人日净增**，风险集中在 SABR 移植，而它有 Go 源码 + 149 个测试可对照，且 direct 是「实验」引擎、起播失败自动 fallback yt-dlp——**最坏情况也伤不到主链路**（ytdlp 引擎 100% 可用）。
+
+**→ 决定：Rust 重写，不 vendor Go，无 sidecar。**
+
+### 11.4 落地约束（M2.5 / M3.5 的验收条件）
+
+| 约束 | 内容 |
+|---|---|
+| 模块 / 位置 | `crates/nemo-yt`（workspace member），对外只暴露 `Engine`（`docs/ENGINE.md` §2 / §4）；`nemo-kernel` 不动 |
+| 依赖预算 | `ENGINE.md` §7：新增仅 `reqwest`（系统 TLS）+ `rquickjs`；tokio / serde 已在树内；**不引 keyring / axum / hyper / openssl / ring / 任何 Go**；Keychain 走 `security -i`（stdin 传值，不进 argv） |
+| 移植顺序 | ① auth（device flow + refresh）→ ② account_subs / account_feed / like / watch_later → ③ comments → ④ resolve（`Watch` → 解 `n` → SABR → loopback HLS）→ ⑤ 可选 search |
+| 第一个任务（M3.5，1h 门槛） | `rquickjs` 跑 `base.js` 解 `n` 通不通；不通 → 退 `boa_engine`；再不通 → direct 引擎只走 ytdlp（D-19「标准档」仍完整） |
+| 测试 | 不拷 Go 测试进仓；Rust 侧按同名清单重写（yt 89 + SABR/代理 60 → 目标 ≥120 个 `nemo-yt` 用例）；`cargo test -p nemo-yt` |
+| 降级不变 | direct 起播失败 → fallback ytdlp 一次；连续 2 次 → 本会话切回 ytdlp（`IPC.md` §3.1 不动） |
+| 风险表改写 | R-10「双引擎 + sidecar 包体」→ 「Rust 移植 +5 人日 / QuickJS 验证」（中 / 中，M3.5 首个任务即消）；R-09 不变（poToken 哪天强制 → 用 Tauri 自己的 WKWebView 跑 BotGuard，比 sidecar 藏 WebView 更自然）；R-12 新增：Rust port 与 Go 行为偏差（低 / 低，149 测试 + 对比同一视频结果兜底） |
+| 仓库 / 许可 | 新建 GitHub `XiaoluD/nemotube`（**private 起步**，转 public 一条命令）；`LICENSE` = Apache-2.0，`NOTICE` 署名 MyDouyin（Apache-2.0，`margbug01/MyDouyin` @`0571090`）为参考实现来源；首次 push = M0 commit + 本次决策 commit |
 
 ---
 

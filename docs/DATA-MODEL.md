@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.1 · 2026-12-22**（v1 冻结；v1.1 追加 `tube.engine` + `tube.account` + Keychain 键约定，D-19） |
+| 版本 | **v1.2 · 2026-12-22**（v1 冻结；v1.1 追加 `tube.engine` + `tube.account` + Keychain 键约定，D-19；v1.2 仅口径：sidecar → 引擎模块，D-21） |
 | 地位 | 所有落盘 JSON 的**字段表 + 规则**唯一来源；Rust `serde` struct 为权威，`web/src/core/types.ts` 为逐字镜像，`tools/test/fixtures/<域>.json` 为 golden fixture（已生成于 `docs/fixtures/`，M0 建仓后复制到 `tools/test/fixtures/`） |
 | 通用规则 | 继承开发公约 §3.3：Rust 单一写者 · 原子写（tmp→fsync→rename）· 顶格 `schema_version` · 缺文件视为空并创建 · 未知字段原样保留 · 时间 UTC 秒整数 · 路径相对 `data_root` 且走 `safe_join` |
 | 数据根（Phase A/B） | `~/Library/Application Support/top.wusi321.nemotube/` |
@@ -137,7 +137,7 @@ top.wusi321.nemotube/
 | value | UTF-8 JSON：`{"access_token":"…","refresh_token":"…","expires_at":1734590000}`（`expires_at` UTC 秒） |
 | 写者 | `yt_auth_login_poll`（`success` 时）· `yt_auth_refresh` 成功后（access 轮换） |
 | 删除 | `yt_auth_logout`；refresh 被撤销（`AUTH_FAILED`）时自动删 |
-| 禁忌 | **任何 JSON 文件 / 日志 / 事件载荷 / 错误 detail 都不得出现 token**；文档与测试样例只用假值 `"fake-access-token"`；sidecar 只经 stdin 首行内存接收（`docs/SIDECAR.md` §2） |
+| 禁忌 | **任何 JSON 文件 / 日志 / 事件载荷 / 错误 detail 都不得出现 token**；文档与测试样例只用假值 `"fake-access-token"`；引擎模块 `nemo-yt` 只经内存接收（`Engine::set_session`，`docs/ENGINE.md` §2；D-21 起无 sidecar） |
 
 ---
 
@@ -321,3 +321,4 @@ top.wusi321.nemotube/
 |---|---|---|
 | v1 | 2026-12-22 | 冻结：`settings.json` 分段（含 `shell` 4 字段 / `tube` 15 字段）；`library.json` 补 `unread` / `gone` / `view_count` / `index` / `live` / `last_error`；`history.json` 补 `dur`；新增 `favorites.json`；`enhance` 加 `schema_version`；`version` → `schema_version` |
 | v1.1 | 2026-12-22 | D-19：`settings.tube` 增 `engine`（`ytdlp`\|`direct`）+ `account.{account_id,name,avatar,sync_subs,sync_history}`；新增「Keychain 键约定」段；`fixtures/settings.json` 同步 |
+| v1.2 | 2026-12-22 | D-21 口径：Keychain 禁忌行 `sidecar stdin` → 引擎模块内存接收（无字段 / 结构变更） |

@@ -1,0 +1,27 @@
+NemoTube
+Copyright 2026 Sean (XiaoluD)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Reference / Derivation Notices
+================================================================================
+
+MyDouyin — https://github.com/margbug01/MyDouyin (Apache-2.0, commit 0571090)
+  The YouTube protocol layer (TV OAuth device flow, InnerTube read/write,
+  SABR / UMP direct streaming, HLS loopback proxy and comments read) of
+  NemoTube's in-process engine (crates/nemo-yt, D-21) is a Rust re-
+  implementation informed by the MyDouyin internal/yt and internal/media
+  packages. No Go source is vendored in this repository. Files that port
+  logic from MyDouyin carry a header noting the origin and the Apache-2.0
+  license above.
+
+  MyDouyin Copyright 2026 margbug01 — licensed under the Apache License,
+  Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+
+libmpv / FFmpeg (runtime, not vendored in this repository)
+  NemoTube bundles libmpv and its shared-library dependencies inside the app
+  bundle (Contents/Frameworks, D-20), following the packaging approach of
+  Nemo (2.1.4). libmpv is LGPL-2.1+ / GPL-2.0+ depending on the build;
+  FFmpeg and other bundled libraries keep their respective licenses.
+  See the licenses shipped with the bundled libraries before redistribution.

@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.1 · 2026-12-22**（v1.0 冻结；v1.1 追加账号域 + 评论：+10 命令 / +1 事件 / +2 错误码，见 §8 变更记录） |
+| 版本 | **v1.2 · 2026-12-22**（v1.0 冻结；v1.1 追加账号域 + 评论：+10 命令 / +1 事件 / +2 错误码；v1.2 = D-21 口径变更：sidecar → 进程内引擎 `crates/nemo-yt`，命令 / 事件 / 错误码 / 入参出参**零改动**，见 §8） |
 | 地位 | 命令名 / 入参 / 出参 / 事件 / 错误码的**唯一清单**。开发公约 §3.2 指向本文；plan §3.8、设计报告 v2 §8.3、P01 §05 与本文冲突的，**以本文为准** |
 | 来源 | plan §3.8 + 报告 v2 §8.3 + P01 定稿 v0.2（22 控件）+ 2026-12-22 拍板（见 `DECISIONS.md` D-01…D-17）；v1.1 追加 = D-19（账号域 + 双引擎 + 评论，`DECISIONS.md` §8） |
 | 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
@@ -109,18 +109,18 @@
 
 ### G · 账号（8 · v1.1 新增，D-19 标准档）
 
-> 账号域是**可选增强**：所有命令在未登录时都要能走通「未登录」分支，不得让 v1 的无账号路径停摆（D-19 降级路径）。token 只进 Keychain（`DATA-MODEL.md` §2 Keychain 键约定），任何 JSON / 日志 / 事件载荷里都没有 token 明文。所有网络请求经 sidecar（`docs/SIDECAR.md`），不走 Rust 进程直连 YouTube。
+> 账号域是**可选增强**：所有命令在未登录时都要能走通「未登录」分支，不得让 v1 的无账号路径停摆（D-19 降级路径）。token 只进 Keychain（`DATA-MODEL.md` §2 Keychain 键约定），任何 JSON / 日志 / 事件载荷里都没有 token 明文。所有 YouTube 网络请求只经进程内引擎模块 `nemo-yt`（`docs/ENGINE.md`；D-21：Rust 重写，无 sidecar），Rust 域层以外的代码不得直连 YouTube。
 
 | # | 命令 | 入参 | 出参 | 控件 | 备注 |
 |---|---|---|---|---|---|
 | 28 | `yt_auth_status` | `{}` | `{ logged_in: boolean, account: { account_id, name, avatar, expires_at } \| null }` | 设置·账号行 | **纯本地**（Keychain 有无 refresh token + `settings.tube.account`），**不触网**；`expires_at` = access token 到期 UTC 秒（refresh 成功后更新）；`logged_in=false` 时 `account:null` |
-| 29 | `yt_auth_login_start` | `{}` | `{ user_code: string, verification_url: string, expires_in: number, interval: number }` | 设置·账号「登录」 | sidecar `POST /auth/device/start`（TV OAuth device flow）；`user_code` 8 位（如 `K4P-9QX2`，展示原样）；`verification_url` 固定 `https://www.google.com/device`；硬超时 10s → `NETWORK`；并发的第二次调用先取消上一次 |
-| 30 | `yt_auth_login_poll` | `{ device_code: string }` | `{ state: "pending"\|"slow_down"\|"success"\|"expired"\|"failed", account?: { account_id, name, avatar } }` | 登录弹层轮询 | 一次调用 = 一轮 sidecar poll（**不阻塞**）；`pending`/`slow_down` 前端按 `interval`（`slow_down` 时 +5s）排下一次；`success` 时写 Keychain + `settings.tube.account` → `POST /session` 热推 sidecar → emit `yt-auth-changed{logged_in}`；`expired`/`failed` 不 emit；超时 10s → `NETWORK` |
+| 29 | `yt_auth_login_start` | `{}` | `{ user_code: string, verification_url: string, expires_in: number, interval: number }` | 设置·账号「登录」 | 引擎 `auth_device_start`（TV OAuth device flow）；`user_code` 8 位（如 `K4P-9QX2`，展示原样）；`verification_url` 固定 `https://www.google.com/device`；硬超时 10s → `NETWORK`；并发的第二次调用先取消上一次 |
+| 30 | `yt_auth_login_poll` | `{ device_code: string }` | `{ state: "pending"\|"slow_down"\|"success"\|"expired"\|"failed", account?: { account_id, name, avatar } }` | 登录弹层轮询 | 一次调用 = 一轮 `auth_device_poll`（**不阻塞**）；`pending`/`slow_down` 前端按 `interval`（`slow_down` 时 +5s）排下一次；`success` 时写 Keychain + `settings.tube.account` → `engine.set_session(tokens)` 热推引擎 → emit `yt-auth-changed{logged_in}`；`expired`/`failed` 不 emit；超时 10s → `NETWORK` |
 | 31 | `yt_auth_cancel` | `{}` | `{}` | 弹层「取消」 | 丢弃等待中的 device code（内存）；不触网；重复调用 no-op |
 | 32 | `yt_auth_logout` | `{}` | `{}` | 设置·账号「断开账号」 | 删 Keychain 条目 → 清 `settings.tube.account` 五字段 → `POST /session {tokens:null}` → emit `yt-auth-changed{state:"logged_out"}`；**`library.json` / `history.json` / `favorites.json` 一字节不动**；未登录调用也回 ok（幂等） |
-| 33 | `yt_account_import_subs` | `{ limit?: number = 50 }`（1–200） | `{ total: number, added: number, skipped: number }` | 设置·账号「导入订阅」 | sidecar 分页读订阅（最多 `limit` 个频道）→ 映射 `source.kind="channel"`，走 `yt_add_source` 同一合并路径；`added` = 新增源数，`skipped` = 已在库（按规范化 url 去重）；仍受源 ≤200 上限（超出的计入 skipped，不报错）；未登录 → `AUTH_REQUIRED`；超时 20s → `NETWORK` |
-| 34 | `yt_account_set_like` | `{ vid: string, liked: boolean }` | `{ liked: boolean }` | 播放覆盖态「赞」按钮 | sidecar `POST /account/like`；`liked:true` = 点赞 / `false` = 取消；未登录 → `AUTH_REQUIRED`，YouTube 拒（401/403）→ `AUTH_FAILED`；**不动本地 `favorites.json`**（那是本地收藏，两套语义，UI 分开显示）；超时 10s |
-| 35 | `yt_account_add_watch_later` | `{ vid: string }` | `{ added: true }` | 播放覆盖态「稍后看」 | sidecar `POST /account/watch_later`；幂等（已在列表也回 `added:true`）；未登录 → `AUTH_REQUIRED`；超时 10s |
+| 33 | `yt_account_import_subs` | `{ limit?: number = 50 }`（1–200） | `{ total: number, added: number, skipped: number }` | 设置·账号「导入订阅」 | 引擎 `account_subs` 分页读订阅（最多 `limit` 个频道）→ 映射 `source.kind="channel"`，走 `yt_add_source` 同一合并路径；`added` = 新增源数，`skipped` = 已在库（按规范化 url 去重）；仍受源 ≤200 上限（超出的计入 skipped，不报错）；未登录 → `AUTH_REQUIRED`；超时 20s → `NETWORK` |
+| 34 | `yt_account_set_like` | `{ vid: string, liked: boolean }` | `{ liked: boolean }` | 播放覆盖态「赞」按钮 | 引擎 `account_like`；`liked:true` = 点赞 / `false` = 取消；未登录 → `AUTH_REQUIRED`，YouTube 拒（401/403）→ `AUTH_FAILED`；**不动本地 `favorites.json`**（那是本地收藏，两套语义，UI 分开显示）；超时 10s |
+| 35 | `yt_account_add_watch_later` | `{ vid: string }` | `{ added: true }` | 播放覆盖态「稍后看」 | 引擎 `account_watch_later`；幂等（已在列表也回 `added:true`）；未登录 → `AUTH_REQUIRED`；超时 10s |
 
 ### H · 评论（2 · v1.1 新增，D-19 全套 · 只读）
 
@@ -128,8 +128,8 @@
 
 | # | 命令 | 入参 | 出参 | 控件 | 备注 |
 |---|---|---|---|---|---|
-| 36 | `yt_comments_list` | `{ vid: string, cursor?: string, sort?: "top" \| "new" }`（缺省 `top`） | `{ items: Comment[], cursor: string \| null, total?: string }` | 评论抽屉（P01 补屏，见 `docs/P01-COMMENTS.md`） | sidecar `GET /comments`；**≤20 条/页**；`cursor:null` = 没有更多；每条内嵌 `replies_preview ≤3` 条；`total` = 原样字符串（如 `"2,464,084 条评论"`，可能缺省）；硬超时 8s → `NETWORK`；`vid` 非 11 位 → `URL_INVALID` |
-| 37 | `yt_comments_replies` | `{ vid: string, cid: string, cursor?: string }` | `{ items: Comment[], cursor: string \| null }` | 抽屉·「展开 N 条回复」 | sidecar `GET /comments/replies`；`cid` = 顶层评论 `cid`；≤20 条/页；返回项 `replies_preview` 恒为 `[]`；超时 8s → `NETWORK` |
+| 36 | `yt_comments_list` | `{ vid: string, cursor?: string, sort?: "top" \| "new" }`（缺省 `top`） | `{ items: Comment[], cursor: string \| null, total?: string }` | 评论抽屉（P01 补屏，见 `docs/P01-COMMENTS.md`） | 引擎 `comments_list`；**≤20 条/页**；`cursor:null` = 没有更多；每条内嵌 `replies_preview ≤3` 条；`total` = 原样字符串（如 `"2,464,084 条评论"`，可能缺省）；硬超时 8s → `NETWORK`；`vid` 非 11 位 → `URL_INVALID` |
+| 37 | `yt_comments_replies` | `{ vid: string, cid: string, cursor?: string }` | `{ items: Comment[], cursor: string \| null }` | 抽屉·「展开 N 条回复」 | 引擎 `comments_replies`；`cid` = 顶层评论 `cid`；≤20 条/页；返回项 `replies_preview` 恒为 `[]`；超时 8s → `NETWORK` |
 
 **`Comment` 结构（snake_case，`web/src/core/types.ts` 镜像）**
 
@@ -189,10 +189,10 @@
 | engine | `kernel.play(MediaSpec{…})` | 说明 |
 |---|---|---|
 | `ytdlp`（默认） | 上面 §3 主链路原样：`url = https://www.youtube.com/watch?v=<vid>`，`ytdl: true`，`mpv_options` 含 `http-proxy` + `ytdl-raw-options` + `ytdl-format` | 零变化，v1 无账号路径 |
-| `direct`（实验） | 先 `POST /resolve {vid, engine:"direct"}`（sidecar，≤20s）→ `url = http://127.0.0.1:<port>/s/<token>/stream.m3u8`，`ytdl: false`，`mpv_options` **只给 `http-proxy`**（mpv 取的是本机回环地址，不经代理；sidecar 自己按 `tube.proxy` 出网）；`headers` / `title` / `start_at` 同主链路 | sidecar 已选好流（HLS 主播放列表含 1080p 档）；**不改 `KERNEL-CONTRACT`**（`url` 仍是 http） |
+| `direct`（实验） | 先 `engine.resolve({vid|url, start_at})`（进程内，≤20s）→ `url = http://127.0.0.1:<port>/s/<token>/stream.m3u8`，`ytdl: false`，`mpv_options` **只给 `http-proxy`**（mpv 取的是本机回环地址，不经代理；引擎自己按 `tube.proxy` 出网）；`headers` / `title` / `start_at` 同主链路 | 引擎已选好流（HLS 主播放列表含 1080p 档）；**不改 `KERNEL-CONTRACT`**（`url` 仍是 http） |
 | `direct` 起播失败 | `/resolve` 失败或 `kernel:load-failed` → 自动 fallback：按 `ytdlp` 路线重试 1 次（`kernel.stop()` 后新车 `play`）；连续 2 次 fallback → 本次会话 `engine` 内存切回 `ytdlp` + toast | 不改 `settings.json`（下次启动仍按用户选择） |
 
-`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 由 sidecar `/resolve` 读 `settings.tube.max_height` 决定档位（sidecar 启动时经 stdin 配置收到，设置变更时 `POST /config` 热更新）。
+`direct` 引擎不写 `ytdl-raw-options` / `ytdl-format`（不经 yt-dlp）；`max_height` 由引擎 `resolve` 读 `settings.tube.max_height` 决定档位（域层在 `set_config` 热推；无独立进程、无 stdin 握手）。
 
 ---
 
@@ -213,7 +213,7 @@
 | 9 | `MPV_UNAVAILABLE` | 找不到 libmpv（**12-22 新增**） | `KERNEL_UNAVAILABLE` | 不可恢复 | `copy_log_path` · `open_settings` |
 | 10 | `AI_NOT_CONFIGURED` | 未配 BYOK | 域内 | 可恢复 | `open_settings` |
 | 11 | `AUTH_REQUIRED` | 账号域命令被调用但当前未登录（含 refresh token 已不存在） | 域内（Keychain 无条目） | 可恢复 | `open_settings` · `login` |
-| 12 | `AUTH_FAILED` | 有凭据但被拒：refresh 被撤销 / YouTube 账号接口 401·403 | sidecar `/auth/*` `/account/*` | 可恢复 | `login` · `retry` |
+| 12 | `AUTH_FAILED` | 有凭据但被拒：refresh 被撤销 / YouTube 账号接口 401·403 | 引擎 `auth_*` / `account_*` | 可恢复 | `login` · `retry` |
 
 动作枚举：`open_settings` · `copy_install_cmd` · `copy_upgrade_cmd` · `copy_log_path` · `retry` · `back` · `login`（v1.1 新增：打开登录弹层）。Rust 只回 `{code, detail?}`，**不填文案、不填动作**——都由 `errors.ts` 的 `CODE → {text, actions}` 表生成。
 
@@ -280,9 +280,9 @@
 | 子进程并发 | 刷新 / 添加 **≤3** 源；线程池 N=4；yt-dlp 永不在主线程 | Y6（取代 plan R-07 的 ≤2） |
 | 启动静默刷新 | 只刷 `last_refresh` > 30min 的源，并发 ≤3，不阻塞渲染 | P01-3 |
 | 写盘 | tmp → fsync → rename 原子写；单写者 Rust | 公约 §3.3 |
-| sidecar `/resolve`（direct 起播） | 硬超时 **20s**（超时 → `NETWORK` → 触发 fallback ytdlp） | v1.1 |
-| sidecar `/auth/*` · `/account/*` | 硬超时 **10s** | v1.1 |
-| sidecar `/comments*` | 硬超时 **8s**（超时 → `NETWORK`，抽屉内联失败） | v1.1 |
+| 引擎 `resolve`（direct 起播） | 硬超时 **20s**（超时 → `NETWORK` → 触发 fallback ytdlp） | v1.1 |
+| 引擎 `auth_*` · `account_*` | 硬超时 **10s** | v1.1 |
+| 引擎 `comments_*` | 硬超时 **8s**（超时 → `NETWORK`，抽屉内联失败） | v1.1 |
 
 ---
 
@@ -291,4 +291,5 @@
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | v1.0 | 2026-12-22 | 首版冻结（Sean 拍板「按建议全定」，`DECISIONS.md` D-01…D-17）：把 plan §3.8 + 报告 §8.3 + P01 §05 合成唯一清单；27 命令 / 6 事件 / 10 错误码；`yt_play{vid?\|url?}` 二选一；`yt_settings_set(section, patch)`；`yt_probe` 出参 4 项；补 `yt_kernel_info` / `yt_seek` / `yt_fav_*` / `yt_history_list` / `yt-play` 之外的事件 `yt-time-pos` / `yt_play_from_clipboard`；新增 `MPV_UNAVAILABLE`；搜索超时 8s |
-| **v1.1** | 2026-12-22 | D-19 落字（账号域 + 双引擎 + 评论只读）：**+10 命令**（G 账号 8 条 #28–#35、H 评论 2 条 #36–#37）→ **37 命令**；**+1 事件** `yt-auth-changed` → **7 事件**；**+2 错误码** `AUTH_REQUIRED` / `AUTH_FAILED` → **12 码**；+动作枚举 `login`；§3.1 双引擎分支（`engine: ytdlp\|direct`）；§7 加 sidecar 三条超时；配套 `docs/SIDECAR.md`、`docs/P01-COMMENTS.md`、`DATA-MODEL.md` settings.tube 增 `engine` + `account`。**`KERNEL-CONTRACT` 不改** |
+| **v1.1** | 2026-12-22 | D-19 落字（账号域 + 双引擎 + 评论只读）：**+10 命令**（G 账号 8 条 #28–#35、H 评论 2 条 #36–#37）→ **37 命令**；**+1 事件** `yt-auth-changed` → **7 事件**；**+2 错误码** `AUTH_REQUIRED` / `AUTH_FAILED` → **12 码**；+动作枚举 `login`；§3.1 双引擎分支（`engine: ytdlp\|direct`）；§7 加引擎三条超时；配套 `docs/SIDECAR.md`（v2 起为 `docs/ENGINE.md`，D-21）、`docs/P01-COMMENTS.md`、`DATA-MODEL.md` settings.tube 增 `engine` + `account`。**`KERNEL-CONTRACT` 不改** |
+| **v1.2** | 2026-12-22 | **D-21 口径变更（非功能变更）**：`sidecar` → 进程内引擎模块 `crates/nemo-yt`（`docs/ENGINE.md` v2 取代 `docs/SIDECAR.md` v1）；37 命令 / 7 事件 / 12 错误码 / 全部入参出参**不变**；仅 §2 G/H 说明列与 §3.1 §4 §7 的实现指向由 `sidecar /…` 改为引擎方法名 |
