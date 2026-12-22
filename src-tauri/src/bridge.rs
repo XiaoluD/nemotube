@@ -312,6 +312,28 @@ fn on_loaded(core: &Core, duration: f64, width: u32, height: u32, vcodec: String
 
 /// `kernel:first-frame`：起播成功 → library 置已读 + 起播即写 history + `yt-play-state{playing}`。
 fn on_first_frame(app: &AppHandle, core: &Core, ms: u32) {
+    // 内嵌渲染（vo=libmpv）下 `kernel:loaded` 时 mpv 的 width/height 还是 0（首帧解码后才有）：
+    // 到首帧这里回填一次，否则 `yt-play-state` / `play.media` 永远显示 0×0。
+    {
+        let need_dims = {
+            let s = lock(&core.session);
+            s.active && (s.width == 0 || s.height == 0)
+        };
+        if need_dims {
+            if let Some(k) = core.kernel() {
+                let m = k.media();
+                let mut s = lock(&core.session);
+                if s.active && (m.width > 0 || m.height > 0) {
+                    if s.width == 0 {
+                        s.width = m.width;
+                    }
+                    if s.height == 0 {
+                        s.height = m.height;
+                    }
+                }
+            }
+        }
+    }
     let snap = {
         let mut s = lock(&core.session);
         if !s.active {

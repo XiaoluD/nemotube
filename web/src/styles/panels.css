@@ -133,13 +133,15 @@
 
 /* ============================================================
    评论抽屉让位（design-m1 改-1 · A1）：抽屉打开时覆盖态控件退回可见区
-   抽屉 = 右侧停靠的 .settings.drawer（宽 min(520px,94vw)）；:has 必须配 :not([hidden])
+   抽屉 = 右侧停靠的 .settings.drawer（宽 min(520px,94vw)）；hidden 挂在 .settings-scrim 上
+   （抽屉自身没有 hidden），所以 :has 必须判 scrim:not([hidden])——写 :has(.settings.drawer:not([hidden]))
+   会恒真：抽屉一挂载就让播放器列永久让位 528px（1280 窗里画面区被挤成 356×200）
    ============================================================ */
-body:has(.settings.drawer:not([hidden])) .po-top,
-body:has(.settings.drawer:not([hidden])) .po-info{padding-right:calc(min(520px,94vw) + 8px)}
-body:has(.settings.drawer:not([hidden])) .po-info{margin:0}
-body:has(.settings.drawer:not([hidden])) .po-screen-wrap{padding-right:calc(min(520px,94vw) + 8px)}
+body:has(.settings-scrim:not([hidden]) .settings.drawer) .po-top,
+body:has(.settings-scrim:not([hidden]) .settings.drawer) .po-info{padding-right:calc(min(520px,94vw) + 8px)}
+body:has(.settings-scrim:not([hidden]) .settings.drawer) .po-info{margin:0}
+body:has(.settings-scrim:not([hidden]) .settings.drawer) .po-screen-wrap{padding-right:calc(min(520px,94vw) + 8px)}
 @media (max-width:1040px){
-  body:has(.settings.drawer:not([hidden])) .po-state,
-  body:has(.settings.drawer:not([hidden])) .po-ctl{display:none}
+  body:has(.settings-scrim:not([hidden]) .settings.drawer) .po-state,
+  body:has(.settings-scrim:not([hidden]) .settings.drawer) .po-ctl{display:none}
 }

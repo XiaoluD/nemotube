@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use nemo_kernel::{MpvPlayer, PlayerConfig, TaggedEvent};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bridge;
 use crate::domain::account::AuthRuntime;
@@ -164,6 +164,9 @@ impl Core {
         let history = store::load_or_create_history(&data_root);
         let favorites = store::load_or_create_favorites(&data_root);
 
+        // 内嵌渲染：把内核的原生视频视图挂进主窗口（必须在主线程、且在首次 play 之前）
+        attach_render_view(&app);
+
         // 内核：libmpv 找不到不是致命（kernel=None → yt_play 回 MPV_UNAVAILABLE）
         let (tx, rx) = mpsc::channel::<TaggedEvent>();
         let (player, player_err) = match MpvPlayer::new(player_config(&settings), tx.clone()) {
@@ -256,6 +259,50 @@ impl Core {
         settings_lock(self).clone()
     }
 }
+
+/// 把内核的原生视频视图挂进主窗口（macOS 内嵌渲染的入口；其余平台 no-op）。
+///
+/// AppKit 视图创建必须在主线程，所以立刻路径直接调（`setup` 就在主线程）；
+/// 若此刻主窗口还没建好，后台线程短轮询、借 `run_on_main_thread` 回主线程补挂。
+/// 挂不上不致命：内核渲染线程照常出帧（只是不上屏），日志有 `[mpv] render view attach=…`。
+#[cfg(target_os = "macos")]
+fn attach_render_view(app: &AppHandle) {
+    let try_once = |app: &AppHandle| -> Option<bool> {
+        let w = app.get_webview_window("main")?;
+        let ns = w.ns_window().ok()?;
+        Some(nemo_kernel::attach_window(ns as usize))
+    };
+    if let Some(ok) = try_once(app) {
+        logline!("[mpv] render view attach={ok}");
+        return;
+    }
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("nemo-render-attach".into())
+        .spawn(move || {
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let (tx, rx) = mpsc::channel::<Option<bool>>();
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let r = a
+                        .get_webview_window("main")
+                        .and_then(|w| w.ns_window().ok())
+                        .map(|ns| nemo_kernel::attach_window(ns as usize));
+                    let _ = tx.send(r);
+                });
+                if let Ok(Some(ok)) = rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                    logline!("[mpv] render view attach={ok} (deferred)");
+                    return;
+                }
+            }
+            logline!("[mpv] render view attach failed: main window not available");
+        })
+        .ok();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn attach_render_view(_app: &AppHandle) {}
 
 fn player_config(settings: &Value) -> PlayerConfig {
     let volume = settings::tube_i64(settings, "volume", 80).clamp(0, 100) as f64;

@@ -410,3 +410,31 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 | 直连 resolve 抗风控 | 真机复现：代理出口被 YouTube 风控时 `/watch` 302→`google.com/sorry`(429)，而首页仍 200、player 仍 `status=OK` → `fetch_visitor_data` 改从首页取 visitorData，`/watch` 仅作回落（2026-12-22，637de8e） | `domain/engine.rs` |
 | 直连取流必须带 VISIONOS UA | 真机 `end-file error -16 no audio or video data played`；ctypes 复现：不带 UA 时 googlevideo 0.25s 返回 `[curl] HTTP error 403`，带 VISIONOS UA（或 `http-header-fields: User-Agent: …`）首帧 2.0s → `build_direct_spec` 走 `MediaSpec.headers` 下发 `User-Agent`（不动 mpv_options 白名单、不改契约） | `domain/player.rs` / `domain/engine.rs::DIRECT_UA` |
 | 直连 v0.2 验证 | `cargo test`：nemo-kernel 14 passed、nemotube 93 passed（+DirectGuard/EDL 单测）；`scripts/verify.sh` 全绿；`live_direct` kind=edl（1.09s）；`mpv_smoke`（内核同参数）播 EDL：`Loaded dur=225` → `FirstFrame 1385ms`；ctypes 连续 EDL 首帧 1.1–1.5s（约 1/5 次 403 由 fallback 兜底） | — |
+
+## 16. M1.5 W1–W3：内嵌画面（libmpv render API + 原生视图）+ 播放器列宽修复（2026-12-22 18:xx）
+
+**症状**：点播放后 UI 显示「正在播放 / 已播 N%」、进度条在走、有声音，但**看不到任何视频画面**（用户截图报障）。
+
+**根因（两条叠加）**：
+1. 内核默认 `vo=gpu` 需要 Vulkan/MoltenVK，本机打包 Frameworks 只有 `libvulkan/libplacebo` 没有 ICD → mpv 报 `Error opening/initializing the selected video_out` → `Video: no video`（只有音频）；2. 即便 vo 可用，M1 走的是 mpv **独立窗口**（`force-window=yes`），网页里的 `.po-screen` 只是占位。
+
+**决策**：按小丑鱼（参考实现）路线改用 libmpv **render API** 内嵌上屏（不改契约的 op/事件集合；`docs/IPC.md` 升 v1.3 仅加 1 条几何命令）：
+
+| 项 | 决定 | 落点 |
+|---|---|---|
+| 输出模式 | macOS 默认 `vo=libmpv`（`idle=yes`、不再 `force-window`）；`NEMO_MPV_VO` 非空 = 强制旧路径（`null` 无头测试 / `gpu` 等），其它平台仍 `gpu` | `crates/nemo-kernel/src/mpv.rs`（`render_active`） |
+| 渲染上下文 | 专用线程 `nemo-mpv-render` 内建 **OpenGL 3.2 core CGL 离屏上下文**（CGLChoosePixelFormat + `CGLSetCurrentContext`）→ `mpv_render_context_create(opengl)`；「创建线程 == 渲染线程」是硬要求 | `render/gl.rs` / `mpv.rs::render_loop` |
+| 帧缓冲 | IOSurface 三缓冲环形 FBO（BGRA8、行距 64 对齐、`CGLTexImageIOSurface2D` → `GL_TEXTURE_RECTANGLE` + FBO）；渲染目标 = 视图物理像素（×backingScaleFactor，4K 封顶，<16 退回源分辨率）；`glFlush` 不 `glFinish`/不 `glReadPixels` | `render/gl.rs` |
+| 上屏 | 裸 `NSView`（手写 `objc_msgSend`，不引 objc2）挂进 Tauri 主窗口 `contentView`，插在 webview **上面**（`addSubview:positioned:relativeTo:` Above）、圆角 16 对齐 `--radius-player`、`wantsLayer` + 黑底；`layer.contents = IOSurface`（一个 `CATransaction` + `setDisableActions:true`，避免 CALayer 隐式动画把画面冻住） | `render/view.rs` |
+| 视图几何 | 前端 rAF 量 `.po-screen` 的 `getBoundingClientRect()` → 内缩量 `{l,t,r,b,host_w,host_h,epoch}` 经新 IPC #38 `yt_player_geometry` → 内核 `geometry` op → `render::apply_geometry`（`GeometryAck` 回执）；卸载时发全 0 → 隐藏。落主线程合并派发（`DISPATCHED` 原子量 + `dispatch_async_f(main_q)`，最新帧/最新几何优先） | `commands.rs` / `bridge.rs` / `mpv.rs::geometry` / `render/view.rs` |
+| 线程安全 | 渲染线程只写原子量（`PIXEL_W/H`、`RENDER_READY`、`PENDING_SURFACE`、`PENDING_GEOM`），AppKit 调用一律回主线程；`Drop` 先 `alive=false` + 等 25ms 再 `mpv_terminate_destroy`；`render_context_create` 握手（`mpsc` 等 3s）确保 `loadfile` 不早于 render ctx | `mpv.rs` / `view.rs` |
+| 首帧语义 | 内嵌路径下 `kernel:first-frame` 需「load 后第 2 次 time-pos」且 `video_ok=true`（渲染线程渲染出第一帧后置位）；`play/stop/END_FILE/SHUTDOWN` 清 `video_ok` + `set_render_ready(false)` | `mpv.rs` |
+| 首帧宽高回填 | `vo=libmpv` 下 `FILE_LOADED` 时 mpv `width/height` 还是 0；`bridge::on_first_frame` 用 `kernel.media()` 回填 session 的 width/height（`[mpv] 首帧 1920x1080`、`po-meta` 不再 `0×0`） | `src-tauri/src/bridge.rs` |
+| 隐藏时不再逐帧上屏 | 视图不可见（返回列表后 nowbar 只放音频）时渲染线程仍渲染但不 `deliver_frame`；覆盖态重新打开后下一帧恢复 | `mpv.rs::render_loop` |
+| 顺带修的布局 bug | `panels.css` 评论抽屉让位规则写成 `body:has(.settings.drawer:not([hidden]))`——`hidden` 挂在 `.settings-scrim` 上、抽屉自身没有 `hidden` → 规则**恒真**：抽屉一挂载播放器列就永久让位 528px，1280 窗里 `.po-screen` 被挤成 **356×200**（标题/元信息也窄列换行）。改成 `body:has(.settings-scrim:not([hidden]) .settings.drawer)` → 画面区恢复 820×462 | `web/src/styles/panels.css` |
+| 调试 | `NEMO_RENDER_DEBUG=1` 打印 `[mpv] view: …`（attached / geom / setHidden / setContents / ui_callback / flush skipped） | `render/view.rs::dbg` |
+
+**验证（2026-12-22 18:xx–19:xx，macOS arm64，打包产物 69M）**：
+- 单测：nemo-kernel 6 lib + 9 contract（含 `geometry_flip_math`）通过；nemotube `--lib` 93 passed / 2 ignored；web `tsc --noEmit`、`npm test` 7/7、`npm run build`；`ipc-contract.test.js` 绿（38 命令）；`scripts/verify.sh` 全绿（含设计闸门）。
+- `mpv_smoke`（真实 EDL，经代理 + VISIONOS UA）：`[mpv] render: ready (vo=libmpv / OpenGL CGL offscreen / IOSurface)` → `[mpv] render: first video frame 1920x1080` → `FirstFrame{ms:1804}`。
+- 真机 `NEMO_RENDER_DEBUG=1` 跑打包 `.app` 点首条视频：`[mpv] view: attached view=… host=… webview=…` → `[yt] engine=direct resolved kind=edl`（本次直连 -16 后自动 fallback ytdlp 成功）→ `[mpv] loaded 1920x1080 … AV1/Opus` → `[mpv] render: first video frame 1640x924 (src 1920x1080)` → `[mpv] view: geom l=412 t=116 r=48 b=222 base=(0,0 1280x800) flipped=false -> frame=(412,222 820x462) px=1640x924` → `[mpv] view: setHidden=false (render_ready=true geom_ready=true)` → `[mpv] view: setContents surface=0x… layer_null=false` 持续 ~30fps → `[mpv] 首帧 1920x1080 loadfile 后 …`；窗口截图像素测量：视频区恰为 CSS x 412..1231、y 116..577（820×462，16:9，画面内容 2.36:1 自带黑边），占位文案「正在播放 / 画面由内嵌 mpv 输出」不再出现于画面区；点「返回列表」→ `setHidden=true (geom_ready=false)`，列表正常无残留黑块。

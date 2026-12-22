@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · core/ipc.ts —— 37 条 yt_* 命令的唯一 TS 封装（IPC.md v1.2 §2）
+// NemoTube · core/ipc.ts —— 38 条 yt_* 命令的唯一 TS 封装（IPC.md v1.3 §2）
 //
 // 约定：
 //  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
@@ -141,6 +141,19 @@ export function ytSeek(pos: number): Promise<Result<{ applied: boolean }>> {
 /** #11 yt_set_volume { volume }（0–100）→ {} */
 export function ytSetVolume(volume: number): Promise<Result<Empty>> {
   return call<Empty>("yt_set_volume", { volume });
+}
+
+/** #38 yt_player_geometry { l, t, r, b, host_w, host_h, epoch } → {}（M1.5 内嵌画面：前端量 .po-screen 内缩量后上报；host_w/host_h 传 0 = 隐藏） */
+export function ytPlayerGeometry(
+  l: number,
+  t: number,
+  r: number,
+  b: number,
+  hostW: number,
+  hostH: number,
+  epoch: number,
+): Promise<Result<Empty>> {
+  return call<Empty>("yt_player_geometry", { l, t, r, b, host_w: hostW, host_h: hostH, epoch });
 }
 
 // ───────────────────────── C · 订阅库（5） ─────────────────────────

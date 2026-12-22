@@ -37,6 +37,12 @@ fn main() {
     } else if !ytdl && !proxy.is_empty() {
         // direct 路线（`edl://` / HLS / muxed，`ytdl=false`）：只给 http-proxy（不配 ytdl-raw-options）
         spec.mpv_options = vec![("http-proxy".into(), proxy.clone())];
+    }
+    if let Ok(ua) = std::env::var("NEMO_SMOKE_UA") {
+        // direct 路线：googlevideo 直链按 UA 签名（走 headers → http-header-fields）
+        spec.headers.push(("User-Agent".into(), ua));
+    }
+    if !ytdl {
         assert!(spec.validate().is_ok(), "spec invalid: {:?}", spec.validate());
     }
     if let Err(e) = player.play(&spec) {

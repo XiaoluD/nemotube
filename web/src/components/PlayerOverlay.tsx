@@ -1,7 +1,8 @@
 // PlayerOverlay：播放覆盖态 —— 绝对定位盖在 .stage-wrap 上（Stage 不卸载 → 返回列表时滚动位置保留）。
-// M1：视频画面由后端 mpv 独立窗口输出，这里显示封面占位 / 标题 / 状态 / 控制条 +「评论」抽屉按钮 +「返回列表」。
+// M1.5：视频画面由内嵌 libmpv 渲染（render API → IOSurface → 原生视图，摆在 .po-screen 矩形上）；
+// 本组件用 rAF 量 .po-screen 的内缩量并 yt_player_geometry 上报，原生视频视图盖在占位之上。
 // 状态机严格按 P01 §02：phase 只由 yt-play-state / yt-time-pos / yt-error 推进，本组件只读 state.play，不猜。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { errorToastText } from "../core/errors";
@@ -22,6 +23,40 @@ export function PlayerOverlay() {
   useEffect(() => {
     setLiked(false);
     setWatchLater(false);
+  }, [vid]);
+
+  // M1.5 内嵌画面几何：rAF 量 .po-screen 的 getBoundingClientRect()，按「四边内缩量」上报内核；
+  // 只在整数值变化时发 IPC（窗口缩放 / 抽屉开合 / 布局切换都能跟上）。卸载时发 0 → 隐藏原生视图。
+  const screenRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = screenRef.current;
+    if (!el || !vid) return;
+    let raf = 0;
+    let last = "";
+    let epoch = 0;
+    const tick = (): void => {
+      const r = el.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const l = Math.max(0, Math.round(r.left));
+      const t = Math.max(0, Math.round(r.top));
+      const rr = Math.max(0, Math.round(vw - r.right));
+      const b = Math.max(0, Math.round(vh - r.bottom));
+      const key = `${l},${t},${rr},${b},${vw},${vh}`;
+      if (key !== last) {
+        last = key;
+        epoch += 1;
+        void api.ytPlayerGeometry(l, t, rr, b, vw, vh, epoch);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      epoch += 1;
+      // host_w/host_h = 0：画面区不存在 → 内核隐藏原生视频视图（覆盖态关闭后不能浮在列表上）
+      void api.ytPlayerGeometry(0, 0, 0, 0, 0, 0, epoch);
+    };
   }, [vid]);
 
   if (!vid) return null;
@@ -108,7 +143,7 @@ export function PlayerOverlay() {
       </div>
 
       <div className="po-screen-wrap">
-        <div className={`po-screen ${gradientClass(vid)}${resolving ? " is-resolving" : ""}`} aria-hidden="true">
+        <div ref={screenRef} className={`po-screen ${gradientClass(vid)}${resolving ? " is-resolving" : ""}`} aria-hidden="true">
           <div className="po-screen-inner">
             {resolving && (
               <>
@@ -125,7 +160,7 @@ export function PlayerOverlay() {
                   <i />
                 </span>
                 <b>正在播放</b>
-                <span>视频画面由 mpv 独立窗口输出（libmpv）</span>
+                <span>画面由内嵌 mpv 输出（libmpv）</span>
               </>
             )}
             {phase === "paused" && (
@@ -146,7 +181,7 @@ export function PlayerOverlay() {
               </>
             )}
           </div>
-          <span className="po-screen-tag">mpv 画面窗口</span>
+          <span className="po-screen-tag">mpv 内嵌画面</span>
         </div>
       </div>
 

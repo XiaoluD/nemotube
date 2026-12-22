@@ -57,7 +57,7 @@ pub fn run() {
             yt_kernel_info,
             yt_settings_get,
             yt_settings_set,
-            // B · URL 与播放（7）
+            // B · URL 与播放（8，含 M1.5 画面几何）
             yt_parse_url,
             yt_play,
             yt_play_from_clipboard,
@@ -65,6 +65,7 @@ pub fn run() {
             yt_set_paused,
             yt_seek,
             yt_set_volume,
+            yt_player_geometry,
             // C · 订阅库（5）
             yt_add_source,
             yt_refresh_source,

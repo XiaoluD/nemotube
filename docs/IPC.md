@@ -42,7 +42,7 @@
 
 ---
 
-## 2. 命令全表（37）
+## 2. 命令全表（38）
 
 > 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
 
@@ -130,6 +130,14 @@
 |---|---|---|---|---|---|
 | 36 | `yt_comments_list` | `{ vid: string, cursor?: string, sort?: "top" \| "new" }`（缺省 `top`） | `{ items: Comment[], cursor: string \| null, total?: string }` | 评论抽屉（P01 补屏，见 `docs/P01-COMMENTS.md`） | 引擎 `comments_list`；**≤20 条/页**；`cursor:null` = 没有更多；每条内嵌 `replies_preview ≤3` 条；`total` = 原样字符串（如 `"2,464,084 条评论"`，可能缺省）；硬超时 8s → `NETWORK`；`vid` 非 11 位 → `URL_INVALID` |
 | 37 | `yt_comments_replies` | `{ vid: string, cid: string, cursor?: string }` | `{ items: Comment[], cursor: string \| null }` | 抽屉·「展开 N 条回复」 | 引擎 `comments_replies`；`cid` = 顶层评论 `cid`；≤20 条/页；返回项 `replies_preview` 恒为 `[]`；超时 8s → `NETWORK` |
+
+### I · 内嵌画面几何（1 · M1.5 新增，W3）
+
+> 职责边界：**后端不算任何坐标**，只收前端量好的 `.po-screen` 内缩量（CSS px，左上原点）并落到原生视频视图（`render::apply_geometry`）；`host_w/host_h` 同时传视口尺寸作兜底。`host_w == 0 || host_h == 0` 约定为「画面区不存在」→ 隐藏原生视图（覆盖态关闭时发一次）。best-effort：内核不可用 / 参数异常一律回 `{}`，不弹错。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 38 | `yt_player_geometry` | `{ l: number, t: number, r: number, b: number, host_w: number, host_h: number, epoch: number }` | `{}` | `PlayerOverlay` rAF 量 `.po-screen`（仅变化时发） | 转内核 `geometry` op（`GeometryAck{epoch}` 内核事件仍只在桥内消费）；`epoch` 单调递增防乱序；`host_w/host_h = 0` → 隐藏原生视图；AppKit 落地在主线程合并派发（最新几何优先） |
 
 **`Comment` 结构（snake_case，`web/src/core/types.ts` 镜像）**
 
@@ -294,4 +302,5 @@
 | v1.0 | 2026-12-22 | 首版冻结（Sean 拍板「按建议全定」，`DECISIONS.md` D-01…D-17）：把 plan §3.8 + 报告 §8.3 + P01 §05 合成唯一清单；27 命令 / 6 事件 / 10 错误码；`yt_play{vid?\|url?}` 二选一；`yt_settings_set(section, patch)`；`yt_probe` 出参 4 项；补 `yt_kernel_info` / `yt_seek` / `yt_fav_*` / `yt_history_list` / `yt-play` 之外的事件 `yt-time-pos` / `yt_play_from_clipboard`；新增 `MPV_UNAVAILABLE`；搜索超时 8s |
 | **v1.1** | 2026-12-22 | D-19 落字（账号域 + 双引擎 + 评论只读）：**+10 命令**（G 账号 8 条 #28–#35、H 评论 2 条 #36–#37）→ **37 命令**；**+1 事件** `yt-auth-changed` → **7 事件**；**+2 错误码** `AUTH_REQUIRED` / `AUTH_FAILED` → **12 码**；+动作枚举 `login`；§3.1 双引擎分支（`engine: ytdlp\|direct`）；§7 加引擎三条超时；配套 `docs/SIDECAR.md`（v2 起为 `docs/ENGINE.md`，D-21）、`docs/P01-COMMENTS.md`、`DATA-MODEL.md` settings.tube 增 `engine` + `account`。**`KERNEL-CONTRACT` 不改** |
 | **v1.2** | 2026-12-22 | **D-21 口径变更（非功能变更）**：`sidecar` → 进程内引擎模块 `crates/nemo-yt`（`docs/ENGINE.md` v2 取代 `docs/SIDECAR.md` v1）；37 命令 / 7 事件 / 12 错误码 / 全部入参出参**不变**；仅 §2 G/H 说明列与 §3.1 §4 §7 的实现指向由 `sidecar /…` 改为引擎方法名 |
+| **v1.3** | 2026-12-22 | **M1.5 W3 内嵌画面**：**+1 命令** `#38 yt_player_geometry`（前端上报 `.po-screen` 内缩量 → 内核 `geometry` op → 原生 mpv 视图）→ **38 命令**；7 事件 / 12 错误码 / 内核 10 op 8 事件**不变**；`docs/DESIGN.md` §6 画面矩形口径不变 |
 | **v1.2 注记** | 2026-12-22 | **ADR-001-C（只加注记，不改字段名 / 不改出参形状，不升 v1.3）**：#29 备注写明「出参不含 `device_code`」；#30 备注写明「入参 `device_code` 字段名沿用 v1.2，值 = #29 的 `user_code`，后端以它查内存 pending flow」——见 `docs/ADR-001-m1-contract-notes.md`。闸门 `tools/test/ipc-contract.test.js` 增补契约面断言（入参键名 / 事件载荷键名 / 映射表 / 信封 / emit 核查） |

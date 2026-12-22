@@ -8,6 +8,7 @@
 use serde_json::Value;
 use tauri::State;
 
+use crate::bridge;
 use crate::domain;
 use crate::error::{self, codes, AppError};
 use crate::state::AppState;
@@ -134,6 +135,45 @@ pub async fn yt_seek(state: State<'_, AppState>, pos: f64) -> Result<Value, Valu
 pub async fn yt_set_volume(state: State<'_, AppState>, volume: f64) -> Result<Value, Value> {
     let core = state.core.clone();
     run(move || domain::player::set_volume(&core, volume)).await
+}
+
+/// #38 `yt_player_geometry{l,t,r,b,host_w,host_h,epoch}` → `{}`
+///
+/// 前端量好 `.po-screen` 的 `getBoundingClientRect()` 后下发（内缩量，CSS px；左上原点）；
+/// `host_w == 0 || host_h == 0` = 画面区不存在（覆盖态关闭）→ 隐藏原生画面视图。
+/// 只做「登记 + 交给内核 geometry op」，不阻塞；`kernel` 不可用 / 参数异常一律吞掉回 `{}`
+///（几何同步是 best-effort，不能因为一条布局消息给用户弹错）。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_player_geometry(
+    state: State<'_, AppState>,
+    l: f64,
+    t: f64,
+    r: f64,
+    b: f64,
+    host_w: f64,
+    host_h: f64,
+    epoch: u64,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || {
+        if let Some(kernel) = core.kernel() {
+            let clean = |v: f64| if v.is_finite() && v >= 0.0 { v as f32 } else { 0.0 };
+            let g = nemo_kernel::Geometry {
+                l: clean(l),
+                t: clean(t),
+                r: clean(r),
+                b: clean(b),
+                host_w: if host_w.is_finite() && host_w > 0.0 { host_w as u32 } else { 0 },
+                host_h: if host_h.is_finite() && host_h > 0.0 { host_h as u32 } else { 0 },
+                epoch,
+            };
+            if let Ok(arg) = serde_json::to_value(g) {
+                let _ = bridge::dispatch_op(&kernel, "geometry", arg);
+            }
+        }
+        Ok(Value::Null)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------

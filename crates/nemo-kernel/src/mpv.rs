@@ -5,10 +5,12 @@
 //! - 事件：`Ready / Loaded / FirstFrame / TimePos / Paused / Eof / LoadFailed / GeometryAck`
 //! - 错误码：`Unavailable / LoadFailed / NoFirstFrame / BadMedia`
 //!
-//! 实现口径（M1）：
-//! - **输出**：默认 `vo=gpu`（libmpv 自建播放窗口，M1 先让画面/声音真实可用）；可用环境变量
-//!   `NEMO_MPV_VO` 覆盖（如测试时 `NEMO_MPV_VO=null`）。M1.5 再换 `mpv_render_context` 嵌进
-//!   宿主窗口（`gl.rs / view.rs`），本文件 API 不变。
+//! 实现口径（M1.5 起嵌入渲染）：
+//! - **输出（macOS 默认）**：`vo=libmpv` + libmpv render API（OpenGL 3.2 core CGL 离屏
+//!   FBO / IOSurface 环形缓冲）→ `CALayer.contents` 上屏，视图由宿主在启动时用
+//!   `attach_window(ns_window)` 挂进主窗口（`render/mod.rs`，同小丑鱼 2.1.4 路线）；
+//!   不依赖 Vulkan/MoltenVK、没有第二扇窗。可用环境变量 `NEMO_MPV_VO` 强制覆盖回旧路径
+//!   （如 `NEMO_MPV_VO=null` 无头测试、或其它平台退回 `vo=gpu` 独立窗口）。
 //! - **首帧**：`docs/SPIKE-2026-12-22.md` ⑤ 实测第 1 帧是黑帧。M1 口径：`FILE_LOADED` 之后
 //!   第 2 次 `time-pos` 回调才判 `FirstFrame`（≈ 跳过黑帧），`ms` 从 `play()` 起算。
 //! - **15s 无首帧**：`play()` 起独立计时线程；超时 → `stop` + `LoadFailed{NoFirstFrame, detail}`
@@ -56,6 +58,47 @@ const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const END_FILE_EOF: c_int = 0;
 const END_FILE_ERROR: c_int = 4;
+
+// ---- libmpv render API（client.h 的 mpv_render_param / mpv_opengl_*）----
+const MPV_RENDER_PARAM_INVALID: c_int = 0;
+const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
+
+#[repr(C)]
+struct MpvRenderParam {
+    type_: c_int,
+    data: *mut c_void,
+}
+
+impl MpvRenderParam {
+    fn new(type_: c_int, data: *mut c_void) -> Self {
+        Self { type_, data }
+    }
+    fn end() -> Self {
+        Self { type_: MPV_RENDER_PARAM_INVALID, data: std::ptr::null_mut() }
+    }
+}
+
+#[repr(C)]
+struct MpvOpenGlInitParams {
+    get_proc_address:
+        Option<extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void>,
+    get_proc_address_ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvOpenGlFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
+
+/// 渲染目标上限（4K 级别；超过按比例缩到上限内）。
+const MAX_RENDER_W: usize = 3840;
+const MAX_RENDER_H: usize = 2160;
 
 // ---- mpv 事件结构（repr(C)，字段顺序 = client.h）----
 #[repr(C)]
@@ -110,6 +153,12 @@ struct Api {
     wait_event: unsafe extern "C" fn(MpvHandle, f64) -> *mut MpvEvent,
     command: unsafe extern "C" fn(MpvHandle, *const *const c_char) -> c_int,
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    render_context_create:
+        unsafe extern "C" fn(*mut *mut c_void, MpvHandle, *mut MpvRenderParam) -> c_int,
+    render_context_free: unsafe extern "C" fn(*mut c_void),
+    render_context_update: unsafe extern "C" fn(*mut c_void) -> u64,
+    render_context_render:
+        unsafe extern "C" fn(*mut c_void, *mut MpvRenderParam) -> c_int,
 }
 
 unsafe impl Send for Api {}
@@ -161,6 +210,22 @@ impl Api {
                     unsafe extern "C" fn(MpvHandle, *const *const c_char) -> c_int
                 ),
                 error_string: sym!("mpv_error_string", unsafe extern "C" fn(c_int) -> *const c_char),
+                render_context_create: sym!(
+                    "mpv_render_context_create",
+                    unsafe extern "C" fn(*mut *mut c_void, MpvHandle, *mut MpvRenderParam) -> c_int
+                ),
+                render_context_free: sym!(
+                    "mpv_render_context_free",
+                    unsafe extern "C" fn(*mut c_void)
+                ),
+                render_context_update: sym!(
+                    "mpv_render_context_update",
+                    unsafe extern "C" fn(*mut c_void) -> u64
+                ),
+                render_context_render: sym!(
+                    "mpv_render_context_render",
+                    unsafe extern "C" fn(*mut c_void, *mut MpvRenderParam) -> c_int
+                ),
                 _lib: lib,
             };
             Ok(api)
@@ -285,6 +350,10 @@ struct Shared {
     frame_ticks: AtomicU64,
     /// FILE_LOADED 已到达。
     loaded: AtomicBool,
+    /// 走内嵌渲染路径（`vo=libmpv` + render API）。`false` = 旧 `vo=gpu/null` 路径。
+    render_active: bool,
+    /// 本次 load 已经真正渲染出过至少一帧视频画面（FirstFrame 的闸门：纯音频不算）。
+    video_ok: AtomicBool,
 }
 
 /// `Shared.load` 加锁（中毒用 `into_inner()` 恢复）。
@@ -298,6 +367,7 @@ pub struct MpvPlayer {
     ctx: usize, // *mut c_void；mpv 的 handle 跨线程安全（client API 线程安全）
     shared: Arc<Shared>,
     tx: Sender<TaggedEvent>,
+    render_active: bool,
 }
 
 unsafe impl Send for MpvPlayer {}
@@ -362,7 +432,15 @@ impl MpvPlayer {
         }
 
         // 初始化前选项（调优与无副作用）
-        let vo = std::env::var("NEMO_MPV_VO").unwrap_or_else(|_| "gpu".into());
+        // 输出路径：macOS 默认 `vo=libmpv`（render API 内嵌，render_loop 负责出图）；
+        // `NEMO_MPV_VO` 非空 = 强制旧路径（无头测试 `null` / 其它平台 `gpu`）。
+        let env_vo = std::env::var("NEMO_MPV_VO").ok().filter(|v| !v.trim().is_empty());
+        let render_active = cfg!(target_os = "macos") && env_vo.is_none();
+        let vo = match env_vo {
+            Some(v) => v,
+            None if cfg!(target_os = "macos") => "libmpv".to_string(),
+            None => "gpu".to_string(),
+        };
         let mut opts: Vec<(&str, String)> = vec![
             ("config", "no".into()),
             ("terminal", "no".into()),
@@ -384,7 +462,7 @@ impl MpvPlayer {
             ("cache", "yes".into()),
             ("cache-secs", cfg.cache_secs.to_string()),
         ];
-        if vo != "null" {
+        if vo != "null" && vo != "libmpv" {
             opts.push(("force-window", "yes".into()));
         }
         for (k, v) in &opts {
@@ -418,6 +496,8 @@ impl MpvPlayer {
             started: Mutex::new(None),
             frame_ticks: AtomicU64::new(0),
             loaded: AtomicBool::new(false),
+            render_active,
+            video_ok: AtomicBool::new(false),
         });
 
         // 事件线程：mpv_wait_event → KernelEvent（只由宿主 bridge 消费）
@@ -434,6 +514,26 @@ impl MpvPlayer {
                 .map_err(|_| KernelError::Unavailable)?;
         }
 
+        // 渲染线程（唯一出图路径：render API + 离屏 GL + IOSurface 上屏）。
+        // 必须等 render context 建好再返回：mpv 的 `vo/libmpv` 在 loadfile 初始化 VO 时
+        // 若还没 set render context，会报 `[vo/libmpv] No render context set.` →
+        // `Error opening/initializing the selected video_out` → `Video: no video`（只有声音）。
+        if render_active {
+            let api = api.clone();
+            let shared = shared.clone();
+            let ctx_addr = ctx as usize;
+            let (init_tx, init_rx) = std::sync::mpsc::channel::<bool>();
+            std::thread::Builder::new()
+                .name("nemo-mpv-render".into())
+                .spawn(move || render_loop(api, ctx_addr as MpvHandle, shared, init_tx))
+                .map_err(|_| KernelError::Unavailable)?;
+            match init_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+                Ok(true) => {}
+                Ok(false) => eprintln!("[mpv] render: 初始化失败，视频将无画面"),
+                Err(_) => eprintln!("[mpv] render: 等待 render context 超时（3s）"),
+            }
+        }
+
         let _ = tx.send(TaggedEvent::new(0, KernelEvent::Ready));
 
         Ok(Self {
@@ -441,6 +541,7 @@ impl MpvPlayer {
             ctx: ctx as usize,
             shared,
             tx,
+            render_active,
         })
     }
 
@@ -485,6 +586,9 @@ impl MpvPlayer {
         self.shared.first_frame_done.store(false, Ordering::SeqCst);
         self.shared.frame_ticks.store(0, Ordering::SeqCst);
         self.shared.loaded.store(false, Ordering::SeqCst);
+        self.shared.video_ok.store(false, Ordering::SeqCst);
+        // 新 load：画面先藏起来（网页占位盖着），渲染出第一帧真实视频再揭盖
+        crate::render::set_render_ready(false);
         if let Ok(mut r) = self.shared.ring.lock() {
             r.clear();
         }
@@ -522,6 +626,7 @@ impl MpvPlayer {
         self.shared.first_frame_done.store(true, Ordering::SeqCst);
         self.shared.epoch.fetch_add(1, Ordering::SeqCst);
         load_state(&self.shared).clear();
+        crate::render::set_render_ready(false);
         let ctx = self.ctx as MpvHandle;
         let _ = cmd(&self.api, ctx, &["stop"]);
         self.reset_load_options();
@@ -643,9 +748,12 @@ impl MpvPlayer {
         }
     }
 
-    /// `geometry`：M1 只发 `GeometryAck`（嵌入渲染 M1.5 落地后接 `gl.rs/view.rs`）。
+    /// `geometry`：把前端量好的画面矩形（相对视口的内缩量）落到原生视图 + 回 `GeometryAck`。
+    ///
+    /// 约定：`host_w == 0 || host_h == 0` = 画面区不存在（覆盖态关闭等）→ 隐藏原生视图。
+    /// 实际 AppKit 落地在主线程（`render::apply_geometry` 合并派发），本调用只登记 + ack。
     pub fn geometry(&self, g: Geometry) -> Result<(), KernelError> {
-        let _ = (g.l, g.t, g.r, g.b, g.host_w, g.host_h);
+        crate::render::apply_geometry(g.l, g.t, g.r, g.b, g.host_w, g.host_h);
         // 非 load 事件：信封 epoch 恒 0（宿主不做 load 归属过滤；geo 的 epoch 在载荷里）
         let _ = self.tx.send(TaggedEvent::new(0, KernelEvent::GeometryAck { epoch: g.epoch }));
         Ok(())
@@ -660,6 +768,11 @@ impl MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
+        if self.render_active {
+            // 先让渲染线程退出（它持有 mpv render context，必须在 terminate_destroy 前放手）
+            self.shared.alive.store(false, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         let ctx = self.ctx as MpvHandle;
         unsafe { (self.api.terminate_destroy)(ctx) };
     }
@@ -710,6 +823,142 @@ fn first_frame_watchdog(
     }
 }
 
+/// 渲染线程（macOS 内嵌路径）：建 CGL 离屏上下文 + mpv render context，
+/// 每帧渲进 IOSurface 支撑的环形 FBO → flush → 交给主线程塞 `CALayer.contents`。
+///
+/// 必须注意：OpenGL render context 要求「创建线程 == 渲染线程」，所以这里建、这里渲。
+fn render_loop(
+    api: Arc<Api>,
+    ctx: MpvHandle,
+    shared: Arc<Shared>,
+    init_tx: std::sync::mpsc::Sender<bool>,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::render::{deliver_frame, gl, pixel_dims, set_render_ready};
+        use std::time::Duration;
+
+        let mut glctx = match gl::GlCtx::new() {
+            Some(g) => g,
+            None => {
+                eprintln!("[mpv] render: CGL 3.2 core 离屏上下文创建失败 → 无视频输出");
+                let _ = init_tx.send(false);
+                return;
+            }
+        };
+        let init = MpvOpenGlInitParams {
+            get_proc_address: Some(gl::get_proc_address),
+            get_proc_address_ctx: std::ptr::null_mut(),
+        };
+        let Some(api_type) = cs("opengl") else {
+            let _ = init_tx.send(false);
+            return;
+        };
+        let mut params = [
+            MpvRenderParam::new(MPV_RENDER_PARAM_API_TYPE, api_type.as_ptr() as *mut c_void),
+            MpvRenderParam::new(
+                MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                &init as *const MpvOpenGlInitParams as *mut c_void,
+            ),
+            MpvRenderParam::end(),
+        ];
+        let mut rctx: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe { (api.render_context_create)(&mut rctx, ctx, params.as_mut_ptr()) };
+        if rc < 0 || rctx.is_null() {
+            eprintln!("[mpv] render: mpv_render_context_create 失败 rc={rc}");
+            let _ = init_tx.send(false);
+            return;
+        }
+        eprintln!("[mpv] render: ready (vo=libmpv / OpenGL CGL offscreen / IOSurface)");
+        let _ = init_tx.send(true);
+        loop {
+            if !shared.alive.load(Ordering::SeqCst) {
+                break;
+            }
+            // update 返回位掩码，1 = 有新帧
+            let flags = unsafe { (api.render_context_update)(rctx) };
+            if flags & 1 == 0 {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            let src_w = parse_u(get_prop(&api, ctx, "width"));
+            let src_h = parse_u(get_prop(&api, ctx, "height"));
+            if src_w == 0 || src_h == 0 {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            // 渲染目标 = 视频视图物理像素（mpv 自己做缩放与黑边填充）；视图未摆好退回源分辨率
+            let (vw, vh) = pixel_dims();
+            let (rw, rh) =
+                if vw >= 16 && vh >= 16 { (vw, vh) } else { (src_w as usize, src_h as usize) };
+            let (w, h) = clamp_render_size(rw, rh, MAX_RENDER_W, MAX_RENDER_H);
+            glctx.make_current();
+            let (fbo, fw, fh) = glctx.fbo_for(w as i32, h as i32);
+            let mut fbo_p = MpvOpenGlFbo { fbo, w: fw, h: fh, internal_format: 0x8058 };
+            let mut block: c_int = 0;
+            let mut rp = [
+                MpvRenderParam::new(
+                    MPV_RENDER_PARAM_OPENGL_FBO,
+                    &mut fbo_p as *mut MpvOpenGlFbo as *mut c_void,
+                ),
+                MpvRenderParam::new(
+                    MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                    &mut block as *mut c_int as *mut c_void,
+                ),
+                MpvRenderParam::end(),
+            ];
+            let rc = unsafe { (api.render_context_render)(rctx, rp.as_mut_ptr()) };
+            if rc < 0 {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            glctx.flush();
+            let surf = glctx.surface();
+            if surf.is_null() {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            if shared.loaded.load(Ordering::SeqCst) {
+                if !shared.video_ok.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "[mpv] render: first video frame {}x{} (src {}x{})",
+                        w, h, src_w, src_h
+                    );
+                }
+                set_render_ready(true);
+            }
+            // 只有视图可见时才把帧交给主线程上屏：覆盖态关闭（返回列表后 nowbar 继续放音频）
+            // 时视图已隐藏，每帧 setContents 只是白折腾主线程。重新打开覆盖态后下一帧即恢复。
+            if crate::render::is_visible() {
+                deliver_frame(surf);
+            }
+        }
+        unsafe { (api.render_context_free)(rctx) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (api, ctx, shared);
+        let _ = init_tx.send(false);
+    }
+}
+
+/// 把渲染目标等比缩到上限内（4K 封顶，避免超大视图分配巨量 IOSurface）。
+fn clamp_render_size(w: usize, h: usize, max_w: usize, max_h: usize) -> (usize, usize) {
+    if w == 0 || h == 0 {
+        return (0, 0);
+    }
+    let (mut w, mut h) = (w, h);
+    if w > max_w {
+        h = h * max_w / w;
+        w = max_w;
+    }
+    if h > max_h {
+        w = w * max_h / h;
+        h = max_h;
+    }
+    (w.max(2), h.max(2))
+}
+
 /// 事件线程：`mpv_wait_event` → `TaggedEvent { epoch, event }`。
 ///
 /// 归属判定（`KERNEL-CONTRACT.md` §3 op play：「每次 play 递增 load_seq，旧 load 的迟到事件
@@ -735,6 +984,7 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                 // alive=false → `play()` 立刻回 Unavailable（不白等 15s）；宿主重建实例。
                 shared.alive.store(false, Ordering::SeqCst);
                 load_state(shared).clear();
+                crate::render::set_render_ready(false);
                 break;
             }
             MPV_EVENT_LOG_MESSAGE => {
@@ -808,12 +1058,16 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                             }
                             l.epoch
                         };
-                        // 首帧：FILE_LOADED 之后第 2 次 time-pos（黑帧不计，SPIKE ⑤）
+                        // 首帧：FILE_LOADED 之后第 2 次 time-pos（黑帧不计，SPIKE ⑤）；
+                        // 内嵌渲染路径下还必须真的渲染出过一帧视频（纯音频 time-pos 也走，
+                        // 但不能算「起播成功」——否则「有声音没画面」会被当成功，见 D-19）。
                         if shared.loaded.load(Ordering::SeqCst)
                             && !shared.first_frame_done.load(Ordering::SeqCst)
                         {
                             let n = shared.frame_ticks.fetch_add(1, Ordering::SeqCst) + 1;
-                            if n >= 2 {
+                            let video_ready =
+                                !shared.render_active || shared.video_ok.load(Ordering::SeqCst);
+                            if n >= 2 && video_ready {
                                 shared.first_frame_done.store(true, Ordering::SeqCst);
                                 let ms = shared
                                     .started
@@ -875,6 +1129,8 @@ fn event_loop(api: &Arc<Api>, ctx: MpvHandle, shared: &Arc<Shared>, tx: &Sender<
                 // （否则 15s 后还会多一条 NoFirstFrame，日志里就是 QA 看到的
                 //  "load-failed ignored (no active session) code=MPV_NO_FIRST_FRAME"）
                 shared.first_frame_done.store(true, Ordering::SeqCst);
+                // 播完 / 失败：收起原生画面（网页占位重新露出）
+                crate::render::set_render_ready(false);
                 if e.reason == END_FILE_EOF {
                     let _ = tx.send(TaggedEvent::new(epoch, KernelEvent::Eof));
                 } else {

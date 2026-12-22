@@ -820,6 +820,11 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       return ok({ applied: true });
     }
 
+    case "yt_player_geometry": {
+      // M1.5 内嵌画面几何：浏览器预览没有原生视图，吞掉即可
+      return ok({});
+    }
+
     case "yt_set_volume": {
       settings.tube.volume = clamp(Math.round(num(a, "volume", 80)), 0, 100);
       return ok({});
