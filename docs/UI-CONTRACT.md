@@ -47,11 +47,14 @@
     <header class="topbar">…</header>                ← 52
     <div class="stage-wrap">                         ← 相对定位容器（弹层都挂这一层）
       <section class="stage">…</section>             ← 滚动内容区
-      <div class="screen"></div>                     ← 视频矩形（合并时 mpv 落位来源，永久节点）
+      <div class="player-overlay">                   ← 覆盖态（body.po-on）：.screen 全幅透明洞（原生视频垫在 webview 下）
+        <div class="screen">                         ←   .screen-ov 状态浮层 / .play-state 暂停徽标 / .playbar 画面内控制条
+          <div class="playbar">…</div>               ←   .pb-seek 顶缘红线兼进度 · .ctl 40 圆键 · .volwrap 音量 · .pb-flex
+        </div>
+      </div>
     </div>
     <footer class="nowbar" aria-label="正在播放">     ← 60
-      <div class="now-main">…</div><div class="now-ctl">…</div>
-      <span class="track">…</span>
+      <div class="now-main">…</div><div class="now-prog">…</div><div class="controls">…</div>
     </footer>
   </div>
 </div>
@@ -69,10 +72,11 @@
 | `.rail`（300，`--rail-w`） | `.rail` | `.rail` | 已一致 |
 | `.rail-head`（收起+外观键，右对齐） | `.rail-head`（标题「订阅」+ 添加键） | 只锁「`.rail` 第一行 = `.rail-head`」，内部子节点各自定 | 登记（C-3） |
 | `.rail-search-row` > `.rail-search` > `.rail-search-input` | 无（顶栏 `.search-pill`） | **D-3 定稿：搜索落 rail inline、`⌘F` 聚焦**；顶栏 `.search-pill` 移出并删；实测基准 `.rail-search` 275×36 / `--radius-btn`(10) / bg `--color-bg` / border `--color-line-strong` / input 13px / `:focus-within` 边框 `--color-brand` | **本轮**（`Topbar.tsx` 去 pill、`Rail.tsx` 加行 + `⌘F` 绑定） |
-| `.stage` | `.stage` | `.stage` | 已一致 |
-| `.screen`（mpv 矩形来源，永久节点） | 无（`.player-overlay .po-screen` 是覆盖态容器） | `.stage-wrap` 内 `.screen`；`.po-screen` 保留为 NemoTube 自有 | 合并时 |
-| `.nowbar` | `.nowbar` | `.nowbar` | 已一致 |
-| `.now-main` / `.now-fav` / `.now-prog` | `.now-main` / `.now-ctl` / `.track` | 三段骨架：主块 `.now-main` · 控制组 `.now-ctl` · 轨道 `.track`；`.now-prog` 登记等价 | 阶段3 |
+| `.stage` | `.stage` | `.stage`（原生壳覆盖态 `html.native body.po-on` 下 `visibility:hidden`：webview 透明让位给垫底的视频视图，列表不能从透明画面里透出来；滚动位置保留） | 已一致（2026-12-23 补透明洞） |
+| `.screen`（mpv 矩形来源，永久节点） | `.player-overlay .po-screen`（820 圆角卡片） | **已对齐（2026-12-23）**：覆盖态 `PlayerOverlay` 的 `.screen` 全幅（`inset:0` / 圆角 0 / `--color-bg-deep`）；原生壳 `html.native body.po-on` 下透明（视频垫在 webview 下，`render/view.rs` Below + 底板）；`.po-screen` 退役 | 已落地 |
+| `.nowbar` | `.nowbar` | `.nowbar` | 已一致（2026-12-23：对齐基准通栏平铺，去掉 ≥961 的 `margin:0 12px`——播放态 body 透明时两侧 12px 会成透窗缝） |
+| `.now-main` / `.now-fav` / `.now-prog` / `.controls` | `.now-main` / `.now-ctl` / `.track` | **已对齐（2026-12-23）**：三段骨架 `.now-main`（`.now` 标题 + `.now-fav` 星）· `.now-prog`（`.prog-ico` + `.prog-text`）· `.controls`（`.ctl` / `.volwrap`，基准 theme.css:1515/1557）；`.now-ctl` / `.track` / `.autonext` / `.now-thumb` 退役，进度上移到 `.playbar .pb-seek` | 已落地 |
+| `.playbar` / `.playbar .ctl` / `.playbar .volwrap` / `.play-state` / `.overlay`（→`.screen-ov`） | 无（`.po-ctl` / `.po-progress` / `.po-info`） | **新增对齐（2026-12-23）**：`.playbar`（absolute bottom / 30px 14px 12px / 底部渐变 / z 由 DOM 序）· 裸图标 40 圆键 `.playbar .ctl` · 音量 `.playbar .volwrap` · `.pb-seek` 顶缘红线兼可拖进度 · `.screen-ov`+`.ov-title`/`.ov-sub` · `.play-state .badge`；`.po-*` 退役 | 已落地 |
 | `.settings-scrim` > `.settings` > `.settings-head` > `.settings-title` + `.iconbtn` + `.settings-body` | 15:28 已改：`.settings-scrim` > `.settings.settings-tabbed` > `.settings-head`（`.settings-back` + `.settings-title`）+ `.settings-body` | `.settings-scrim` > `.settings`（含 `.settings-head/.settings-title/.settings-body`）；**评论抽屉 = `.settings-scrim > .settings.drawer`**（保留右侧停靠）。NemoTube 自有修饰/内部类登记：`.settings-tabbed`（tab 布局）、`.settings-scroll` | **已一致**（外壳 + head 结构已会合） |
 | 设置视图内部件：`.set-nav` / `.nav-cap` / `.set-search` / `.settings-back` / `.settings-view-hint` / `.settings-section` / `.section-label` / `.row` | 15:28 已用上 `.settings-back` / `.settings-view-hint` / `.settings-section`；`.sheet-nav` / `.sheet-main` 已去 | **登记为基准名**（剩余 `.set-nav/.nav-cap/.set-search/.section-label/.row` 按基准名补） | 已部分落地 / 余项阶段2 |
 | `.scrim`（纯遮罩，无面板，如 `#railScrim`） | `.scrim`（居中容器 `padding:24px`） | `.scrim` = **纯遮罩**；带面板一律 `.settings-scrim` | 阶段2（C-2） |
@@ -140,7 +144,7 @@ vrail 64 / rail 300 / topbar 52 **两边一致**（1440×900 实测）；nowbar 
 
 ## 5. 变体词表与状态词表
 
-**变体词表（动作类）**：`.btn` 基座 · `.btn.ok` 主按钮（一屏只出现一次）· `.btn.danger` 危险 · `.btn.on` 选中 · `.iconbtn` 图标键 · `.seg > button` 分段项。NemoTube 自有保留：`.btn-ghost`（待 U-04）、`.chip` / `.chip-ok` / `.chip-warn` / `.chip-danger`、`.cnt`、`.vrow` / `.vcard`、`.po-*`（覆盖态）、`.err-*`（错误卡）、`.sheet-nav` / `.sheet-main`（设置内部）。
+**变体词表（动作类）**：`.btn` 基座 · `.btn.ok` 主按钮（一屏只出现一次）· `.btn.danger` 危险 · `.btn.on` 选中 · `.iconbtn` 图标键 · `.ctl` / `.ctl.ctl-sq` 底栏与面板上的 34 高按钮（基准 theme.css:1515；`.primary` 主键渐变）· `.volwrap` 音量壳（基准 theme.css:1557；`.playbar` 内归零成裸图标+滑条）· `.seg > button` 分段项。NemoTube 自有保留：`.btn-ghost`（待 U-04）、`.chip` / `.chip-ok` / `.chip-warn` / `.chip-danger`、`.cnt`、`.vrow` / `.vcard`、`.screen` / `.screen-ov` / `.play-state` / `.playbar` / `.pb-*`（覆盖态，基准名；2026-12-23 起 `.po-*` 退役）、`.err-*`（错误卡）、`.sheet-nav` / `.sheet-main`（设置内部）。
 
 | 状态 | 唯一表达 | 规则 |
 |---|---|---|

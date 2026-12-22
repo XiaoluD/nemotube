@@ -1,14 +1,23 @@
 // PlayerOverlay：播放覆盖态 —— 绝对定位盖在 .stage-wrap 上（Stage 不卸载 → 返回列表时滚动位置保留）。
-// M1.5：视频画面由内嵌 libmpv 渲染（render API → IOSurface → 原生视图，摆在 .po-screen 矩形上）；
-// 本组件用 rAF 量 .po-screen 的内缩量并 yt_player_geometry 上报，原生视频视图盖在占位之上。
+// 2026-12-23 对齐小丑鱼播放界面：全幅 .screen（无圆角 / 无标题块；原生视频视图垫在 webview 之下）+
+// 画面内 .playbar（悬停浮现 · 2.6s 空闲淡出 · 顶缘红线兼可拖进度）+ 中央 .play-state 暂停徽标 +
+// .screen-ov 状态浮层（连接中 / 播放已结束）；标题 / 频道信息 / 收藏星改由 Nowbar 承载。
 // 状态机严格按 P01 §02：phase 只由 yt-play-state / yt-time-pos / yt-error 推进，本组件只读 state.play，不猜。
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
-import { errorToastText } from "../core/errors";
-import { fmtPos, gradientClass } from "../core/format";
+import { fmtPos } from "../core/format";
 import * as api from "../core/ipc";
-import type { AppError } from "../core/types";
+
+/** 控制条空闲淡出时长（ms）：基准 pbWake 的 2600ms（52-fs.js） */
+const PB_IDLE_MS = 2600;
 
 export function PlayerOverlay() {
   const { state, actions } = useStore();
@@ -17,16 +26,9 @@ export function PlayerOverlay() {
   const phase = play.phase;
   const tube = settings.tube;
 
-  // 标准档 UI 占位（点赞 / 稍后看）：本地态，换视频即重置；未登录时后端回 AUTH_REQUIRED → toast 引导登录
-  const [liked, setLiked] = useState(false);
-  const [watchLater, setWatchLater] = useState(false);
-  useEffect(() => {
-    setLiked(false);
-    setWatchLater(false);
-  }, [vid]);
-
-  // M1.5 内嵌画面几何：rAF 量 .po-screen 的 getBoundingClientRect()，按「四边内缩量」上报内核；
-  // 只在整数值变化时发 IPC（窗口缩放 / 抽屉开合 / 布局切换都能跟上）。卸载时发 0 → 隐藏原生视图。
+  /* ── M1.5 内嵌画面几何：rAF 量 .screen 的 getBoundingClientRect()，按「四边内缩量」上报内核 ──
+     .screen 是全幅透明洞（原生壳里视频视图正垫在它下面，由内核按物理像素落位）；
+     只在整数值变化时发 IPC（窗口缩放 / 全屏 / 布局切换都能跟上）。卸载时发 0 → 隐藏原生视图。 */
   const screenRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = screenRef.current;
@@ -59,241 +61,280 @@ export function PlayerOverlay() {
     };
   }, [vid]);
 
+  /* ── 画面内控制条自动隐藏（基准 pbWake / pbCanHide）：鼠标 / 按键一有动作就浮现，2.6s 无操作淡出；
+     只有「正在播」且没有抽屉 / 弹层时才允许隐藏；焦点在控制条内（键盘 Tab）时长驻。 ── */
+  const [idle, setIdle] = useState(false);
+  const idleRef = useRef(false);
+  const idleTimer = useRef<number | null>(null);
+  const playbarRef = useRef<HTMLDivElement | null>(null);
+  const canHideRef = useRef(false);
+  const drawerOpen =
+    ui.commentOpen ||
+    ui.settingsTab !== null ||
+    !!state.dialog ||
+    !!state.menu ||
+    ui.paletteOpen ||
+    ui.addOpen ||
+    ui.shortcutsOpen;
+  canHideRef.current = phase === "playing" && !drawerOpen;
+
+  const wake = useCallback((): void => {
+    if (idleTimer.current !== null) window.clearTimeout(idleTimer.current);
+    if (idleRef.current) {
+      idleRef.current = false;
+      setIdle(false);
+    }
+    idleTimer.current = window.setTimeout(() => {
+      idleTimer.current = null;
+      if (!canHideRef.current) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && playbarRef.current?.contains(active)) return;
+      idleRef.current = true;
+      setIdle(true);
+    }, PB_IDLE_MS);
+  }, []);
+
+  useEffect(() => {
+    wake();
+    const onAct = (): void => wake();
+    window.addEventListener("pointermove", onAct);
+    window.addEventListener("pointerdown", onAct);
+    window.addEventListener("keydown", onAct);
+    return () => {
+      window.removeEventListener("pointermove", onAct);
+      window.removeEventListener("pointerdown", onAct);
+      window.removeEventListener("keydown", onAct);
+      if (idleTimer.current !== null) {
+        window.clearTimeout(idleTimer.current);
+        idleTimer.current = null;
+      }
+    };
+  }, [wake, phase, vid, drawerOpen]);
+
+  /* ── 音量：拖动中先改状态，松手（pointerup / keyup / blur）才落盘 yt_set_volume ── */
+  const [volDraft, setVolDraft] = useState<number | null>(null);
+  const lastVolRef = useRef<number>(tube.volume > 0 ? tube.volume : 80);
+  const shownVol = volDraft ?? tube.volume;
+  const commitVolume = (v: number): void => {
+    setVolDraft(null);
+    if (v > 0) lastVolRef.current = v;
+    actions.setVolume(v, true);
+  };
+  const onVolKey = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  /* 进度拖动（顶缘红线）：scrubbing 期间 store 丢弃 4Hz time-pos，松手才 yt_seek */
+  const [scrubbing, setScrubbing] = useState(false);
+  const scrubRef = useRef(false);
+  const seekRef = useRef<HTMLDivElement | null>(null);
+
   if (!vid) return null;
 
+  /* ── 进度（顶缘红线）：拖动期间乐观更新 + store 的 scrubbing 标记丢弃 4Hz time-pos；松手才 yt_seek ── */
   const dur = play.duration > 0 ? play.duration : play.durHint;
   const pos = Math.min(play.pos, dur > 0 ? dur : play.pos);
   const pct = dur > 0 ? Math.min(100, Math.max(0, (pos / dur) * 100)) : 0;
   const resolving = phase === "resolving";
   const playing = phase === "playing";
-  const canCtl = playing || phase === "paused";
-  const canComment = canCtl || phase === "stopped";
+  const stopped = phase === "stopped";
+  const canSeek = (playing || phase === "paused") && play.duration > 0;
   const autoplayPending = !!state.autoplay;
-  const fav = state.favIds.includes(vid);
 
-  const phaseLabel = resolving ? "解析中" : playing ? "正在播放" : phase === "paused" ? "已暂停" : "已停止";
+  const posFromEvent = (clientX: number): number => {
+    const el = seekRef.current;
+    if (!el) return 0;
+    const r = el.getBoundingClientRect();
+    const ratio = r.width > 0 ? Math.min(1, Math.max(0, (clientX - r.left) / r.width)) : 0;
+    return ratio * dur;
+  };
+  const onSeekDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (!canSeek) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    scrubRef.current = true;
+    setScrubbing(true);
+    actions.beginScrub();
+    actions.scrubTo(posFromEvent(e.clientX));
+  };
+  const onSeekMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (!scrubRef.current) return;
+    actions.scrubTo(posFromEvent(e.clientX));
+  };
+  const onSeekUp = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (!scrubRef.current) return;
+    scrubRef.current = false;
+    setScrubbing(false);
+    actions.endScrub(posFromEvent(e.clientX));
+  };
+  const onSeekCancel = (): void => {
+    if (!scrubRef.current) return;
+    scrubRef.current = false;
+    setScrubbing(false);
+    actions.endScrub(pos);
+  };
+  const onSeekKey = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      void actions.seekBy(-10);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      void actions.seekBy(10);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      void actions.seekAbs(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      void actions.seekAbs(dur);
+    }
+  };
 
+  /* ── 画面点击 / 主按钮：正在播 ↔ 暂停；已结束 → 从头重播（连接中不响应） ── */
   const mainPlay = (): void => {
     if (resolving) return;
-    if (phase === "stopped") {
-      void actions.playVideo({ vid, title: play.title, channel: play.channel, dur: play.durHint });
+    if (stopped) {
+      void actions.replay();
+      return;
+    }
+    void actions.togglePause();
+  };
+  const onScreenClick = (): void => {
+    if (resolving) return;
+    if (stopped) {
+      void actions.replay();
       return;
     }
     void actions.togglePause();
   };
 
-  const authAware = (err: AppError): void => {
-    if (err.code === "AUTH_REQUIRED") {
-      actions.toast("这个操作需要先登录 YouTube 账号（标准档）", {
-        kind: "error",
-        actionLabel: "去登录",
-        onAction: () => actions.openSettings("account"),
-        ttl: 6000,
-      });
-      return;
-    }
-    actions.toast(errorToastText(err), { kind: "error" });
-  };
-
-  const onLike = async (): Promise<void> => {
-    const next = !liked;
-    const r = await api.ytAccountSetLike(vid, next);
-    if (!r.ok) {
-      authAware(r.error);
-      return;
-    }
-    setLiked(r.value.liked);
-    actions.toast(r.value.liked ? "已点赞" : "已取消点赞", { kind: "ok" });
-  };
-
-  const onWatchLater = async (): Promise<void> => {
-    const r = await api.ytAccountAddWatchLater(vid);
-    if (!r.ok) {
-      authAware(r.error);
-      return;
-    }
-    setWatchLater(true);
-    actions.toast("已加入「稍后观看」", { kind: "ok" });
-  };
+  const playTitle = resolving ? "正在连接" : playing ? "暂停（空格）" : stopped ? "重新播放（空格）" : "继续播放（空格）";
+  const playAria = resolving ? "正在连接" : playing ? "暂停" : stopped ? "重新播放" : "继续播放";
 
   return (
-    <div className="player-overlay" role="region" aria-label="播放画面">
-      <div className="po-top">
-        <button type="button" className="btn btn-ghost" onClick={actions.backToList} title="返回列表（Esc）" aria-label="返回列表（Esc）">
-          <Icon name="arrowLeft" size={16} />
-          返回列表
-        </button>
-        <span className={`po-state ${phase}`} role="status" aria-live="polite">
-          <i aria-hidden="true" />
-          {phaseLabel}
-        </span>
-        <div className="grow" />
-        <button
-          type="button"
-          className={`btn btn-ghost${ui.commentOpen ? " on" : ""}`}
-          onClick={() => actions.toggleCommentDrawer()}
-          disabled={!canComment}
-          aria-pressed={ui.commentOpen}
-          aria-label={ui.commentOpen ? "收起评论抽屉" : "打开评论抽屉"}
-          title={canComment ? "评论（右侧抽屉，不阻断播放）" : "起播后可查看评论"}
-        >
-          <Icon name="comment" size={16} />
-          评论
-        </button>
-      </div>
-
-      <div className="po-screen-wrap">
-        <div ref={screenRef} className={`po-screen ${gradientClass(vid)}${resolving ? " is-resolving" : ""}`} aria-hidden="true">
-          <div className="po-screen-inner">
-            {resolving && (
-              <>
-                <span className="spinner lg" />
-                <b>解析中…</b>
-                <span>正在通过 {tube.engine === "direct" ? "直连引擎" : "yt-dlp"} 解析视频直链</span>
-              </>
-            )}
-            {playing && (
-              <>
-                <span className="eq eq-lg">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <b>正在播放</b>
-                <span>画面由内嵌 mpv 输出（libmpv）</span>
-              </>
-            )}
-            {phase === "paused" && (
-              <>
-                <Icon name="pause" size={40} />
-                <b>已暂停</b>
-                <span>按空格继续播放</span>
-              </>
-            )}
-            {phase === "stopped" && (
-              <>
-                <Icon name="film" size={40} />
-                <b>{autoplayPending ? "播放结束 · 即将播下一条" : "已停止"}</b>
-                <span>
-                  看到 {fmtPos(play.pos)}
-                  {dur > 0 ? ` / ${fmtPos(dur)}` : ""}
-                </span>
-              </>
-            )}
+    <div className={`player-overlay${idle ? " pb-idle" : ""}`} role="region" aria-label="播放画面">
+      <div ref={screenRef} className="screen" onClick={onScreenClick}>
+        {resolving && (
+          <div className="screen-ov">
+            <span className="spinner lg" />
+            <div className="ov-title">正在连接…</div>
+            <div className="ov-sub">正在通过{tube.engine === "direct" ? " 直连引擎 " : " yt-dlp "}解析视频直链</div>
           </div>
-          <span className="po-screen-tag">mpv 内嵌画面</span>
-        </div>
-      </div>
-
-      <div className="po-info">
-        <h1 className="po-title">{play.title ?? vid}</h1>
-        <div className="po-meta">
-          <span>{play.channel ?? "YouTube"}</span>
-          {play.media && (
-            <>
-              <span className="dot-sep">·</span>
-              <span>
-                {play.media.width}×{play.media.height} · {play.media.vcodec}/{play.media.acodec}
-              </span>
-            </>
-          )}
-          {play.first_frame_ms != null && (
-            <>
-              <span className="dot-sep">·</span>
-              <span>首帧 {play.first_frame_ms}ms</span>
-            </>
-          )}
-          <span className="dot-sep">·</span>
-          <span>{tube.proxy.trim() ? "经代理" : "直连"}</span>
+        )}
+        {stopped && (
+          <div className="screen-ov">
+            <div className="ov-title">播放已结束</div>
+            <div className="ov-sub">
+              {autoplayPending
+                ? "即将自动播放下一条…"
+                : `看到 ${fmtPos(play.pos)}${dur > 0 ? ` / ${fmtPos(dur)}` : ""} · 点画面或按空格重新播放`}
+            </div>
+          </div>
+        )}
+        <div className={`play-state${phase === "paused" ? " show" : ""}`} aria-hidden="true">
+          <span className="badge">
+            <Icon name="pause" size={30} />
+          </span>
         </div>
 
-        <div className="po-progress">
-          <span className="time">{fmtPos(pos)}</span>
+        <div ref={playbarRef} className="playbar" role="group" aria-label="播放控制" onClick={(e) => e.stopPropagation()}>
           <div
-            className={`track${resolving ? " indeterminate" : ""}${canCtl ? "" : " disabled"}`}
-            role="progressbar"
+            ref={seekRef}
+            className={`pb-seek${scrubbing ? " scrubbing" : ""}${canSeek ? "" : " disabled"}`}
+            role="slider"
+            tabIndex={canSeek ? 0 : -1}
             aria-label="播放进度"
             aria-valuemin={0}
             aria-valuemax={Math.round(dur)}
             aria-valuenow={Math.round(pos)}
-            aria-valuetext={`${fmtPos(pos)} / ${dur > 0 ? fmtPos(dur) : "未知"}`}
+            aria-valuetext={`${fmtPos(pos)} / ${dur > 0 ? fmtPos(dur) : "--:--"}`}
+            aria-disabled={!canSeek}
+            onPointerDown={onSeekDown}
+            onPointerMove={onSeekMove}
+            onPointerUp={onSeekUp}
+            onPointerCancel={onSeekCancel}
+            onKeyDown={onSeekKey}
           >
-            <span className="track-fill" style={{ width: `${pct}%` }} />
+            <span className="pb-seek-fill" style={{ width: `${pct}%` }} />
           </div>
-          <span className="time">{dur > 0 ? fmtPos(dur) : "--:--"}</span>
-        </div>
 
-        <div className="po-ctl">
           <button
             type="button"
-            className="btn po-jump"
-            onClick={() => void actions.seekBy(-10)}
-            disabled={!canCtl}
-            title="后退 10 秒（←）"
-            aria-label="后退 10 秒"
-          >
-            −10s
-          </button>
-          <button
-            type="button"
-            className="btn ok po-play"
+            className="ctl"
             onClick={mainPlay}
             disabled={resolving}
-            title={resolving ? "正在解析" : playing ? "暂停（空格）" : phase === "paused" ? "继续播放（空格）" : "重新播放（空格）"}
-            aria-label={resolving ? "正在解析" : playing ? "暂停" : "播放"}
+            title={playTitle}
+            aria-label={playAria}
             aria-busy={resolving}
           >
-            {resolving ? <span className="spinner sm" /> : <Icon name={playing ? "pause" : "play"} size={20} />}
+            {resolving ? <span className="spinner sm" /> : <Icon name={playing ? "pause" : "play"} size={24} />}
           </button>
           <button
             type="button"
-            className="btn po-jump"
-            onClick={() => void actions.seekBy(10)}
-            disabled={!canCtl}
-            title="前进 10 秒（→）"
-            aria-label="前进 10 秒"
+            className="ctl"
+            onClick={() => void actions.replay()}
+            disabled={resolving}
+            title="重试（重新加载当前视频）"
+            aria-label="重试"
           >
-            +10s
+            <Icon name="retry" size={24} />
           </button>
-
-          <span className="po-sep" aria-hidden="true" />
-
+          <div className={`volwrap${shownVol > 0 ? "" : " muted"}`}>
+            <button
+              type="button"
+              className="volico"
+              onClick={() => {
+                if (shownVol > 0) {
+                  lastVolRef.current = shownVol;
+                  commitVolume(0);
+                } else {
+                  commitVolume(lastVolRef.current);
+                }
+              }}
+              title={shownVol > 0 ? `音量 ${shownVol}%（点击静音）` : "已静音（点击恢复）"}
+              aria-label={shownVol > 0 ? `音量 ${shownVol}%，点击静音` : "已静音，点击恢复音量"}
+            >
+              <Icon name={shownVol > 0 ? "volume" : "volumeX"} size={24} />
+            </button>
+            <input
+              type="range"
+              className="vol"
+              min={0}
+              max={100}
+              step={1}
+              value={shownVol}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setVolDraft(v);
+                actions.setVolume(v, false);
+              }}
+              onPointerUp={(e) => commitVolume(Number(e.currentTarget.value))}
+              onKeyUp={(e) => commitVolume(Number(e.currentTarget.value))}
+              onBlur={(e) => {
+                if (volDraft != null) commitVolume(Number(e.currentTarget.value));
+              }}
+              onKeyDown={onVolKey}
+              aria-label="音量"
+              aria-valuetext={`${shownVol}%`}
+              title={`音量 ${shownVol}%`}
+            />
+          </div>
+          <span className="pb-flex" />
           <button
             type="button"
-            className={`iconbtn${fav ? " on" : ""}`}
-            onClick={() => void actions.toggleFav(vid)}
-            aria-pressed={fav}
-            title={fav ? "取消收藏" : "收藏"}
-            aria-label={fav ? "取消收藏" : "收藏"}
+            className="ctl"
+            onClick={() => void actions.toggleFullscreen()}
+            title={ui.fullscreen ? "退出全屏（F）" : "全屏（F）"}
+            aria-label={ui.fullscreen ? "退出全屏" : "全屏"}
+            aria-pressed={ui.fullscreen}
           >
-            <Icon name="star" size={18} />
-          </button>
-          <button
-            type="button"
-            className={`iconbtn${liked ? " on" : ""}`}
-            onClick={() => void onLike()}
-            aria-pressed={liked}
-            title="点赞（标准档 · 需登录）"
-            aria-label={liked ? "取消点赞" : "点赞"}
-          >
-            <Icon name="thumbsUp" size={18} />
-          </button>
-          <button
-            type="button"
-            className={`iconbtn${watchLater ? " on" : ""}`}
-            onClick={() => void onWatchLater()}
-            aria-pressed={watchLater}
-            title="稍后观看（标准档 · 需登录）"
-            aria-label="加入稍后观看"
-          >
-            <Icon name="bookmark" size={18} />
-          </button>
-
-          <div className="grow" />
-
-          <button type="button" className="btn btn-ghost" onClick={actions.backToList} title="返回列表（Esc）">
-            <Icon name="arrowLeft" size={16} />
-            返回列表
+            <Icon name={ui.fullscreen ? "shrink" : "fullscreen"} size={24} />
           </button>
         </div>
       </div>

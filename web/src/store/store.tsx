@@ -95,6 +95,7 @@ export interface Actions {
   focusPlayer(): void;
   dismissError(): void;
   retryError(): Promise<void>;
+  replay(): Promise<void>;
   handleAction(action: Action): void;
   cancelAutoplay(): void;
   undoSkip(from: number): void;
@@ -180,6 +181,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let toastSeq = 0;
   let refreshingAll = false;
   let autoplayTimer: number | null = null;
+  /** 最近一次 startPlay 的目标（重播用；play/prepare 会把 state 里的 target 清空，只有 error 才写回） */
+  let lastTarget: { vid?: string; url?: string } | null = null;
 
   /* ────────────── 小工具 ────────────── */
 
@@ -363,6 +366,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       autoplayTimer = null;
     }
     if (cur.autoplay) dispatch({ type: "autoplay", pending: null });
+    if (target.vid || target.url) lastTarget = { vid: target.vid, url: target.url };
     const active = cur.play.phase === "resolving" || cur.play.phase === "playing" || cur.play.phase === "paused";
     if (active) {
       // P01 §02：切行前必须先 yt_stop（否则旧流的 time-pos 污染新进度条）
@@ -477,6 +481,19 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     dispatch({ type: "play/clearError" });
     if (t.url) await startPlay({ url: t.url }, info);
     else if (t.vid) await startPlay({ vid: t.vid }, info);
+  };
+
+  /** 重播当前视频（从头开始）：画面控制条的「重播」键；不受 rowClickIntent 的暂停语义影响。
+   *  目标优先用起播时记下的 lastTarget；若当前 vid 与它不一致（如剪贴板起播没走 startPlay），
+   *  回落到当前 play.vid，避免「重播」跳到上一条视频。 */
+  const replay = async (): Promise<void> => {
+    const p = get().play;
+    const t = lastTarget;
+    let match: { vid?: string; url?: string } | null = null;
+    if (t && ((t.vid && t.vid === p.vid) || (t.url && !t.vid))) match = t;
+    else if (p.vid) match = { vid: p.vid };
+    if (!match) return;
+    await startPlay(match, { title: p.title, channel: p.channel, dur: p.durHint });
   };
 
   /* ────────────── 连播（P01 §02：eof 后停在结尾 3 秒 toast → 自动播下一条） ────────────── */
@@ -745,6 +762,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     retryError,
+    replay,
 
     handleAction: (action) => {
       switch (action) {

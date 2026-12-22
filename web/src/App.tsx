@@ -137,6 +137,24 @@ export function App() {
   const showOverlay = hasPlay && play.overlay;
   const showError = play.phase === "error" && !!play.error && !play.overlay;
 
+  // 原生壳透明洞：播放覆盖态给 <body> 挂 po-on（CSS 让出 body 洗色 → .screen 露出垫在
+  // webview 下面的视频视图；列表态摘掉，body 照旧不透明、桌面不会透出来）。
+  useEffect(() => {
+    document.body.classList.toggle("po-on", showOverlay);
+    return () => {
+      document.body.classList.remove("po-on");
+    };
+  }, [showOverlay]);
+
+  // 全屏（覆盖态 + 窗口全屏）：藏三区壳（双轨 / 顶栏 / 底栏），画面铺满整窗 —— 基准 body.fs-mode
+  useEffect(() => {
+    const on = showOverlay && ui.fullscreen;
+    document.body.classList.toggle("fs-on", on);
+    return () => {
+      document.body.classList.remove("fs-on");
+    };
+  }, [showOverlay, ui.fullscreen]);
+
   return (
     <div className="app">
       <Vrail />

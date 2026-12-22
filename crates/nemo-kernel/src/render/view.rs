@@ -2,18 +2,23 @@
 //! `CALayer.contents = IOSurface` 零拷贝上屏。
 //!
 //! 为什么是 `layer.contents` 而不是 NSOpenGLView：WKWebView 是 layer-backed 的，
-//! 把 NSOpenGLView 叠在上面会黑屏（参考实现实测）。这里的视图层级：
+//! 把 NSOpenGLView 叠在上面会黑屏（参考实现实测）。这里的视图层级（与小丑鱼 2.1.4
+//! 完全同构：窗口 transparent + 网页层透明 + 视频层垫在 webview 下面）：
 //!
 //! ```text
 //! NSWindow.contentView
-//!   ├─ WKWebView 容器（wry 的 webview）
-//!   └─ MpvView（本模块创建，插在 webview **上面**，只覆盖 `.po-screen` 矩形）
+//!   ├─ MpvView（本模块创建，layer.contents = 视频帧；插在 webview **下面**）
+//!   ├─ 底板（1×1 纯色 CGImage 铺满同一矩形；切台/首帧未到的镂空兜底）
+//!   └─ WKWebView 容器（wry 的 webview，drawsBackground=false；网页控件压住画面）
 //! ```
 //!
-//! 与参考实现（小丑鱼）的差异：小丑鱼让整个窗口/网页透明、把视频层垫在 webview
-//! **下面**；NemoTube 的网页是不透明的，所以这里反过来把视频层插在 webview
-//! **上面**、按前端量好的 `.po-screen` 矩形摆放（内缩量模型不变）。因此不需要
-//! 透明窗口、不需要底板，也天然不会被网页背景盖住。
+//! 为什么从「插在 webview 上面」改成「垫在下面」：播放界面要与小丑鱼一致 ——
+//! `.screen` 贴边全幅、控制条 `.playbar` 浮在画面底部（悬停显现 / 2.6s 淡出）。
+//! 控件要压在视频**上面**，视频就必须在网页层下面；代价是网页层必须透明
+//! （`tauri.conf.json` 的 `transparent: true` → wry 关掉 WKWebView 的 drawsBackground）
+//! 且窗口本身 transparent（tao: setOpaque(false) + 清底色）。
+//! 网页只在播放覆盖态（`body.po-on`）让出洗色，让 `.screen` 成为透明洞；列表态
+//! body 照旧不透明，桌面不会透出来。镂空处由底板兜底（见 `solid_image` 的教训）。
 //!
 //! 线程纪律：
 //! - `attach_window()` 必须在主线程调用一次（AppKit 视图创建）；
@@ -67,6 +72,30 @@ extern "C" {
 extern "C" {
     fn CGColorCreateGenericRGB(r: f64, g: f64, b: f64, a: f64) -> *mut c_void;
     fn CGColorRelease(c: *mut c_void);
+    fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+    fn CGColorSpaceRelease(cs: *mut c_void);
+    fn CGDataProviderCreateWithCFData(data: *mut c_void) -> *mut c_void;
+    fn CGDataProviderRelease(provider: *mut c_void);
+    fn CGImageCreate(
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bits_per_pixel: usize,
+        bytes_per_row: usize,
+        space: *mut c_void,
+        bitmap_info: u32,
+        provider: *mut c_void,
+        decode: *const c_void,
+        should_interpolate: bool,
+        intent: i32,
+    ) -> *mut c_void;
+    fn CGImageRelease(image: *mut c_void);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFDataCreate(allocator: *mut c_void, bytes: *const u8, length: isize) -> *mut c_void;
+    fn CFRelease(cf: *mut c_void);
 }
 
 extern "C" {
@@ -186,10 +215,39 @@ unsafe fn nsstring(s: &str) -> *mut c_void {
     f(cls, sel("stringWithUTF8String:"), c.as_ptr())
 }
 
+/// 生成一张 1×1 的不透明纯色 CGImage，给底板图层的 `contents` 用（`contentsGravity=resize` 铺满）。
+///
+/// 为什么底板不能只靠 `layer.backgroundColor`（照抄小丑鱼 2026-12-17 真机实测的教训）：
+/// 透明窗口（`transparent(true)` → 非不透明 NSWindow）里，backing layer 上设的
+/// `backgroundColor` 不会进入窗口像素合成 —— 只有 `layer.contents` 才有画面。
+/// 结果是视频按比例居中后上下/左右的 letterbox 区在窗口里 alpha=0，直接透出桌面。
+/// 给底板塞一张 1×1 纯色图铺满，实测稳定上屏。
+unsafe fn solid_image(r: u8, g: u8, b: u8) -> *mut c_void {
+    let px: [u8; 4] = [r, g, b, 255];
+    let data = CFDataCreate(std::ptr::null_mut(), px.as_ptr(), 4);
+    if data.is_null() {
+        return std::ptr::null_mut();
+    }
+    let provider = CGDataProviderCreateWithCFData(data);
+    CFRelease(data);
+    if provider.is_null() {
+        return std::ptr::null_mut();
+    }
+    let cs = CGColorSpaceCreateDeviceRGB();
+    // premultipliedLast(1) + 默认字节序 = R,G,B,A
+    let img = CGImageCreate(1, 1, 8, 32, 4, cs, 1, provider, std::ptr::null(), true, 0);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(cs);
+    img
+}
+
 // ---------------- 状态 ----------------
 
 /// 视频视图 NSView 裸指针（0 = 尚未 attach）。只在主线程写一次，其余只读。
 static RAW: AtomicUsize = AtomicUsize::new(0);
+/// 不透明底板 NSView（插在视频视图**下面**、比 webview 更底；0 = 尚未 attach）。
+/// 只负责「镂空时永远是实底」：首帧未到 / 切台 / 放完隐藏视频时，透明洞露出的是它而不是桌面。
+static PLATE: AtomicUsize = AtomicUsize::new(0);
 /// attach 时插在它上面的那个 webview（几何换算的参照物）。0 = 未知，退回 superview bounds。
 ///
 /// 为什么不能在 apply_geometry_inner 里现取 `superview.subviews.lastObject`：我们自己的
@@ -298,13 +356,31 @@ fn flush_ui() {
     }
 }
 
+/// 底板跟随：几何有效时与视频视图同一 frame 并显示；无效（覆盖态关闭等）时直接隐藏。
+unsafe fn apply_plate(plate: *mut c_void, frame: Option<CGRect>) {
+    if plate.is_null() {
+        return;
+    }
+    match frame {
+        Some(f) => {
+            msg_rect(plate, "setFrame:", f);
+            msg_bool(plate, "setHidden:", false);
+        }
+        None => {
+            msg_bool(plate, "setHidden:", true);
+        }
+    }
+}
+
 /// 按前端报的内缩量摆 frame（AppKit 坐标），并刷新像素尺寸原子量。
 unsafe fn apply_geometry_inner(raw: *mut c_void, g: Geom) {
+    let plate = PLATE.load(Ordering::SeqCst) as *mut c_void;
     if g.host_w <= 0.0 || g.host_h <= 0.0 {
         // 约定：host_w/host_h 为 0 = 画面区不存在（覆盖态关闭等）→ 隐藏并清像素尺寸。
         GEOM_READY.store(false, Ordering::SeqCst);
         PIXEL_W.store(0, Ordering::SeqCst);
         PIXEL_H.store(0, Ordering::SeqCst);
+        apply_plate(plate, None);
         return;
     }
     let host = msg_0(raw, "superview");
@@ -333,6 +409,7 @@ unsafe fn apply_geometry_inner(raw: *mut c_void, g: Geom) {
     if bw <= 0.0 || bh <= 0.0 {
         dbg(format!("geom skipped: base {bw}x{bh}"));
         GEOM_READY.store(false, Ordering::SeqCst);
+        apply_plate(plate, None);
         return;
     }
     let w = bw - g.l - g.r;
@@ -342,6 +419,7 @@ unsafe fn apply_geometry_inner(raw: *mut c_void, g: Geom) {
         GEOM_READY.store(false, Ordering::SeqCst);
         PIXEL_W.store(0, Ordering::SeqCst);
         PIXEL_H.store(0, Ordering::SeqCst);
+        apply_plate(plate, None);
         return;
     }
     // CSS 坐标（左上原点，t 从视口顶往下）→ AppKit 坐标（host 坐标：非 flipped 时左下原点）
@@ -359,6 +437,8 @@ unsafe fn apply_geometry_inner(raw: *mut c_void, g: Geom) {
     if moved {
         msg_rect(raw, "setFrame:", frame);
     }
+    // 底板与视频视图同 frame（同一事务、同一参数 —— 放大窗口时不会出现黑块先长/后长）
+    apply_plate(plate, Some(frame));
     GEOM_READY.store(true, Ordering::SeqCst);
     update_pixel_dims(raw);
     dbg(format!(
@@ -417,8 +497,10 @@ pub fn attach_window(ns_window: usize) -> bool {
             let black = CGColorCreateGenericRGB(0.0, 0.0, 0.0, 1.0);
             msg_obj(layer, "setBackgroundColor:", black);
             CGColorRelease(black);
-            // 与网页 `.po-screen` 的 --radius-player（16px）对齐；masksToBounds 保证不出框
-            msg_f64(layer, "setCornerRadius:", 16.0);
+            // 直角（0）：画面贴边全幅，和网页 `.screen`（border-radius:0）同一块矩形。
+            // 小丑鱼 2026-12-14 的教训：网页去圆角后原生还留 12pt，屏幕四角会被削掉一块。
+            // masksToBounds 保留：内容不画出框（与圆角无关）。
+            msg_f64(layer, "setCornerRadius:", 0.0);
             msg_bool(layer, "setMasksToBounds:", true);
             // 画面比例：视频帧按视图物理像素渲染（mpv 自己缩放+黑边），这里 resizeAspect 兜底
             msg_obj(layer, "setContentsGravity:", nsstring("resizeAspect"));
@@ -429,19 +511,64 @@ pub fn attach_window(ns_window: usize) -> bool {
         // 不走 autoresizingMask：几何唯一入口是前端上报 → apply_geometry（见上）
         msg_void_usize(view, "setAutoresizingMask:", 0);
 
-        // 插在 webview **上面**（Above = 1），只覆盖 .po-screen 矩形
+        // webview 是 host 的最后一个子视图（attach 只跑一次、此刻我们还没插任何东西）
         let subs = msg_0(host, "subviews");
         let webview = if subs.is_null() { std::ptr::null_mut() } else { msg_0(subs, "lastObject") };
+
+        // 视频视图插在 webview **下面**（Below = -1）：网页层压在画面之上，控制条/浮层才盖得住视频
         if !webview.is_null() {
-            msg_insert(host, "addSubview:positioned:relativeTo:", view, 1, webview);
+            msg_insert(host, "addSubview:positioned:relativeTo:", view, -1, webview);
         } else {
             msg_obj(host, "addSubview:", view);
         }
+
+        // 不透明底板：插在视频视图**下面**（必须先摆视频、再把底板插到它下面；
+        // 反过来会让底板停在 webview 与视频之间，把画面整个盖住 —— 现象是「全黑有声」）。
+        // 初始 frame 取 host.bounds（底板不走 1×1 兜底：它出生即铺满，之后由 apply_geometry 同 frame 跟随）。
+        let alloc_plate = msg_0(cls, "alloc");
+        let host_bounds = msg_rect_get(host, "bounds");
+        let plate = init(alloc_plate, sel("initWithFrame:"), host_bounds);
+        if !plate.is_null() {
+            msg_bool(plate, "setWantsLayer:", true);
+            let pl = msg_0(plate, "layer");
+            if !pl.is_null() {
+                // 12/255, 14/255, 18/255 = --color-media-backdrop (#0c0e12)
+                let dark = CGColorCreateGenericRGB(12.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, 1.0);
+                msg_obj(pl, "setBackgroundColor:", dark);
+                CGColorRelease(dark);
+                msg_bool(pl, "setMasksToBounds:", true);
+                let solid = solid_image(12, 14, 18);
+                if !solid.is_null() {
+                    let ct = class("CATransaction");
+                    if !ct.is_null() {
+                        msg_void(ct, "begin");
+                        msg_void_bool(ct, "setDisableActions:", true);
+                    }
+                    msg_obj(pl, "setContents:", solid);
+                    msg_obj(pl, "setContentsGravity:", nsstring("resize"));
+                    if !ct.is_null() {
+                        msg_void(ct, "commit");
+                    }
+                    CGImageRelease(solid);
+                }
+            }
+            msg_void_usize(plate, "setAutoresizingMask:", 0);
+            msg_bool(plate, "setHidden:", true);
+            msg_insert(host, "addSubview:positioned:relativeTo:", plate, -1, view);
+            PLATE.store(plate as usize, Ordering::SeqCst);
+        }
+
         RAW.store(view as usize, Ordering::SeqCst);
         if !webview.is_null() {
             BASE.store(webview as usize, Ordering::SeqCst);
         }
-        dbg(format!("attached view=0x{:x} host=0x{:x} webview=0x{:x}", view as usize, host as usize, webview as usize));
+        dbg(format!(
+            "attached view=0x{:x} plate=0x{:x} host=0x{:x} webview=0x{:x}",
+            view as usize,
+            PLATE.load(Ordering::SeqCst),
+            host as usize,
+            webview as usize
+        ));
         true
     }
 }

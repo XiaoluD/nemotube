@@ -136,10 +136,9 @@ input,select{font:inherit;color:inherit}
 .stage-tools{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .stage-more{text-align:center;font-size:var(--text-micro);color:var(--color-ink-3);padding:16px 0 4px}
 
-/* 舞台 12px 内缩（P0-5）：≥961 才缩；≤960 的 nowbar 满宽 724 不内缩 */
+/* 舞台 12px 内缩（P0-5）：≥961 才缩（nowbar 2026-12-23 对齐基准 NowBar：通栏平铺，不再两侧内缩留 12px 缝） */
 @media (min-width:961px){
   .stage{padding:12px 12px 0}
-  .nowbar{margin:0 12px}
   .stage-h{left:12px;right:12px}
 }
 
@@ -360,60 +359,68 @@ button.chip:hover{filter:brightness(.97);border-color:var(--color-line-strong)}
 .empty-step .empty-act{margin-top:0}
 
 /* ============================================================
-   nowbar 60px（P1-8）：透明底、无上边线、padding 0 20 / gap 16；iconbtn 30×30（可点 44 扩圈保留）
+   nowbar 60px（2026-12-23 对齐基准 NowBar.vue 三段式）：
+   左 .now-main（.now 大号粗体标题 + .now-fav 收藏星）· 中 .now-prog（状态图标 + 12px ink-3 副信息，整组居中）·
+   右 .controls（.ctl 34 高方键 / 文字键）。padding 14/20/12 → 内容高 34，与 .ctl 同高，条高恒 60
    ============================================================ */
-.nowbar{height:var(--nowbar-h);flex:0 0 var(--nowbar-h);display:flex;align-items:center;gap:16px;padding:0 20px;
+.nowbar{height:var(--nowbar-h);flex:0 0 var(--nowbar-h);display:flex;align-items:center;gap:16px;padding:14px 20px 12px;
   background:transparent;border-top:0}
-.nowbar .iconbtn{width:30px;height:30px}
-/* 可点高 44（DESIGN.md §3 Nowbar 行）：30→44；只纵向扩，不横向扩（邻键 gap 2，横扩会抢点） */
-.nowbar .iconbtn::before{content:"";position:absolute;inset:-7px 0}
-.nowbar .iconbtn.main-play{width:34px;height:34px;border-radius:var(--radius-pill);background:var(--color-ink);color:var(--color-bg)}
-.nowbar .iconbtn.main-play:hover{background:var(--color-ink);color:var(--color-bg);opacity:.88}
-.nowbar .iconbtn.main-play::before{inset:-5px 0}
-/* 当前播放块：不抢伸展（flex:0 1 auto，≤240），不设 hover 底；窄窗可收缩到省略号 */
-.now-main{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:240px;padding:0;border-radius:var(--radius-btn);text-align:left}
-.now-thumb{position:relative;width:64px;height:36px;flex:0 0 64px;border-radius:var(--radius-btn);display:grid;place-items:center;
-  overflow:hidden;color:var(--color-on-media);isolation:isolate}
-.now-thumb::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 85% 10%,rgba(255,255,255,.28),transparent 55%),radial-gradient(90% 80% at 10% 100%,rgba(0,0,0,.35),transparent 60%)}
-.now-thumb .ico,.now-thumb .spinner{position:relative;z-index:var(--z-raised)}
-/* 占位变浅后 .now-thumb 上的字形同样切 ink 半透明（与 .thumb .glyph 同口径） */
-.now-thumb .ico{color:color-mix(in srgb,var(--color-ink) 65%,transparent)}
-.now-meta{display:flex;flex-direction:column;gap:2px;min-width:0;text-align:left}
-.now-t{font-size:var(--text-page);font-weight:600;color:var(--color-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
-.now-s{font-size:var(--text-micro);color:var(--color-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.now-ctl{display:flex;align-items:center;gap:2px;flex:0 0 auto}
-.now-cur{min-width:38px;text-align:right}
-.nowbar>.time{flex:0 0 auto}
-.nowbar .track{flex:1 1 160px;min-width:120px}
-.autonext{height:28px;padding:0 8px;font-size:var(--text-micro);gap:4px;flex:0 0 auto}
-.autonext.on{background:var(--color-brand-soft);color:var(--color-brand);border-color:var(--color-brand-soft)}
-.autonext.on:hover{background:var(--color-brand-soft);color:var(--color-brand);border-color:var(--color-brand-soft)}
-.vol{display:flex;align-items:center;gap:2px;flex:0 0 auto}
+.now-main{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;min-height:34px;max-width:min(44%,440px)}
+/* 标题键：基准 #now 的字（18/700/-.01em），NemoTube 标题长 → 限宽 + 省略号；点它展开 / 全屏播放面 */
+.now{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--text-brand);font-weight:700;
+  letter-spacing:-.01em;color:var(--color-ink);text-align:left}
+.now-fav{flex:0 0 auto;width:28px;height:28px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--radius-pill);
+  background:transparent;color:var(--color-ink-3);
+  transition:color var(--dur-fast) var(--ease-out),background var(--dur-fast) var(--ease-out)}
+.now-fav:hover{background:var(--color-surface-2);color:var(--color-warn)}
+.now-fav.on{color:var(--color-warn)}
+.now-fav.on .ico{fill:currentColor}
+.now-prog{flex:1 1 auto;min-width:0;min-height:34px;display:flex;align-items:center;justify-content:center;gap:6px}
+.prog-ico{flex:0 0 auto;width:24px;height:24px;display:grid;place-items:center;color:var(--color-ink-3)}
+.prog-text{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--text-meta);color:var(--color-ink-3)}
+.controls{flex:0 0 auto;display:flex;align-items:center;gap:8px}
+
+/* .ctl：基准 theme.css:1515 的面板按钮（34 高 · 1px 边 · 12/600 · 图标+文字）；.ctl-sq 方键 · .primary 主键渐变 · .on 选中 */
+.ctl{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border:1px solid var(--color-line-strong);
+  border-radius:var(--radius-btn);background:var(--color-surface);color:var(--color-ink);font-size:var(--text-meta);font-weight:600;
+  box-shadow:var(--shadow-card);white-space:nowrap;text-decoration:none;
+  transition:all var(--dur-fast) var(--ease-out)}
+.ctl:hover{border-color:var(--color-brand);color:var(--color-brand)}
+.ctl:active{transform:scale(.97)}
+.ctl:disabled{opacity:.4}
+.ctl.primary{background:linear-gradient(135deg,var(--color-brand-from),var(--color-brand-to));border:0;color:var(--color-ink-inv)}
+.ctl.primary:hover{filter:brightness(1.05);color:var(--color-ink-inv)}
+.ctl.ctl-sq{width:34px;justify-content:center;padding:0}
+.ctl.on{border-color:var(--color-brand);color:var(--color-brand);background:var(--color-brand-soft)}
+.ctl.on:hover{color:var(--color-brand)}
+
+/* .volwrap：基准 theme.css:1557 的音量壳（34 高 · 边 + surface 底）；画面内 .playbar 里归零见 panels.css */
+.volwrap{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border:1px solid var(--color-line-strong);
+  border-radius:var(--radius-btn);background:var(--color-surface);font-size:var(--text-page);box-shadow:var(--shadow-card);
+  user-select:none}
+.volwrap.muted .volico{color:var(--color-brand)}
+.volico{display:inline-flex;align-items:center;justify-content:center;padding:4px;border-radius:var(--radius-btn);color:var(--color-ink-2);
+  transition:background var(--dur-base) var(--ease-out),color var(--dur-base) var(--ease-out)}
+.volico svg{display:block}
+.volico:hover{background:var(--color-surface-2);color:var(--color-ink)}
+.vol{width:90px;margin:0;accent-color:var(--color-brand);cursor:pointer;background:transparent}
+.vol:disabled{opacity:.5}
 .vol-range{width:84px;height:20px;margin:0;accent-color:var(--color-brand);cursor:pointer;background:transparent}
 .vol-range-lg{flex:1;width:auto;max-width:340px}
 .vol-range:disabled{opacity:.5}
 
-/* 进度条（nowbar 可拖 / 覆盖态只读） */
-.track{position:relative;height:4px;border-radius:var(--radius-pill);background:var(--color-line);cursor:pointer;
-  touch-action:none;transition:height var(--dur-fast) var(--ease-out)}
-/* 视觉 4px，热区 20px：不准再 overflow:hidden，否则热区与 knob 都被裁掉 */
-.track::before{content:"";position:absolute;inset:-8px 0}
-.track:hover,.track.scrubbing{height:6px}
-.track:focus-visible{outline:var(--focus-ring-w) solid var(--color-brand);outline-offset:4px}
-.track.disabled{cursor:default;opacity:.7}
-.track.disabled:hover{height:4px}
-/* nowbar 细轨（P1-8）：静 2px，hover / 拖动 4px（覆盖态 .po-progress .track 仍 5px / hover 6px，不动） */
-.nowbar .track{height:2px}
-.nowbar .track:hover,.nowbar .track.scrubbing{height:4px}
-.nowbar .track.disabled:hover{height:2px}
-.track-fill{position:absolute;left:0;top:0;bottom:0;border-radius:var(--radius-pill);background:var(--color-brand);pointer-events:none}
-.track-knob{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:var(--color-brand);
-  transform:translate(-50%,-50%);opacity:0;pointer-events:none;box-shadow:0 1px 3px rgba(0,0,0,.35);
-  transition:opacity var(--dur-fast) var(--ease-out)}
-.track:hover .track-knob,.track.scrubbing .track-knob,.track:focus-visible .track-knob{opacity:1}
-.track.indeterminate .track-fill{width:32%!important;animation:indet 1.15s var(--ease-out) infinite}
-/* 不动点溢出：32% 宽在 0→68% 之间扫 */
-@keyframes indet{0%{left:0}100%{left:68%}}
+/* ============================================================
+   原生壳透明洞（html.native + body.po-on）：Tauri 窗口 / webview 透明（tauri.conf.json：transparent +
+   macOSPrivateApi），播放覆盖态给 body 挂 po-on → body 洗色让掉（panels.css 的 .player-overlay / .screen
+   也转透明），露出垫在 webview 下的原生视频视图（nemo-kernel render/view.rs：Below + 底板）。
+   洞外三块（顶栏 / 双轨 / 底栏）各自不透明：底栏补 --color-bg 实底（与基准 .screen 的 spread 阴影同色）。
+   列表态摘掉 po-on → body 照旧不透明，桌面不会透出来。
+   ============================================================ */
+html.native body.po-on{background:transparent}
+html.native body.po-on .nowbar{background:var(--color-bg)}
+
+/* 全屏（body.fs-on，覆盖态 + 窗口全屏）：藏壳层（双轨 / 顶栏 / 底栏），画面铺满整窗 —— 基准 body.fs-mode */
+body.fs-on .vrail,body.fs-on .rail,body.fs-on .topbar,body.fs-on .nowbar{display:none}
 
 /* ============================================================
    ? 快捷键浮层（B11）：独立外壳 .kbd-help-scrim > .kbd-help —— 不是 .settings-scrim / .settings 族

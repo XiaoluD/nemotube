@@ -328,7 +328,8 @@ body.settings-view .settings-back{margin-left:0}
   .stage-inner{padding:4px 12px 28px}
 }
 @media (max-width: 1180px){
-  .nowbar .vol-range{display:none}
-  .nowbar .autonext span{display:none}
-  .nowbar .now-thumb{display:none}
+  .nowbar .volwrap{padding:0 4px;gap:0;border:0;background:transparent;box-shadow:none}
+  .nowbar .volwrap .vol{display:none}
+  .nowbar .ctl-label{display:none}
+  .nowbar .now-main{max-width:34%}
 }

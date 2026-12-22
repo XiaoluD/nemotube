@@ -7,6 +7,12 @@ import "./styles/panels.css";
 import "./styles/panels2.css";
 import { StoreProvider } from "./store/store";
 import { App } from "./App";
+import { IS_TAURI } from "./core/ipc";
+
+// 原生壳标记（对齐小丑鱼 index.html 的 native 探针）：窗口 transparent + webview 透明，
+// 视频视图垫在网页下面；样式层据此把播放覆盖态的 .screen 挖成透明洞（见 panels.css / app.css）。
+// 越早越好：在首帧渲染前打上，避免列表态先闪一下透明底。
+if (IS_TAURI) document.documentElement.classList.add("native");
 
 const host = document.getElementById("root");
 if (!host) throw new Error("找不到 #root 挂载点");
