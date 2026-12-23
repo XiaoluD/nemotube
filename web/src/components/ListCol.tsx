@@ -1,18 +1,19 @@
 // ListCol：四栏壳第二栏 —— 小丑鱼式 list 清单（§25 / §26 拍板）
 //   · 左轨点什么，这一栏就换成什么清单：首页/搜索 → 继续观看；订阅 → 频道清单；历史 → 历史清单；
 //     收藏 → 收藏清单；稍后看 → 稍后看清单；频道页 → 该频道视频清单
-//   · 平台已登录（B站 / 抖音 · P4）：订阅 = 关注清单（B站点 UP 主 → 空间投稿）、收藏 = 收藏夹 → 夹内视频、
-//     稍后看 / 历史 = 账号云列表（state.plist，actions.platListEnsure 拉取）；未登录保留本机 / 匿名提示
-//   · 列结构照小丑鱼频道栏四段式：52 头（标题 + 计数 + 按钮）→ 36 搜索（本地筛选）→ 列表（分组吸顶视觉：3px 品牌短条 + 12/700 + 条数）→ 36 页脚
-//   · 行配方三种（§26 拍板）：频道行（40 头像 + 名 + meta + 星标 / Live 角标）/ 视频行（64×36 封 + 两行标题 + meta + 2px 进度/声波）/ 抖音竖封行（48×64，P3 起用）
+//   · 平台已登录（B站 / 抖音 · P4）：订阅 = 关注清单（B站点 UP 主 → 空间投稿，抖音点关注 → 频道视频）、
+//     收藏 = 收藏夹 → 夹内视频、稍后看 / 历史 = 账号云列表（state.plist，actions.platListEnsure 拉取）；未登录保留本机 / 匿名提示
+//   · v1.9：栏目行 chips（首页三平台，需求 5）/ 锁定图标（需求 4）/ 本机 list + 刷新（需求 7）/
+//     稍后看未看完·已看完 + 全部清理（需求 11）/ 关注频道头像（需求 6）/ 下拉自动加载更多（需求 1）
 //   · 列宽由 App 持有（220–460 可拖，默认 300，双击复位）；本组件只画拖动柄
-import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode, type UIEvent } from "react";
 import { useStore } from "../store/store";
 import { selectRail } from "../store/selectors";
-import { PLATFORM_LABEL, vidInPlatform } from "../store/state";
+import { listModeOf, PLATFORM_LABEL, vidInPlatform, type ListColMode } from "../store/state";
+import { BILI_CHIPS, BILI_RIDS, DY_CHIPS, YT_CHIPS } from "../core/chips";
 import { Icon, type IconName } from "./Icon";
 import { Thumb } from "./FeedGrid";
-import { fmtCount, fmtDur, hash32 } from "../core/format";
+import { fmtCount, fmtDur, hash32, imgSrc } from "../core/format";
 import { lookupVid } from "../core/vidmeta";
 import type { FeedVideo, LibraryKind } from "../core/types";
 
@@ -63,6 +64,31 @@ function initials(name: string): string {
   return t.slice(0, 2);
 }
 
+/** 频道头像：有图标画图标 → 有头像 URL 画图片（加载失败回落首字色块）→ 首字色块 */
+function ChanAv({ name, face, icon }: { name: string; face?: string; icon?: IconName }): ReactElement {
+  const [bad, setBad] = useState(false);
+  useEffect(() => {
+    setBad(false);
+  }, [face]);
+  const src = face ? imgSrc(face) : "";
+  if (icon) {
+    return (
+      <span className="l-av" style={{ ["--l-av-c" as string]: "var(--color-ink-2)" }} aria-hidden="true">
+        <Icon name={icon} size={16} />
+      </span>
+    );
+  }
+  return (
+    <span className="l-av" style={{ ["--l-av-c" as string]: chanColor(name) }} aria-hidden="true">
+      {src && !bad ? (
+        <img className="l-av-img" src={src} alt="" loading="lazy" decoding="async" onError={() => setBad(true)} />
+      ) : (
+        initials(name)
+      )}
+    </span>
+  );
+}
+
 function startOfDay(sec: number): number {
   const d = new Date(sec * 1000);
   d.setHours(0, 0, 0, 0);
@@ -108,29 +134,31 @@ function pctOf(watched: number | undefined | null, dur: number | undefined | nul
   return Math.min(100, Math.round((watched / dur) * 100));
 }
 
+/** 稍后观看看完判据：进度 ≥ 95 视为已看完（缺省进度算未看完） */
+function isFinished(pct: number | undefined): boolean {
+  return (pct ?? 0) >= 95;
+}
+
 export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }: ListColProps) {
   const { state, actions } = useStore();
-  const { ui, view, auth, stage, lib, subs, ytchannel, nowTick, play, historyItems, catalog, knownSources, playlistTotals, platAuth, plist } = state;
-  const platform = ui.platform;
-  const yt = platform === "youtube";
-  const logged = yt && auth.logged_in;
-  /** 当前平台是否已登录（B站 / 抖音 各自独立；YouTube 走上面的 logged） */
-  const platLogged = platform === "bili" ? platAuth.bili.logged_in && !!platAuth.bili.account : platform === "douyin" ? platAuth.dy.logged_in && !!platAuth.dy.account : false;
-  const [q, setQ] = useState("");
+  const { ui, auth, stage, lib, subs, ytchannel, nowTick, play, historyItems, catalog, knownSources, playlistTotals, platAuth, plist } = state;
+  /** 当前平台是否已登录（B站 / 抖音 各自独立；YouTube 走下面的 logged） */
+  const platLogged = (p: typeof ui.platform): boolean =>
+    p === "bili" ? platAuth.bili.logged_in && !!platAuth.bili.account : p === "douyin" ? platAuth.dy.logged_in && !!platAuth.dy.account : false;
 
-  type Mode = "continue" | "history" | "favorites" | "watchlater" | "subs" | "channel";
-  const mode: Mode =
-    ui.page === "home" || ui.page === "search"
-      ? "continue"
-      : ui.page === "ytchannel"
-        ? "channel"
-        : view === "history"
-          ? "history"
-          : view === "favorites"
-            ? "favorites"
-            : view === "watchlater"
-              ? "watchlater"
-              : "subs";
+  /* 需求 4：第二栏锁定 —— 锁定时钉住当时的清单模式 / 平台 / 视图 / 源（点第一栏不再切换） */
+  const derivedMode: ListColMode = listModeOf(ui.page, state.view);
+  const pinned = ui.lcolLocked && ui.lcolPin ? ui.lcolPin : null;
+  const mode: ListColMode = pinned ? pinned.mode : derivedMode;
+  const platform = pinned ? pinned.platform : ui.platform;
+  const view = pinned ? pinned.view : state.view;
+  const srcId = pinned ? pinned.srcId : state.srcId;
+  const ytP = platform === "youtube";
+  const logged = ytP && auth.logged_in;
+  const pLogged = platLogged(platform);
+  /** 历史 / 收藏 / 稍后看：「本机 list」开关生效（YouTube 稍后看只有账号，不适用本机切换） */
+  const showLocal = ui.localList && (mode === "history" || mode === "favorites" || (mode === "watchlater" && !ytP));
+  const [q, setQ] = useState("");
 
   useEffect(() => {
     setQ("");
@@ -143,10 +171,35 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
 
   /* 平台已登录（B站 / 抖音）：第二栏对应视图拉账号云列表（关注 / 收藏夹 / 稍后看 / 历史） */
   useEffect(() => {
-    if (!platLogged) return;
+    if (!pLogged) return;
     if (mode !== "subs" && mode !== "favorites" && mode !== "watchlater" && mode !== "history") return;
-    void actions.platListEnsure(mode);
-  }, [mode, platform, platLogged, actions]);
+    if (showLocal) return;
+    void actions.platListEnsure(mode, false, platform);
+  }, [mode, platform, pLogged, showLocal, actions]);
+
+  /* 「本机 list」打开时：本机历史 / 本机收藏 / 本机稍后看 重读 stage（本机记录） */
+  useEffect(() => {
+    if (!showLocal) return;
+    void actions.refreshStage({ view: mode, platform });
+  }, [mode, platform, showLocal, actions]);
+
+  /* YouTube 订阅频道：头像补抓（订阅 tab 不带头像 → 首次见到时用频道页补一次并缓存） */
+  useEffect(() => {
+    if (platform !== "youtube" || !logged || mode !== "subs") return;
+    const ids = subs.channels.map((c) => c.id).filter((id) => id && !state.ytFaces[id]);
+    if (ids.length > 0) void actions.ensureYtFaces(ids);
+  }, [platform, logged, mode, subs.channels, state.ytFaces, actions]);
+
+  /* 观看列表实时更新（需求 7）：换片 / 播放状态变化时重读当前清单 */
+  useEffect(() => {
+    if (mode !== "history" && mode !== "favorites" && mode !== "watchlater") return;
+    if (!showLocal && pLogged) {
+      // 账号云列表：静默重拉当前清单（loadPlatList 同 key 已加载时不重复请求）
+      void actions.platListEnsure(mode, false, platform);
+      return;
+    }
+    if (mode === "history" || mode === "favorites") void actions.refreshStage({ view: mode, platform });
+  }, [mode, platform, play.vid, play.phase, showLocal, pLogged, actions]);
 
   const rail = useMemo(
     () => selectRail({ catalog, knownSources, playlistTotals }),
@@ -179,7 +232,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
 
   const libKind: LibraryKind | null =
     mode === "history" ? "history" : mode === "favorites" ? "liked" : mode === "watchlater" ? "watch_later" : null;
-  const useLib = logged && libKind !== null && lib.kind === libKind && (lib.loaded || lib.loading);
+  const useLib = !showLocal && logged && libKind !== null && lib.kind === libKind && (lib.loaded || lib.loading);
 
   const stageRows: Row[] = useMemo(
     () =>
@@ -247,7 +300,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     mode === "subs"
       ? platform === "bili"
         ? ["bili_followings", "bili_user_videos"]
-        : ["dy_following"]
+        : ["dy_following", "dy_user_videos"]
       : mode === "favorites"
         ? platform === "bili"
           ? ["bili_fav_folders", "bili_fav_videos"]
@@ -257,7 +310,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
           : mode === "history"
             ? [platform === "bili" ? "bili_history" : "dy_history"]
             : [];
-  const usePl = platLogged && plKeys.includes(plist.key);
+  const usePl = !showLocal && pLogged && plKeys.includes(plist.key);
 
   const chanRows: Row[] = useMemo(
     () =>
@@ -277,11 +330,33 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
   const fq = q.trim().toLowerCase();
   const matchQ = (r: Row): boolean => !fq || r.title.toLowerCase().includes(fq) || r.channel.toLowerCase().includes(fq);
   const matchName = (s: string): boolean => !fq || s.toLowerCase().includes(fq);
+  /** 稍后观看筛选（需求 11）：全部 / 未看完 / 已看完 */
+  const wlOk = (r: Row): boolean => {
+    if (ui.wlFilter === "all") return true;
+    return ui.wlFilter === "finished" ? isFinished(r.pct) : !isFinished(r.pct);
+  };
 
   const activeVid = play.vid && play.phase !== "idle" && play.phase !== "error" ? play.vid : null;
 
   const playRow = (r: Row): void => {
     void actions.playVideo({ vid: r.vid, title: r.title, channel: r.channel, dur: r.dur });
+  };
+
+  /* 需求 1：下拉自动加载更多（接近底部 ~140px 且还有下一页/未在加载） */
+  const onListScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 140) return;
+    if (usePl) {
+      if (plist.hasMore && !plist.loadingMore && !plist.loading) void actions.platListMore();
+      return;
+    }
+    if (useLib) {
+      if (lib.cursor && !lib.loadingMore && !lib.loading) void actions.libMore();
+      return;
+    }
+    if (mode === "channel") {
+      if (ytchannel.cursor && !ytchannel.loadingMore && !ytchannel.loading) void actions.channelMore();
+    }
   };
 
   /* ── 行渲染 ── */
@@ -328,6 +403,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     star?: boolean;
     badge?: number;
     icon?: IconName;
+    face?: string;
     onContextMenu?: (e: ReactMouseEvent<HTMLElement>) => void;
   }): ReactElement => (
     <button
@@ -339,9 +415,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
       disabled={!opts.onClick}
       title={opts.name}
     >
-      <span className="l-av" style={{ ["--l-av-c" as string]: opts.icon ? "var(--color-ink-2)" : chanColor(opts.name) }} aria-hidden="true">
-        {opts.icon ? <Icon name={opts.icon} size={16} /> : initials(opts.name)}
-      </span>
+      <ChanAv name={opts.name} face={opts.face} icon={opts.icon} />
       <span className="l-tx l-item-sp">
         <span className="l-nm">{opts.name}</span>
         <span className="l-meta">{opts.meta}</span>
@@ -387,7 +461,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     </>
   );
 
-  /** 平台云列表「加载更多」行（hasMore 才出现；loadingMore 时禁用） */
+  /** 平台云列表「加载更多」行（hasMore 才出现；loadingMore 时禁用；下拉到底也会自动加载） */
   const moreRow = (loadingMore: boolean, hasMore: boolean, onMore: () => void): ReactElement | null =>
     !hasMore ? null : (
       <button type="button" className="btn btn-sm lmore" disabled={loadingMore} aria-busy={loadingMore} onClick={onMore}>
@@ -440,7 +514,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         rows.map(vidRow)
       );
   } else if (mode === "subs") {
-    if (!yt && !platLogged) {
+    if (!ytP && !pLogged) {
       const label = PLATFORM_LABEL[platform];
       title = "订阅";
       count = "";
@@ -450,17 +524,17 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         `${label} 的关注列表需要登录后在账号里查看；现在可匿名浏览推荐 / 热门 / 搜索。`,
         { label: "去账号登录", onClick: () => actions.openSettings("account") },
       );
-    } else if (!yt && platLogged) {
+    } else if (!ytP && pLogged) {
       const label = PLATFORM_LABEL[platform];
-      const inSpace = plist.key === "bili_user_videos";
+      const inSpace = plist.key === "bili_user_videos" || plist.key === "dy_user_videos";
       const chans = plist.channels.filter((c) => matchName(c.name));
       const rows = plRows.filter(matchQ);
       if (inSpace) {
-        /* B 站：点关注 UP 主 → 空间投稿 */
-        title = plist.midName || "UP 主空间";
+        /* B 站 UP 空间 / 抖音频道视频（需求 2：点关注频道 → 第三栏显示该频道视频列表） */
+        title = plist.midName || (platform === "bili" ? "UP 主空间" : "频道视频");
         count = rows.length > 0 ? `${rows.length} 个视频` : "";
-        searchPh = "搜索空间视频";
-        foot = "关注 UP 主 · 空间投稿";
+        searchPh = platform === "bili" ? "搜索空间视频" : "搜索频道视频";
+        foot = platform === "bili" ? "关注 UP 主 · 空间投稿" : "关注频道 · 频道视频";
         footRight = plist.items.length > 0 ? `已加载 ${plist.items.length} 条` : "";
         body = (
           <>
@@ -468,7 +542,10 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
             {plist.loading && rows.length === 0
               ? skel(6)
               : rows.length === 0
-                ? empty("这个空间还没有可播放的投稿", "投稿为空或未公开，可以返回关注列表看看别的 UP 主")
+                ? empty(
+                    platform === "bili" ? "这个空间还没有可播放的投稿" : "这个频道还没有可播放的视频",
+                    platform === "bili" ? "投稿为空或未公开，可以返回关注列表看看别的 UP 主" : "频道暂未公开视频，可以返回关注列表看看别的频道",
+                  )
                 : rows.map(vidRow)}
             {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
           </>
@@ -481,7 +558,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
             : "";
         searchPh = "搜索关注";
         headBtns = (
-          <button type="button" className="lh-btn" aria-label="刷新关注列表" title="刷新关注列表" onClick={() => void actions.platListEnsure("subs", true)}>
+          <button type="button" className="lh-btn" aria-label="刷新关注列表" title="刷新关注列表" onClick={() => void actions.platListEnsure("subs", true, platform)}>
             <Icon name="refresh" size={16} />
           </button>
         );
@@ -489,7 +566,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
           plist.total > 0
             ? `已加载 ${plist.channels.length} / 共 ${plist.total} 个关注`
             : `${plist.channels.length} 个关注`;
-        footRight = platform === "bili" ? "B 站账号同步 · 点 UP 主看投稿" : "抖音账号同步";
+        footRight = platform === "bili" ? "B 站账号同步 · 点 UP 主看投稿" : "抖音账号同步 · 点频道看视频";
         body =
           plist.loading && plist.channels.length === 0 ? (
             skel(6)
@@ -497,7 +574,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
             empty(
               `还没有关注任何${platform === "bili" ? " UP 主" : "人"}`,
               `在 ${label} 里关注后，这里会列出关注清单（账号同步）`,
-              { label: "刷新", onClick: () => void actions.platListEnsure("subs", true) },
+              { label: "刷新", onClick: () => void actions.platListEnsure("subs", true, platform) },
             )
           ) : (
             <>
@@ -505,14 +582,15 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
                 chanRow({
                   key: c.id,
                   name: c.name,
+                  face: c.face || "",
                   meta:
                     platform === "bili"
                       ? c.sign || "B 站 UP 主 · 点击查看空间投稿"
                       : c.handle || c.fans
                         ? `${c.handle ? `@${c.handle}` : ""}${c.fans ? ` · ${fmtCount(c.fans)} 粉丝` : ""}`
-                        : "抖音用户",
+                        : "抖音用户 · 点击查看频道视频",
                   on: false,
-                  onClick: platform === "bili" ? () => void actions.platPickUser(c.id, c.name) : undefined,
+                  onClick: () => void actions.platPickUser(c.id, c.name),
                 }),
               )}
               {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
@@ -563,6 +641,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
               chanRow({
                 key: c.id,
                 name: c.name,
+                face: state.ytFaces[c.id] ?? "",
                 meta: "订阅频道",
                 on: subs.channelId === c.id,
                 onClick: () => actions.subsPick(c.params, c.id),
@@ -597,7 +676,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
               key: "__all__",
               name: "全部更新",
               meta: rail.unreadTotal > 0 ? `${rail.unreadTotal} 个新视频` : "没有未读",
-              on: view === "inbox" && state.srcId === null,
+              on: view === "inbox" && srcId === null,
               onClick: () => actions.selectView("inbox"),
               star: true,
               icon: "inbox",
@@ -608,7 +687,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
                 key: s.id,
                 name: s.name,
                 meta: s.unread > 0 ? `${s.unread} 个新 · 共 ${s.total} 条` : `共 ${s.total} 条`,
-                on: state.srcId === s.id,
+                on: srcId === s.id,
                 onClick: () => actions.selectView("channel", s.id),
                 star: true,
                 badge: s.unread,
@@ -620,7 +699,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
                 key: s.id,
                 name: s.name,
                 meta: `共 ${s.total} 条`,
-                on: state.srcId === s.id,
+                on: srcId === s.id,
                 onClick: () => actions.selectView("playlist", s.id),
                 star: true,
                 icon: "list",
@@ -630,7 +709,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
           </>
         );
     }
-  } else if (mode === "watchlater" && yt && !logged) {
+  } else if (mode === "watchlater" && ytP && !logged) {
     title = "稍后看";
     searchPh = "搜索稍后看";
     foot = "YouTube · 账号稍后观看";
@@ -641,7 +720,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
   } else if (usePl) {
     /* 平台云列表（B站 / 抖音 已登录）：收藏（收藏夹 → 夹内视频）/ 历史 / 稍后看 */
     const label = PLATFORM_LABEL[platform];
-    const rows = plRows.filter(matchQ);
+    const rows = plRows.filter(matchQ).filter((r) => (mode === "watchlater" ? wlOk(r) : true));
     if (mode === "history") {
       const hasAt = rows.some((r) => (r.at ?? 0) > 0);
       title = "历史";
@@ -720,20 +799,21 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         </>
       );
     } else {
-      /* 稍后看（B站 / 抖音 账号同步，带观看进度） */
+      /* 稍后看（B站 / 抖音 账号同步，带观看进度 + 未看完/已看完筛选） */
       title = platform === "bili" ? "稍后观看" : `${label} 稍后看`;
       count = rows.length > 0 ? `${rows.length} 条` : "";
       searchPh = "搜索稍后看";
       foot = `${label} · 账号同步`;
       footRight = plist.items.length > 0 ? `已加载 ${plist.items.length} 条` : "";
       body =
-        plist.loading && rows.length === 0 ? (
+        plist.loading && plist.items.length === 0 ? (
           skel(6)
         ) : rows.length === 0 ? (
-          empty("稍后看是空的", "在账号里加入稍后看后，会同步到这里，随时接着看", {
-            label: "回首页逛逛",
-            onClick: () => actions.openHome(),
-          })
+          empty(
+            plist.items.length === 0 ? "稍后看是空的" : ui.wlFilter === "finished" ? "还没有已看完的稍后看" : "还没有未看完的稍后看",
+            "在账号里加入稍后看后，会同步到这里，随时接着看",
+            { label: "回首页逛逛", onClick: () => actions.openHome() },
+          )
         ) : (
           <>
             {rows.map(vidRow)}
@@ -742,9 +822,16 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         );
     }
   } else {
-    /* history / favorites / watchlater（非 YouTube 未登录） */
-    const baseRows = mode === "watchlater" && !yt ? stageRows.filter((r) => vidInPlatform(r.vid, platform)) : useLib ? libRows : stageRows;
-    const rows = baseRows.filter(matchQ);
+    /* history / favorites / watchlater（非 YouTube 未登录 / 本机 list） */
+    const baseRows =
+      mode === "watchlater" && !ytP
+        ? stageRows.filter((r) => vidInPlatform(r.vid, platform))
+        : mode === "history" && showLocal
+          ? stageRows
+          : useLib
+            ? libRows
+            : stageRows;
+    const rows = baseRows.filter(matchQ).filter((r) => (mode === "watchlater" ? wlOk(r) : true));
     const loading = useLib ? lib.loading : stage.loading;
     if (mode === "history") {
       title = "历史";
@@ -784,26 +871,185 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
           rows.map(vidRow)
         );
     } else {
-      title = yt ? "稍后观看" : `${PLATFORM_LABEL[platform]} 稍后看`;
+      title = ytP ? "稍后观看" : `${PLATFORM_LABEL[platform]} 稍后看`;
       count = rows.length > 0 ? `${rows.length} 条` : "";
       searchPh = "搜索稍后看";
-      foot = yt ? "YouTube · 来自账号" : "仅本机 · 按平台独立保存";
-      footRight = logged ? "账号同步" : "";
+      foot = ytP ? "YouTube · 来自账号" : showLocal ? "本机 list · 按平台独立保存" : "仅本机 · 按平台独立保存";
+      footRight = logged && !showLocal ? "账号同步" : "";
       body =
         loading && rows.length === 0 ? (
           skel(6)
         ) : rows.length === 0 ? (
-          empty("稍后看是空的", "在观看页点「稍后看」，视频会排进这份清单，随时接着看", {
-            label: "去首页逛逛",
-            onClick: () => actions.openHome(),
-          })
+          empty(
+            ui.wlFilter === "finished" && !loading ? "还没有已看完的稍后看" : ui.wlFilter === "unfinished" && !loading ? "还没有未看完的稍后看" : "稍后看是空的",
+            "在观看页点「稍后看」，视频会排进这份清单，随时接着看",
+            { label: "去首页逛逛", onClick: () => actions.openHome() },
+          )
         ) : (
           rows.map(vidRow)
         );
     }
   }
 
-  const showSearch = !(mode === "continue" && contRows.length === 0) && !(mode === "subs" && !yt && !platLogged);
+  const showSearch = !(mode === "continue" && contRows.length === 0) && !(mode === "subs" && !ytP && !pLogged);
+
+  /* ── 需求 5：首页栏目行（第二栏搜索框下） ── */
+  let chipsRow: ReactElement | null = null;
+  if (!pinned && mode === "continue" && ui.page === "home" && ui.platform === platform) {
+    if (platform === "douyin") {
+      const d = state.dy;
+      chipsRow = (
+        <div className="lchips" role="tablist" aria-label="抖音栏目">
+          {DY_CHIPS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={d.tab === t.id}
+              className={`lchip${d.tab === t.id ? " on" : ""}`}
+              onClick={() => actions.setDyTab(t.id)}
+            >
+              <Icon name={t.icon} size={12} />
+              {t.label}
+            </button>
+          ))}
+        </div>
+      );
+    } else if (platform === "bili") {
+      const b = state.bili;
+      chipsRow = (
+        <>
+          <div className="lchips" role="tablist" aria-label="B 站栏目">
+            {BILI_CHIPS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={b.tab === t.id}
+                className={`lchip${b.tab === t.id ? " on" : ""}`}
+                onClick={() => actions.setBiliTab(t.id)}
+              >
+                <Icon name={t.icon} size={12} />
+                {t.label}
+              </button>
+            ))}
+          </div>
+          {b.tab === "ranking" ? (
+            <div className="lchips lchips-sub" role="group" aria-label="B 站排行分区">
+              {BILI_RIDS.map((r) => (
+                <button
+                  key={r.v}
+                  type="button"
+                  className={`lchip${b.rid === r.v ? " on" : ""}`}
+                  aria-pressed={b.rid === r.v}
+                  onClick={() => void actions.biliRid(r.v)}
+                >
+                  {r.l}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </>
+      );
+    } else {
+      chipsRow = (
+        <div className="lchips" role="tablist" aria-label="YouTube 栏目">
+          {YT_CHIPS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={ui.ytChip === t.id}
+              className={`lchip${ui.ytChip === t.id ? " on" : ""}`}
+              onClick={() => actions.setYtChip(t.id)}
+            >
+              <Icon name={t.icon} size={12} />
+              {t.label}
+            </button>
+          ))}
+        </div>
+      );
+    }
+  }
+
+  /* ── 需求 7 / 11：历史 · 收藏 · 稍后看 工具行（本机 list + 刷新 + 未看完/已看完 + 全部清理） ── */
+  if (mode === "history" || mode === "favorites" || mode === "watchlater") {
+    const localAllowed = !(mode === "watchlater" && ytP);
+    const isWl = mode === "watchlater";
+    /* 稍后看：任何登录 / 匿名状态都有 未看完 / 已看完 + 全部清理（YT 未登录只显示提示，不显示清理） */
+    const wlTools = isWl && !(ytP && !logged);
+    const tools = (
+      <div className="lchips ltools" role="group" aria-label="清单工具">
+        {localAllowed ? (
+          <button
+            type="button"
+            className={`lchip${ui.localList ? " on" : ""}`}
+            aria-pressed={ui.localList}
+            title={ui.localList ? "正在看本机 list（点击切回账号列表）" : "切到本机 list（本机记录）"}
+            onClick={() => actions.setLocalList(!ui.localList)}
+          >
+            <Icon name="history" size={12} />
+            本机 list
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="lh-btn lh-btn-sm"
+          aria-label="刷新列表"
+          title="刷新列表"
+          onClick={() => void actions.refreshList(mode)}
+        >
+          <Icon name="refresh" size={15} />
+        </button>
+        {wlTools ? (
+          <>
+            <span className="ltool-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className={`lchip${ui.wlFilter === "all" ? " on" : ""}`}
+              aria-pressed={ui.wlFilter === "all"}
+              onClick={() => actions.setWlFilter("all")}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              className={`lchip${ui.wlFilter === "unfinished" ? " on" : ""}`}
+              aria-pressed={ui.wlFilter === "unfinished"}
+              onClick={() => actions.setWlFilter("unfinished")}
+            >
+              未看完
+            </button>
+            <button
+              type="button"
+              className={`lchip${ui.wlFilter === "finished" ? " on" : ""}`}
+              aria-pressed={ui.wlFilter === "finished"}
+              onClick={() => actions.setWlFilter("finished")}
+            >
+              已看完
+            </button>
+            <button
+              type="button"
+              className="lchip lchip-danger"
+              title="全部清理稍后观看（按当前筛选范围）"
+              onClick={() => void actions.clearWatchLater()}
+            >
+              <Icon name="close" size={11} />
+              全部清理
+            </button>
+          </>
+        ) : null}
+      </div>
+    );
+    chipsRow = chipsRow ? (
+      <>
+        {chipsRow}
+        {tools}
+      </>
+    ) : (
+      tools
+    );
+  }
 
   return (
     <aside className="lcol" aria-label="第二栏清单">
@@ -812,6 +1058,16 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         {count ? <span className="lh-c">{count}</span> : null}
         <span className="lh-sp" />
         {headBtns}
+        <button
+          type="button"
+          className={`lh-btn${ui.lcolLocked ? " on" : ""}`}
+          aria-pressed={ui.lcolLocked}
+          aria-label={ui.lcolLocked ? "解除第二栏锁定" : "锁定第二栏清单"}
+          title={ui.lcolLocked ? "已锁定：点第一栏不再切换本栏清单（点击解除）" : "锁定当前清单：锁定后点第一栏不切换本栏"}
+          onClick={() => actions.toggleLcolLock()}
+        >
+          <Icon name="lock" size={15} />
+        </button>
       </div>
 
       {showSearch ? (
@@ -839,7 +1095,11 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         </div>
       ) : null}
 
-      <div className="llist">{body}</div>
+      {chipsRow}
+
+      <div className="llist" onScroll={onListScroll}>
+        {body}
+      </div>
 
       <div className="lfoot">
         <span className="lf-t">{foot}</span>

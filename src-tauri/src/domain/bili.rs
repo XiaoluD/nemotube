@@ -1563,7 +1563,7 @@ pub fn followings(core: &dyn NetEnv, pn: i64) -> Result<Value, AppError> {
     let params: Vec<(String, String)> = vec![
         ("vmid".into(), mid),
         ("pn".into(), p.to_string()),
-        ("ps".into(), "50".into()),
+        ("ps".into(), "20".into()),
         ("order".into(), "desc".into()),
         ("order_type".into(), "attention".into()),
     ];
@@ -1584,7 +1584,8 @@ pub fn followings(core: &dyn NetEnv, pn: i64) -> Result<Value, AppError> {
             }));
         }
     }
-    let has_more = !items.is_empty() && (p * items.len() as i64) < total;
+    // 每页 20（缺省页大小固定 20；末页可能不足 20 条）
+    let has_more = !items.is_empty() && (p * 20) < total;
     Ok(json!({ "items": items, "total": total, "has_more": has_more, "page": p }))
 }
 
@@ -1711,6 +1712,42 @@ pub fn watch_later(core: &dyn NetEnv) -> Result<Value, AppError> {
     Ok(json!({ "items": items }))
 }
 
+/// 清空稍后观看（`yt_plat_watchlater_clear{platform:"bili"}`）→ `{cleared: true}`。
+/// `POST /x/v2/history/toview/clear`，表单 `csrf=<bili_jct>`（写操作必须带 csrf；缺失 → AUTH_REQUIRED）。
+pub fn clear_watch_later(core: &dyn NetEnv) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let jct = cookie
+        .split(';')
+        .filter_map(|seg| seg.trim().split_once('='))
+        .find(|(k, _)| *k == "bili_jct")
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default();
+    if jct.is_empty() {
+        return Err(AppError::with_detail(codes::AUTH_REQUIRED, "bilibili: csrf (bili_jct) missing"));
+    }
+    let body = format!("csrf={jct}");
+    let headers: Vec<(&str, String)> = vec![
+        ("User-Agent", UA.to_string()),
+        ("Content-Type", "application/x-www-form-urlencoded".to_string()),
+        ("Origin", "https://www.bilibili.com".to_string()),
+        ("Referer", REFER.to_string()),
+        ("Cookie", cookie),
+    ];
+    let url = format!("{BASE}/x/v2/history/toview/clear");
+    let r = curl_json("POST", &url, &headers, Some(&body), &proxy, TIMEOUT)?;
+    if !(200..300).contains(&r.status) {
+        return Err(net(format!("bilibili HTTP {}", r.status)));
+    }
+    let v: Value = serde_json::from_str(r.body.trim()).map_err(|_| net("bilibili: invalid json"))?;
+    let code = as_i64_any(v.get("code"));
+    if code != 0 {
+        let msg = v.get("message").and_then(Value::as_str).unwrap_or("");
+        return Err(map_auth(api_err(code, msg)));
+    }
+    Ok(json!({ "cleared": true }))
+}
+
 /// 观看历史（`yt_bili_history{max?, view_at?}`）→ `{items, has_more, cursor:{max, view_at}}`
 /// 每条额外带 `watched_at`（UTC 秒）与 `progress`；条目带 `history.bvid`（PG 番剧无 bvid 跳过）。
 pub fn history(core: &dyn NetEnv, max: i64, view_at: i64) -> Result<Value, AppError> {
@@ -1782,7 +1819,7 @@ pub fn user_videos(core: &dyn NetEnv, mid: i64, page: i64) -> Result<Value, AppE
     let cookie = auth_cookie(core, &proxy);
     let params: Vec<(String, String)> = vec![
         ("mid".into(), mid.to_string()),
-        ("ps".into(), "30".into()),
+        ("ps".into(), "20".into()),
         ("pn".into(), p.to_string()),
         ("order".into(), "pubdate".into()),
         ("platform".into(), "web".into()),
@@ -1821,7 +1858,7 @@ pub fn user_videos(core: &dyn NetEnv, mid: i64, page: i64) -> Result<Value, AppE
         }
     }
     let count = as_i64_any(data.pointer("/page/count"));
-    let has_more = !items.is_empty() && (count <= 0 || p * 30 < count);
+    let has_more = !items.is_empty() && (count <= 0 || p * 20 < count);
     Ok(json!({ "items": items, "has_more": has_more, "page": p }))
 }
 

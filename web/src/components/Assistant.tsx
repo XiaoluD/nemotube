@@ -4,6 +4,9 @@
 //       ② 接下来播放（.q-row 队列：优先当前详情的 related，缺省回落到当前平台首页流）
 //       ③ 账号（三平台账号卡 .acc-row：YouTube / B站 / 抖音 各自真实登录态，P4 起全部接入）
 //   · 收起态 .rstrip（44）：展开键 / 分隔 / 在播声波（有在播时 .on）/ 队列 / 账号 / 弹性留白 / 设置
+//   · 需求 3（本轮）：默认折叠（state.asstCollapsed 默认 true，store 持久化 v2 键），点击向左展开成 .rbar；
+//     展开宽度 220–460（默认 300）与第二栏同规则：左缘 .rcol-resize 拖动 / 双击复位 / ←→ ±10
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { Icon, type IconName } from "./Icon";
 import { useStore } from "../store/store";
 import { Thumb } from "./FeedGrid";
@@ -13,7 +16,19 @@ import type { FeedVideo } from "../core/types";
 
 const PLAT_ICON: Record<Platform, IconName> = { youtube: "tube", bili: "monitor", douyin: "live" };
 
-export function Assistant() {
+export interface AssistantProps {
+  width: number;
+  min: number;
+  max: number;
+  onResizeStart: (e: ReactPointerEvent<HTMLElement>) => void;
+  onReset: () => void;
+  onResizeBy: (delta: number) => void;
+}
+
+const NOOP_PROPS: AssistantProps = { width: 300, min: 220, max: 460, onResizeStart: () => {}, onReset: () => {}, onResizeBy: () => {} };
+
+export function Assistant(props: Partial<AssistantProps> = {}) {
+  const { width, min, max, onResizeStart, onReset, onResizeBy } = { ...NOOP_PROPS, ...props };
   const { state, actions } = useStore();
   const { ui, play, auth, watch } = state;
   const platform = ui.platform;
@@ -262,6 +277,29 @@ export function Assistant() {
           </div>
         </section>
       </div>
+
+      <button
+        type="button"
+        className="rcol-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整小助手列宽"
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={width}
+        title="拖动调整小助手列宽（220–460，双击复位 300）"
+        onPointerDown={onResizeStart}
+        onDoubleClick={onReset}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            onResizeBy(10);
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            onResizeBy(-10);
+          }
+        }}
+      />
     </aside>
   );
 }

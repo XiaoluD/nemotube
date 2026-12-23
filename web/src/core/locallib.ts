@@ -100,6 +100,15 @@ export function wlRemove(vid: string): void {
   write({ ...store, [p]: next });
 }
 
+/** 清空某平台的本机稍后看（「全部清理」用）；返回清掉的条数 */
+export function wlClear(p: LocalPlatform): number {
+  const store = read();
+  const n = (store[p] ?? []).length;
+  if (n === 0) return 0;
+  write({ ...store, [p]: [] });
+  return n;
+}
+
 /** 单测复位（清内存 + 清 localStorage） */
 export function resetLocalLib(): void {
   mem = {};

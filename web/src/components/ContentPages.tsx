@@ -7,6 +7,7 @@ import { useStore } from "../store/store";
 import { PLATFORM_LABEL, type BiliTab, type DyTab } from "../store/state";
 import { errorToastText } from "../core/errors";
 import { imgSrc, localAgo, localViews } from "../core/format";
+import { YT_CHIPS } from "../core/chips";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
 import type { FeedVideo } from "../core/types";
 
@@ -38,8 +39,18 @@ export function HomePage() {
 /* ══════════════ 首页 · 为你推荐（YouTube） ══════════════ */
 
 function YouTubeHome() {
+  const { state } = useStore();
+  const chip = state.ui.ytChip;
+  if (chip === "recent") return <YouTubeRecent />;
+  if (chip === "watched") return <YouTubeWatched />;
+  if (chip !== "all" && chip !== "discover") return <YouTubeTopic chip={chip} />;
+  return <YouTubeFeed chip={chip} />;
+}
+
+function YouTubeFeed({ chip }: { chip: string }) {
   const { state, actions } = useStore();
   const { home } = state;
+  const discover = chip === "discover";
 
   useEffect(() => {
     if (!home.loaded && !home.loading) void actions.loadHome();
@@ -67,19 +78,19 @@ function YouTubeHome() {
       <div className="page-in">
         <div className="page-head">
           <div className="page-head-t">
-            <h1>为你推荐</h1>
-            <div className="page-sub">{sub}</div>
+            <h1>{discover ? "发现新视频" : "为你推荐"}</h1>
+            <div className="page-sub">{discover ? "按你的兴趣换一批新推荐 · 下滑自动加载更多" : sub}</div>
           </div>
           <div className="page-tools">
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => actions.openHome(true)}
+              onClick={() => actions.refreshYtChip()}
               disabled={home.loading}
               aria-busy={home.loading}
             >
               <Icon name="refresh" size={14} />
-              {home.loading ? "刷新中…" : "换一批"}
+              {home.loading ? "刷新中…" : discover ? "换一批" : "刷新"}
             </button>
           </div>
         </div>
@@ -130,6 +141,274 @@ function YouTubeHome() {
             ) : (
               <div className="page-foot">
                 <span className="page-end">已经到底了 · 点「换一批」看成批新推荐</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════ 首页 · YouTube 栏目 chips（需求 5）：主题类 / 最近上传 / 已观看 ══════════════ */
+
+/** 主题类栏目（播客 / 游戏 / 音乐 / 合辑 / 直播 / 旅游 / 足球）：读 searches.youtube 切片（kind 过滤） */
+function YouTubeTopic({ chip }: { chip: string }) {
+  const { state, actions } = useStore();
+  const s = state.searches.youtube;
+  const def = YT_CHIPS.find((c) => c.id === chip);
+  const label = def?.label ?? "栏目";
+  const q = def?.query ?? "";
+  const kind = def?.kind ?? "";
+
+  useEffect(() => {
+    if (!q) return;
+    if (s.loading) return;
+    if (s.q === q && s.kind === kind && s.searched) return;
+    void actions.runSearch(q, { platform: "youtube", kind: def?.kind });
+  }, [q, kind, def?.kind, s.q, s.kind, s.searched, s.loading, actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!s.cursor || s.loading || s.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.searchMore();
+  };
+
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>{label}</h1>
+            <div className="page-sub">
+              YouTube · 按「{label}」筛选{s.items.length > 0 ? ` · 已加载 ${s.items.length} 条` : ""}
+            </div>
+          </div>
+          <div className="page-tools">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void actions.runSearch(q, { platform: "youtube", kind: def?.kind })}
+              disabled={s.loading}
+              aria-busy={s.loading}
+            >
+              <Icon name="refresh" size={14} />
+              {s.loading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </div>
+        {s.loading && s.items.length === 0 ? (
+          <GridSkeleton n={15} />
+        ) : s.error && s.items.length === 0 ? (
+          <PageError text={errorToastText(s.error)} onRetry={() => void actions.runSearch(q, { platform: "youtube", kind: def?.kind })} />
+        ) : s.items.length === 0 ? (
+          <PageEmpty icon="film" title={`还没有「${label}」的视频`} sub="点「刷新」重新拉取" />
+        ) : (
+          <>
+            {s.error ? (
+              <div className="inline-err" role="alert">
+                <Icon name="warn" size={14} />
+                <span>刷新失败：{errorToastText(s.error)}</span>
+              </div>
+            ) : null}
+            <FeedGrid items={toGrid(s.items)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            {s.loadingMore ? (
+              <div className="page-foot">
+                <span className="spinner sm" aria-hidden="true" />
+                <span className="page-end">加载中…</span>
+              </div>
+            ) : s.cursor ? (
+              <div className="page-foot">
+                <button type="button" className="btn btn-sm" onClick={() => void actions.searchMore()} disabled={s.loadingMore}>
+                  加载更多
+                </button>
+              </div>
+            ) : (
+              <div className="page-foot">
+                <span className="page-end">已经到底了</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 最近上传（订阅频道最新上传混排）：读 subs 切片；未登录 = 登录引导 */
+function YouTubeRecent() {
+  const { state, actions } = useStore();
+  const { subs, auth } = state;
+  const logged = auth.logged_in;
+
+  useEffect(() => {
+    if (logged && !subs.loaded && !subs.loading) actions.loadSubs(subs.params, subs.channelId);
+  }, [logged, subs.loaded, subs.loading, subs.params, subs.channelId, actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!subs.cursor || subs.loading || subs.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.subsMore();
+  };
+
+  if (!logged) {
+    return (
+      <div className="page-scroll">
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>最近上传</h1>
+              <div className="page-sub">YouTube · 你订阅频道的最新上传</div>
+            </div>
+          </div>
+          <PageEmpty
+            icon="inbox"
+            title="登录 YouTube 查看最近上传"
+            sub="登录后同步你的订阅频道，按时间查看它们的最新上传。"
+            action={{ label: "去登录", onClick: () => actions.openSettings("account") }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>最近上传</h1>
+            <div className="page-sub">
+              YouTube · 订阅频道的最新上传{subs.items.length > 0 ? ` · 已加载 ${subs.items.length} 条` : ""}
+            </div>
+          </div>
+          <div className="page-tools">
+            <button type="button" className="btn btn-sm" onClick={() => actions.loadSubs(subs.params, subs.channelId)} disabled={subs.loading} aria-busy={subs.loading}>
+              <Icon name="refresh" size={14} />
+              {subs.loading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </div>
+        {subs.loading && subs.items.length === 0 ? (
+          <GridSkeleton n={15} />
+        ) : subs.error && subs.items.length === 0 ? (
+          <PageError text={errorToastText(subs.error)} onRetry={() => actions.loadSubs(subs.params, subs.channelId)} />
+        ) : subs.items.length === 0 ? (
+          <PageEmpty icon="inbox" title="订阅频道还没有上传" sub="去订阅几个频道，这里会按时间显示它们的最新视频" />
+        ) : (
+          <>
+            <FeedGrid items={toGrid(subs.items)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            {subs.loadingMore ? (
+              <div className="page-foot">
+                <span className="spinner sm" aria-hidden="true" />
+                <span className="page-end">加载中…</span>
+              </div>
+            ) : subs.cursor ? (
+              <div className="page-foot">
+                <button type="button" className="btn btn-sm" onClick={() => actions.subsMore()} disabled={subs.loadingMore}>
+                  加载更多
+                </button>
+              </div>
+            ) : (
+              <div className="page-foot">
+                <span className="page-end">已经到底了</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 已观看：读账号观看记录 lib 切片（kind = "history"）；未登录 = 登录引导 */
+function YouTubeWatched() {
+  const { state, actions } = useStore();
+  const { lib, auth } = state;
+  const logged = auth.logged_in;
+
+  useEffect(() => {
+    if (!logged) return;
+    if (lib.kind !== "history" || (!lib.loaded && !lib.loading)) void actions.loadLib("history", false);
+  }, [logged, lib.kind, lib.loaded, lib.loading, actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!lib.cursor || lib.loading || lib.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.libMore();
+  };
+  const mine = lib.kind === "history" ? lib.items : [];
+
+  if (!logged) {
+    return (
+      <div className="page-scroll">
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>已观看</h1>
+              <div className="page-sub">YouTube · 账号观看记录</div>
+            </div>
+          </div>
+          <PageEmpty
+            icon="clock"
+            title="登录 YouTube 查看已观看"
+            sub="登录后同步你在 YouTube 上看过的视频，方便接着看。"
+            action={{ label: "去登录", onClick: () => actions.openSettings("account") }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>已观看</h1>
+            <div className="page-sub">
+              YouTube · 账号观看记录{mine.length > 0 ? ` · 已加载 ${mine.length} 条` : ""}
+            </div>
+          </div>
+          <div className="page-tools">
+            <button type="button" className="btn btn-sm" onClick={() => void actions.loadLib("history", false)} disabled={lib.loading} aria-busy={lib.loading}>
+              <Icon name="refresh" size={14} />
+              {lib.loading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </div>
+        {lib.loading && mine.length === 0 ? (
+          <GridSkeleton n={15} />
+        ) : lib.error && mine.length === 0 ? (
+          <PageError text={errorToastText(lib.error)} onRetry={() => void actions.loadLib("history", false)} />
+        ) : mine.length === 0 ? (
+          <PageEmpty icon="clock" title="还没有观看记录" sub="在 YouTube 上看过的视频会出现在这里" />
+        ) : (
+          <>
+            <FeedGrid items={toGrid(mine)} onPlay={play} onChannel={(cid, name) => actions.openChannel(cid, name)} />
+            {lib.loadingMore ? (
+              <div className="page-foot">
+                <span className="spinner sm" aria-hidden="true" />
+                <span className="page-end">加载中…</span>
+              </div>
+            ) : lib.cursor ? (
+              <div className="page-foot">
+                <button type="button" className="btn btn-sm" onClick={() => void actions.libMore()} disabled={lib.loadingMore}>
+                  加载更多
+                </button>
+              </div>
+            ) : (
+              <div className="page-foot">
+                <span className="page-end">已经到底了</span>
               </div>
             )}
           </>

@@ -4,14 +4,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   initialState,
+  listModeOf,
   loadStoredAssistant,
+  loadStoredLcolLock,
   platformOfVid,
   reducer,
   storeAssistant,
+  storeLcolLock,
   vidInPlatform,
 } from "../node_modules/.cache/nt-test/store/state.mjs";
 import { isExternalVid, lookupVid, rememberFeed, rememberVid } from "../node_modules/.cache/nt-test/core/vidmeta.mjs";
-import { resetLocalLib, wlAdd, wlHas, wlList, wlRemove } from "../node_modules/.cache/nt-test/core/locallib.mjs";
+import { resetLocalLib, wlAdd, wlClear, wlHas, wlList, wlRemove } from "../node_modules/.cache/nt-test/core/locallib.mjs";
+import { plAdd, plClear, plHas, plList, plRemove, resetPlaylist } from "../node_modules/.cache/nt-test/core/playlist.mjs";
+import { BILI_CHIPS, BILI_RIDS, DY_CHIPS, YT_CHIPS } from "../node_modules/.cache/nt-test/core/chips.mjs";
 import { mockInvoke } from "../node_modules/.cache/nt-test/core/mock.mjs";
 
 const fv = (vid, extra = {}) => ({
@@ -38,30 +43,39 @@ test("ui.platform：初始 youtube；platform 消息切换来源", () => {
   assert.equal(s.ui.platform, "douyin");
 });
 
-test("右栏小助手收起态：localStorage 持久化读写 + ui patch（§26 四栏壳）", () => {
-  const store = new Map([["nemotube.assistant.v1", "1"]]);
+test("右栏小助手收起态：localStorage 持久化读写 + ui patch（§29：默认折叠，v2 键）", () => {
+  const store = new Map();
   globalThis.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
   };
   try {
+    // 未设置 = 默认折叠；旧键 v1 作废（老用户也回到默认折叠）
+    store.set("nemotube.assistant.v1", "0");
     assert.equal(loadStoredAssistant(), true);
     storeAssistant(false);
-    assert.equal(store.get("nemotube.assistant.v1"), "0");
+    assert.equal(store.get("nemotube.assistant.v2"), "0");
     assert.equal(loadStoredAssistant(), false);
     storeAssistant(true);
+    assert.equal(store.get("nemotube.assistant.v2"), "1");
     assert.equal(loadStoredAssistant(), true);
     // initialState 读持久化值；reducer 的 ui patch 切 asstCollapsed
+    store.set("nemotube.assistant.v2", "0");
     let s = initialState();
-    assert.equal(s.ui.asstCollapsed, true);
-    s = reducer(s, { type: "ui", patch: { asstCollapsed: false } });
     assert.equal(s.ui.asstCollapsed, false);
+    s = reducer(s, { type: "ui", patch: { asstCollapsed: true } });
+    assert.equal(s.ui.asstCollapsed, true);
+    // 第二栏锁定开关持久化
+    assert.equal(loadStoredLcolLock(), false);
+    storeLcolLock(true);
+    assert.equal(loadStoredLcolLock(), true);
+    storeLcolLock(false);
   } finally {
     delete globalThis.localStorage;
   }
-  // 无 localStorage 环境（node / 隐私模式）：读回默认 false，写不抛错
-  assert.equal(loadStoredAssistant(), false);
-  storeAssistant(true);
+  // 无 localStorage 环境（node / 隐私模式）：读回默认 true（折叠），写不抛错
+  assert.equal(loadStoredAssistant(), true);
+  storeAssistant(false);
 });
 
 test("B 站切片：tab / rid / 换一批 freshIdx / 追加分页", () => {
@@ -670,13 +684,17 @@ test("mock · B 站账号：扫码三步（waiting → scanned → confirmed）�
   // 登录后云列表
   const fw = await call("yt_bili_followings", { pn: 1 });
   assert.equal(fw.ok, true);
-  assert.equal(fw.value.items.length, 18);
-  assert.equal(fw.value.total, 30);
+  // v1.9：每页 20 条、共 45 条（第 3 页 5 条）
+  assert.equal(fw.value.items.length, 20);
+  assert.equal(fw.value.total, 45);
   assert.equal(fw.value.has_more, true);
   const fw2 = await call("yt_bili_followings", { pn: 2 });
-  assert.equal(fw2.value.items.length, 12);
-  assert.equal(fw2.value.has_more, false);
+  assert.equal(fw2.value.items.length, 20);
+  assert.equal(fw2.value.has_more, true);
   assert.notEqual(fw2.value.items[0].id, fw.value.items[0].id);
+  const fw3 = await call("yt_bili_followings", { pn: 3 });
+  assert.equal(fw3.value.items.length, 5);
+  assert.equal(fw3.value.has_more, false);
   const folders = await call("yt_bili_fav_folders");
   assert.ok(folders.value.items.length >= 3);
   const fid = Number(folders.value.items[0].id);
@@ -770,4 +788,204 @@ test("mock · 抖音账号：内置登录窗轮询 → confirmed → 云列表 �
 
   await call("yt_dy_logout");
   assert.equal((await call("yt_dy_collections")).error.code, "AUTH_REQUIRED");
+});
+
+
+/* ══════════════════════════ §29（IPC v1.9 · 13 项需求） ══════════════════════════ */
+
+test("listModeOf：页面 / 视图 → 第二栏清单模式（首页继续观看 / 喜欢·下载·清单也算继续观看）", () => {
+  assert.equal(listModeOf("home", "inbox"), "continue");
+  assert.equal(listModeOf("search", "history"), "continue");
+  assert.equal(listModeOf("likes", "inbox"), "continue");
+  assert.equal(listModeOf("downloads", "inbox"), "continue");
+  assert.equal(listModeOf("playlist", "inbox"), "continue");
+  assert.equal(listModeOf("ytchannel", "inbox"), "channel");
+  assert.equal(listModeOf("list", "inbox"), "subs");
+  assert.equal(listModeOf("list", "channel"), "subs");
+  assert.equal(listModeOf("list", "playlist"), "subs");
+  assert.equal(listModeOf("list", "history"), "history");
+  assert.equal(listModeOf("list", "favorites"), "favorites");
+  assert.equal(listModeOf("list", "watchlater"), "watchlater");
+});
+
+test("本机稍后看「全部清理」：按平台清（wlClear）且互不影响", () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    resetLocalLib();
+    wlAdd("bili", "bili:BV1111111111", 100);
+    wlAdd("bili", "bili:BV2222222222", 200);
+    wlAdd("douyin", "dy:7000000000000000001", 300);
+    assert.equal(wlList("bili").length, 2);
+    assert.equal(wlClear("bili"), 2);
+    assert.equal(wlList("bili").length, 0);
+    assert.equal(wlList("douyin").length, 1);
+    assert.equal(wlClear("bili"), 0);
+    assert.equal(wlClear("douyin"), 1);
+    assert.equal(wlList("douyin").length, 0);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test("全局播放清单（core/playlist）：加入去重 / 移除 / 清空 / 本机持久化", () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    resetPlaylist();
+    assert.deepEqual(plList(), []);
+    plAdd({ vid: "aaa", title: "A", channel: "c1", dur: 60, thumb: "" });
+    plAdd({ vid: "bbb", title: "B", channel: "c2", dur: 120, thumb: "" });
+    assert.equal(plList().length, 2);
+    assert.equal(plHas("aaa"), true);
+    // 同 vid 再点：不重复，只更新标题等元数据
+    plAdd({ vid: "aaa", title: "A2", channel: "c1", dur: 61, thumb: "" });
+    assert.equal(plList().length, 2);
+    assert.equal(plList().find((e) => e.vid === "aaa").title, "A2");
+    // 本机持久化（重新读仍存在）
+    assert.ok(store.get("nemotube.playlist.v1").includes("aaa"));
+    assert.equal(plRemove("aaa").length, 1);
+    assert.equal(plHas("aaa"), false);
+    plAdd({ vid: "ccc", title: "C", channel: "", dur: 0, thumb: "" });
+    plClear();
+    assert.deepEqual(plList(), []);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
+
+test("reducer（v1.9）：抖音喜欢分页合并去重 / 下载快照 / 播放清单 / 队列 / YouTube 头像缓存", () => {
+  let s = initialState();
+  assert.equal(s.ui.lcolLocked, false);
+  assert.equal(s.ui.lcolPin, null);
+  assert.equal(s.ui.localList, false);
+  assert.equal(s.ui.wlFilter, "all");
+  assert.equal(s.ui.ytChip, "all");
+  assert.equal(s.ui.page, "home");
+  assert.equal(s.playlist.length, 0);
+  assert.equal(s.plQueue, null);
+
+  // 抖音喜欢：append 合并并按 vid 去重（新在前）
+  s = reducer(s, { type: "dylikes/ok", items: [fv("dy:1"), fv("dy:2")], cursor: 10, hasMore: true, append: false });
+  assert.equal(s.dyLikes.items.length, 2);
+  assert.equal(s.dyLikes.cursor, 10);
+  s = reducer(s, { type: "dylikes/ok", items: [fv("dy:2"), fv("dy:3")], cursor: 20, hasMore: false, append: true });
+  assert.deepEqual(s.dyLikes.items.map((x) => x.vid), ["dy:1", "dy:2", "dy:3"]);
+  assert.equal(s.dyLikes.hasMore, false);
+
+  // 下载快照
+  s = reducer(s, {
+    type: "downloads/ok",
+    dir: "/tmp/dl",
+    items: [
+      { id: "t1", vid: "bili:BV1", platform: "bili", title: "T", status: "running", percent: 42, speed: "1.2MiB/s", file: "", error: null },
+    ],
+  });
+  assert.equal(s.downloads.dir, "/tmp/dl");
+  assert.equal(s.downloads.items[0].percent, 42);
+  assert.equal(s.downloads.loaded, true);
+
+  // 播放清单 / 队列
+  s = reducer(s, { type: "pl", items: [{ vid: "x", title: "X", channel: "", dur: 1, thumb: "", at: 1 }] });
+  assert.equal(s.playlist.length, 1);
+  s = reducer(s, { type: "plq", queue: { vids: ["x"], idx: 0 } });
+  assert.equal(s.plQueue.idx, 0);
+  s = reducer(s, { type: "plq", queue: null });
+  assert.equal(s.plQueue, null);
+
+  // YouTube 头像缓存（增量合并）
+  s = reducer(s, { type: "ytfaces", faces: { UC1: "https://a/1.jpg" } });
+  s = reducer(s, { type: "ytfaces", faces: { UC2: "https://a/2.jpg" } });
+  assert.deepEqual(s.ytFaces, { UC1: "https://a/1.jpg", UC2: "https://a/2.jpg" });
+
+  // 页面枚举：likes / downloads / playlist 都是合法 page
+  s = reducer(s, { type: "page", page: "likes", back: null });
+  assert.equal(s.ui.page, "likes");
+  s = reducer(s, { type: "page", page: "downloads", back: null });
+  assert.equal(s.ui.page, "downloads");
+  s = reducer(s, { type: "page", page: "playlist", back: null });
+  assert.equal(s.ui.page, "playlist");
+});
+
+test("chips 定义（需求 5）：三平台栏目行与 B 站分区表", () => {
+  // YouTube 11 个栏目（全部 / 播客 / 游戏 / 音乐 / 合辑 / 直播 / 旅游 / 足球 / 最近上传 / 已观看 / 发现新视频）
+  assert.equal(YT_CHIPS.length, 11);
+  assert.equal(YT_CHIPS[0].id, "all");
+  for (const id of ["podcast", "gaming", "music", "mix", "live", "travel", "football", "recent", "watched", "discover"]) {
+    assert.ok(YT_CHIPS.some((c) => c.id === id), `缺少 YouTube 栏目 ${id}`);
+  }
+  const live = YT_CHIPS.find((c) => c.id === "live");
+  assert.equal(live.kind, "live");
+  assert.ok(live.query && live.query.length > 0);
+  // B 站 3 个栏目 + 10 个分区
+  assert.deepEqual(BILI_CHIPS.map((c) => c.id), ["feed", "popular", "ranking"]);
+  assert.equal(BILI_RIDS.length, 10);
+  assert.equal(BILI_RIDS[0].v, 0);
+  // 抖音 2 个栏目
+  assert.deepEqual(DY_CHIPS.map((c) => c.id), ["feed", "hot"]);
+});
+
+test("mock（v1.9）：抖音喜欢分页 / 下载任务 / 平台稍后看全部清理 / 新命令形状", async () => {
+  await call("yt_dy_logout");
+  // 未登录 → 喜欢需要 AUTH_REQUIRED
+  const noAuth = await call("yt_dy_likes", {});
+  assert.equal(noAuth.ok, false);
+  assert.equal(noAuth.error.code, "AUTH_REQUIRED");
+
+  // 登录
+  await call("yt_dy_web_login_start");
+  await call("yt_dy_login_poll");
+  await call("yt_dy_login_poll");
+  await call("yt_dy_login_poll");
+  assert.equal((await call("yt_dy_auth_status")).value.logged_in, true);
+
+  // 喜欢：每页 10 条，两页
+  const l1 = await call("yt_dy_likes", {});
+  assert.equal(l1.ok, true);
+  assert.equal(l1.value.items.length, 10);
+  assert.equal(l1.value.has_more, true);
+  assert.ok(l1.value.items[0].vid.startsWith("dy:"));
+  const l2 = await call("yt_dy_likes", { max_cursor: l1.value.cursor });
+  assert.equal(l2.value.items.length, 10);
+  assert.equal(l2.value.has_more, false);
+
+  // 抖音频道视频（需求 2）：换 sec_uid 拉投稿
+  const uv = await call("yt_dy_user_videos", { sec_uid: "MS4wLjABAAAAmock0", max_cursor: 0 });
+  assert.equal(uv.ok, true);
+  assert.ok(uv.value.items.length > 0);
+  assert.equal(uv.value.sec_uid, "MS4wLjABAAAAmock0");
+  assert.equal((await call("yt_dy_user_videos", { sec_uid: "" })).ok, false);
+
+  // 稍后看全部清理：需各自登录；bili / douyin 各自 ok，非法平台拒绝
+  const c0 = await call("yt_plat_watchlater_clear", { platform: "bili" });
+  assert.equal(c0.ok, false);
+  assert.equal(c0.error.code, "AUTH_REQUIRED");
+  assert.equal((await call("yt_bili_cookie_login", { cookie: "SESSDATA=abc; bili_jct=xyz; DedeUserID=1" })).ok, true);
+  const c1 = await call("yt_plat_watchlater_clear", { platform: "bili" });
+  assert.equal(c1.ok, true);
+  assert.equal(c1.value.cleared, true);
+  const c2 = await call("yt_plat_watchlater_clear", { platform: "douyin" });
+  assert.equal(c2.ok, true);
+  assert.equal(typeof c2.value.cleared, "number");
+  assert.equal((await call("yt_plat_watchlater_clear", { platform: "youtube" })).ok, false);
+
+  // 下载：start → 列表含该任务（status running；id / dir 有值）
+  const ds = await call("yt_download_start", { vid: "bili:BV1xx411c7mD", platform: "bili" });
+  assert.equal(ds.ok, true);
+  assert.equal(ds.value.status, "running");
+  assert.ok(ds.value.id.length > 0);
+  assert.ok(ds.value.dir.length > 0);
+  const dl = await call("yt_download_list", {});
+  assert.equal(dl.ok, true);
+  assert.equal(dl.value.dir, ds.value.dir);
+  assert.ok(dl.value.items.some((x) => x.vid === "bili:BV1xx411c7mD"));
+  assert.equal((await call("yt_download_start", { vid: "" })).ok, false);
 });

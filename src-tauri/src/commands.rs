@@ -1,4 +1,4 @@
-//! 81 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
+//! 86 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
 //!
 //! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
 //! **不 throw**：域逻辑全部进 `spawn_blocking`（不阻塞主线程）；**dev（unwind）下 `catch_unwind` 兜底，
@@ -923,4 +923,61 @@ pub async fn yt_dy_history(state: State<'_, AppState>, cursor: Option<f64>) -> R
     let core = state.core.clone();
     let c = as_i64_opt(cursor, 0);
     run(move || domain::douyin::history(&*core, c)).await
+}
+
+// ---------------------------------------------------------------------------
+// M · 喜欢 / 抖音投稿 / 稍后看清空 / 下载（v1.9 · 5）
+// ---------------------------------------------------------------------------
+
+/// #82 `yt_dy_likes{max_cursor?}` → `{items, has_more, cursor}`（抖音「喜欢」列表，账号同步）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_likes(state: State<'_, AppState>, max_cursor: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let c = as_i64_opt(max_cursor, 0);
+    run(move || domain::douyin::likes(&*core, c)).await
+}
+
+/// #83 `yt_dy_user_videos{sec_uid, max_cursor?}` → `{items, has_more, cursor, sec_uid}`（某抖音用户公开投稿）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_user_videos(
+    state: State<'_, AppState>,
+    sec_uid: String,
+    max_cursor: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let c = as_i64_opt(max_cursor, 0);
+    run(move || domain::douyin::user_videos(&*core, &sec_uid, c)).await
+}
+
+/// #84 `yt_plat_watchlater_clear{platform}` → `{cleared}`（B 站 / 抖音账号稍后看全部清理）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_plat_watchlater_clear(state: State<'_, AppState>, platform: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || match platform.trim() {
+        "bili" => domain::bili::clear_watch_later(&*core),
+        "douyin" => domain::douyin::clear_watch_later(&*core),
+        other => Err(AppError::with_detail(
+            codes::URL_INVALID,
+            format!("platform must be bili / douyin (got {other})"),
+        )),
+    })
+    .await
+}
+
+/// #85 `yt_download_start{vid, platform?}` → `{id, status, title, platform, dir}`（后台下载到 `<data_root>/downloads/`）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_download_start(
+    state: State<'_, AppState>,
+    vid: String,
+    platform: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::download::start(&core, &vid, platform.as_deref())).await
+}
+
+/// #86 `yt_download_list{}` → `{dir, items: [{id, vid, platform, title, status, percent, speed, file, error}]}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_download_list(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::download::list(&core))).await
 }

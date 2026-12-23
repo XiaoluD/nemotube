@@ -12,6 +12,7 @@ import { ListCol } from "./components/ListCol";
 import { Mhead4 } from "./components/Mhead4";
 import { Assistant } from "./components/Assistant";
 import { HomePage, SearchPage, ChannelPage } from "./components/ContentPages";
+import { DyLikesPage, DownloadsPage, PlaylistPage } from "./components/ExtraPages";
 import { ListPage } from "./components/ListPage";
 import { WatchPage } from "./components/WatchPage";
 import { MiniBar } from "./components/MiniBar";
@@ -30,6 +31,12 @@ const LCOL_MAX = 460;
 const LCOL_DEF = 300;
 const clampLcol = (w: number): number => Math.max(LCOL_MIN, Math.min(LCOL_MAX, Math.round(w)));
 
+/* 右栏小助手列宽（需求 3：宽度与动作和第二栏同规则 220–460，默认 300；双击复位，拖动/键盘 ±10） */
+const RCOL_MIN = 220;
+const RCOL_MAX = 460;
+const RCOL_DEF = 300;
+const clampRcol = (w: number): number => Math.max(RCOL_MIN, Math.min(RCOL_MAX, Math.round(w)));
+
 function isTypingTarget(t: EventTarget | null): boolean {
   if (!(t instanceof HTMLElement)) return false;
   const tag = t.tagName;
@@ -45,23 +52,31 @@ export function App() {
   const { state, actions } = useStore();
   const { play, ui } = state;
 
-  /* 第二栏列宽：指针拖动（pointer capture + window move/up）/ 双击复位 / 键盘 ±10 */
+  /* 第二栏 / 右栏列宽：指针拖动（window move/up）/ 双击复位 / 键盘 ±10（两栏同规则，方向按各自拖动柄镜像） */
   const [lcolW, setLcolW] = useState(LCOL_DEF);
+  const [rcolW, setRcolW] = useState(RCOL_DEF);
   const dragRef = useRef<{ x: number; w: number } | null>(null);
+  const rdragRef = useRef<{ x: number; w: number } | null>(null);
   const onResizeStart = (e: ReactPointerEvent<HTMLElement>): void => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
     dragRef.current = { x: e.clientX, w: lcolW };
     document.body.classList.add("col-resizing");
   };
+  const onRcolResizeStart = (e: ReactPointerEvent<HTMLElement>): void => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    rdragRef.current = { x: e.clientX, w: rcolW };
+    document.body.classList.add("col-resizing");
+  };
   useEffect(() => {
     const onMove = (e: PointerEvent): void => {
-      if (!dragRef.current) return;
-      setLcolW(clampLcol(dragRef.current.w + (e.clientX - dragRef.current.x)));
+      if (dragRef.current) setLcolW(clampLcol(dragRef.current.w + (e.clientX - dragRef.current.x)));
+      if (rdragRef.current) setRcolW(clampRcol(rdragRef.current.w - (e.clientX - rdragRef.current.x)));
     };
     const onUp = (): void => {
-      if (!dragRef.current) return;
-      dragRef.current = null;
+      if (dragRef.current) dragRef.current = null;
+      if (rdragRef.current) rdragRef.current = null;
       document.body.classList.remove("col-resizing");
     };
     window.addEventListener("pointermove", onMove);
@@ -76,6 +91,8 @@ export function App() {
   }, []);
   const onLcolReset = (): void => setLcolW(LCOL_DEF);
   const onLcolBy = (d: number): void => setLcolW((w) => clampLcol(w + d));
+  const onRcolReset = (): void => setRcolW(RCOL_DEF);
+  const onRcolBy = (d: number): void => setRcolW((w) => clampRcol(w + d));
   const hasDialog = !!state.dialog;
   const hasMenu = !!state.menu;
   const settingsOpen = ui.settingsTab !== null;
@@ -202,7 +219,7 @@ export function App() {
   return (
     <div
       className={"app shell4" + (showOverlay ? " w-on" : "")}
-      style={{ "--lcol-w": `${lcolW}px` } as CSSProperties}
+      style={{ "--lcol-w": `${lcolW}px`, "--rbar-w": `${rcolW}px` } as CSSProperties}
     >
       <Rail4 />
       <ListCol
@@ -224,6 +241,12 @@ export function App() {
               <SearchPage />
             ) : ui.page === "ytchannel" ? (
               <ChannelPage />
+            ) : ui.page === "likes" ? (
+              <DyLikesPage />
+            ) : ui.page === "downloads" ? (
+              <DownloadsPage />
+            ) : ui.page === "playlist" ? (
+              <PlaylistPage />
             ) : (
               <ListPage />
             )}
@@ -235,7 +258,14 @@ export function App() {
           {!showOverlay && <MiniBar />}
         </div>
       </div>
-      <Assistant />
+      <Assistant
+        width={rcolW}
+        min={RCOL_MIN}
+        max={RCOL_MAX}
+        onResizeStart={onRcolResizeStart}
+        onReset={onRcolReset}
+        onResizeBy={onRcolBy}
+      />
 
       {/* 契约 §4：搜索面板 / 添加源 / 设置 三壳常驻挂载（组件内部读 state 并 hidden={!open}），不按 open 条件挂载 */}
       <SearchPalette />

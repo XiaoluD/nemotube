@@ -32,7 +32,7 @@ function speedLabel(v: number): string {
 
 export function WatchPage() {
   const { state, actions } = useStore();
-  const { play, watch, ui, settings, favIds, autoplay } = state;
+  const { play, watch, ui, settings, favIds, autoplay, playlist } = state;
   const vid = play.vid ?? "";
   const phase = play.phase;
   const tube = settings.tube;
@@ -299,6 +299,7 @@ export function WatchPage() {
   const heights = detail?.heights ?? [];
   const qLabel = watch.quality > 0 ? `${watch.quality}p` : "自动";
   const faved = favIds.includes(vid);
+  const inPl = playlist.some((e) => e.vid === vid);
   const likesLabel = detail?.likes_text || fmtCount(detail?.likes ?? 0) || "赞";
   const desc = detail?.description ?? "";
   const descLong = desc.length > 200 || desc.split("\n").length > 5;
@@ -671,6 +672,28 @@ export function WatchPage() {
             >
               <Icon name={watch.addedWL ? "check" : "clock"} size={16} />
               {watch.addedWL ? "已稍后看" : "稍后看"}
+            </button>
+            <button
+              type="button"
+              className={`act-pill${inPl ? " on" : ""}`}
+              aria-pressed={inPl}
+              title={inPl ? "已在全局播放清单（点击打开清单，可一键播放 / 连续播放）" : "加入全局播放清单（三平台通用，可连续播放）"}
+              onClick={() => {
+                if (inPl) actions.openPlaylist();
+                else actions.playlistAdd({ vid, title, channel, dur });
+              }}
+            >
+              <Icon name={inPl ? "check" : "list"} size={16} />
+              {inPl ? "已加入清单" : "加入播放清单"}
+            </button>
+            <button
+              type="button"
+              className="act-pill"
+              title={`下载这个视频到本机（${isDy ? "抖音" : external ? "B站" : "YouTube"} · 进度在「下载」里看）`}
+              onClick={() => void actions.startDownload(vid, title)}
+            >
+              <Icon name="download" size={16} />
+              下载
             </button>
             <button
               type="button"

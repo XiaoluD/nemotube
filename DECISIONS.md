@@ -800,3 +800,34 @@ Sean 实测四点反馈（登录后仍显示匿名；B站/抖音点开视频只�
 - 重打包：`NemoTube.app` **69.96 MiB** / 50 dylib / codesign valid；`open -n` 重启 **PID 39752**（08:50:57Z 启动日志 attach=true / kernel ready）。
 
 **仍待手测**：原生壳下 B站 / 抖音 实际出画（透明链已在 Chromium 用同 class 组合断言，真机看 mpv 画面是否如期露出）；`resolve_ms` 日志观察两站起播取流耗时。
+
+## §29 13 项反馈落地（2026-12-23 17:xx）· IPC v1.9（86 命令）
+
+Sean 13 项需求（4 张截图）+ 本轮实现落定：
+
+| # | 需求 | 落定 |
+|---|---|---|
+| 1 | 加载更多支持下拉自动加载，默认 20 | B站 `followings` / `user_videos`、抖音 `feed` 改 `ps=20` / `count=20`；前端 ListCol（`onListScroll` 距底 ≤140px → `platListMore` / `libMore` / `channelMore`）、ListPage 订阅频道视频（≤640px）、DyLikesPage、YouTube 栏目页均滚动自动加载；底部保留「加载更多」兜底按钮 |
+| 2 | 抖音订阅 → 第三栏显示订阅频道视频 | 后端 `yt_dy_user_videos`（#83，`aweme/post` 换他人 `sec_uid` 已真网探测可用）；前端 `loadPlatList` 新 key `dy_user_videos` + `bili_user_videos`，`platPickUser` 按平台分流，`platBack` 回关注；ListPage 非 YouTube 订阅重写为 `PlatSubs`：已登录 = 关注频道卡片（头像）/ 点频道 = 频道投稿 `FeedGrid` + 自动加载 + 返回；未登录 = 登录引导（去掉「暂未接入」） |
+| 3 | 小助手默认折叠 + 展开规则同第二栏 | `asstCollapsed` 默认 `true`（新键 `nemotube.assistant.v2`，旧 v1 作废）；`App.tsx` 增 `rcolW`（220–460 默认 300，`clampRcol`，左缘柄 `.rcol-resize` 拖动反向 `w - dx` / 双击复位 / ←→ ±10 反向），根 style `--rbar-w` 驱动 `.rbar` 宽；`Assistant` 接 props 并渲染拖动柄 |
+| 4 | 第二栏支持锁定图标 | `.lhead` 末尾 `.lh-btn`（`Icon lock`，`aria-pressed`），`ui.lcolLocked` 持久化（`nemotube.lcol.lock.v1`）+ `ui.lcolPin{mode,platform,view,srcId}` 钉住当前清单；锁定时 ListCol 按 pin 渲染、隐藏栏目 chips；点第一栏不再换清单；解除恢复跟随 |
+| 5 | 首页第二栏搜索框下栏目行 chips | 新增 `web/src/core/chips.ts`：`YT_CHIPS` 11 项（全部/播客/游戏/音乐/合辑/直播/旅游/足球/最近上传/已观看/发现新视频）、`BILI_CHIPS` 3 + `BILI_RIDS` 10 分区、`DY_CHIPS` 2；ListCol 在 `continue`+`page==="home"` 渲染（YouTube `setYtChip`，B站 `setBiliTab/biliRid`，抖音 `setDyTab`；B站排行出二级分区行 `.lchips-sub`）；第三栏：`ContentPages` 新增 `YouTubeFeed/YouTubeTopic/YouTubeRecent/YouTubeWatched` 按 `ui.ytChip` 分发（主题类走 `searches.youtube`、最近上传读 `subs`、已观看读 `lib history`），B站/抖音沿用既有首页页 |
+| 6 | 所有订阅频道显示频道图标 | B站/抖音关注接口自带 `face`，`loadPlatList` 映射入 `PlatChannel.face`，ListCol `ChanAv`（`<img class="l-av-img">` + 失败回落首字色块）、`PlatSubs` 频道卡 `pl-chav` 同理；YouTube 订阅 tab 无头像 → `ensureYtFaces` 用 `ytChannelPage.avatar` 并发 2 补抓，缓存 `nemotube.ytface.v1`（`state.ytFaces`） |
+| 7 | 观看列表不实时 + 加本机 list / 刷新 | `ui.localList` 开关（`showLocal`：历史/收藏/稍后看，YT 稍后看仅账号）+ 工具行 `.ltools`（本机 list chip + 刷新 `.lh-btn-sm`）；`yt-time-pos` 事件 6s 节流 `refreshCounts()` + 在列表页时重读 `loadStage`；ListCol effect 依赖 `play.vid / play.phase` 静默重拉（账号 `platListEnsure`，本机 `refreshStage`） |
+| 8 | 收藏（）（原文为空） | **待 Sean 确认**；本轮按 7 的同款处理（收藏也加 本机 list + 刷新 + 实时刷新，未加臆造内容） |
+| 9 | 第一栏抖音加「喜欢」 | 后端 `yt_dy_likes`（#82，`/aweme/v1/web/aweme/favorite/`，已真网探测）；前端 `Page "likes"` + `state.dyLikes` 切片 + `openDyLikes/loadDyLikes`（分页合并去重）+ `DyLikesPage`；Rail4 仅 `platform==="douyin"` 显示（`Icon heart`）；切离抖音回首页；登出清空 |
+| 10 | 第一栏全平台 + 播放页下载 | 后端 `domain/download.rs`（新文件，`yt_download_start` #85 / `yt_download_list` #86）：B站/YouTube 走 yt-dlp（Referer / 裸 `--add-headers Cookie`），抖音走 `douyin::stream_info` 直链 + `curl` 流式；并发 ≤2、任务 ≤50、进度模板 `NTDL`、落盘 `data_root/downloads`；前端 `Page "downloads"` + `state.downloads` + `DownloadsPage`（1.5s 轮询进度/速度/状态/错误）+ `startDownload`（toast 带「查看」）+ 播放页「下载」胶囊 + Rail4「下载」键（全平台）；`Icon` 加 `download` 本地图形 |
+| 11 | 稍后观看加 未看完 / 已看完 + 全部清理 | `ui.wlFilter`（all/unfinished/finished，判据上下载进度 ≥95）；ListCol 工具行 `.ltools` 加 全部/未看完/已看完 + `全部清理`（`.lchip-danger`）；本机：`locallib.wlClear(p)`（确认后按平台清）；YouTube 账号：逐条 `ytAccountRemoveWatchLater`；B站/抖音账号：`yt_plat_watchlater_clear`（#84：B站 `toview/clear`，抖音 `watchlater/list` 收集 + `watchlater/remove` 每 50 条，均需登录） |
+| 12 | 全局播放清单（横线隔开 + 播放页加入 + 一键/连续播放） | 新 `core/playlist.ts`（localStorage `nemotube.playlist.v1`，`MAX=200`，去重更新）；`state.playlist/plQueue{vids,idx}`；Rail4 导航组后 `.rl-sep` + 独立组按钮（角标 = 条数）；播放页「加入播放清单 / 已加入清单」胶囊（已加入点开清单页）；`PlaylistPage`（一键播放 / 停止连续播放 / 清空 / 单条移除 / 当前在播高亮）；`handleEnded` 优先队列下一条（不受 `autoplay_next` 关闭影响）；`playVideo` 命中队列则对齐 `idx` 否则清队列 |
+| 13 | 点第一栏保持播放任务，点第二栏才切换 | `openHome/openBili/openDouyin/switchPlatform/openSubs/openHistory/openFavorites/openWatchLater/openDyLikes/openDownloads/openPlaylist` 全部去掉 `leaveWatch()`（其中带 `selectView` 的用 `keepOverlay()/restoreOverlay()` 对抗 `view` 消息把 `play.overlay` 置 false）；第二栏点击（`playRow / platPickUser / platPickFolder / subsPick / setBiliTab / setDyTab / biliRid / setYtChip`）保留 `leaveWatch()` |
+
+**新增命令（IPC v1.9 · 86 命令，事件仍 7、错误码仍 12）**：#82 `yt_dy_likes{max_cursor?}`、#83 `yt_dy_user_videos{sec_uid,max_cursor?}`、#84 `yt_plat_watchlater_clear{platform}`、#85 `yt_download_start{vid,platform?}`、#86 `yt_download_list{}`。契约四处同改（docs/IPC.md · ipc.ts · commands.rs · ipc-contract.test.js 81→86）。
+
+**真网探测（本轮，代理 127.0.0.1:7890，本机 cookie）**：抖音 `aweme/favorite`（喜欢）带 `sec_user_id=<own>&type=5` 可返回；`aweme/post` 换他人 `sec_uid` 返回 8 条；抖音稍后看删除仅 `POST /aweme/v1/web/watchlater/remove/`（extra `list_type=0&operate_type=0`，body `item_ids=[...]`）非 404；yt-dlp 2026.08.19 带 `--add-headers Cookie:` + `Referer: https://www.bilibili.com/` 可下 B站 BV；抖音 yt-dlp 403 → 改直链 + curl。**未在真网执行清空写操作**（会清掉账号真实稍后看，留给用户自己点）。
+
+**验证（2026-12-23，macOS arm64）**：
+- `bash scripts/verify.sh`：全绿 —— IPC 契约 86/86；Rust `cargo test --lib` 164 passed / 8 ignored（含 download.rs 4 单测）；`tsc --noEmit` 0；web `npm test` **35 pass**（+6 v1.9 用例：listModeOf / wlClear / playlist 去重持久化 / reducer v1.9 / chips 定义 / mock v1.9）；vite build；tokens/icons/contract.lint 全 0；sync-tokens/sync-icons --check OK。
+- 无头 UI 冒烟 `/tmp/nt_smoke6.py`（`http.server` 起 dist，Chrome 1500×920，mock）：小助手默认 `.rstrip` → 点开 `.rbar` 300 → 左拖 60 = 360 → 双击 300 → ←→ 310/290 → 上限 460；锁定图标点按切换 aria-label；YouTube chips 11 / B站 3 + 排行分区 10 / 抖音 2；点「播客」第三栏出「播客」页；Rail 按钮含抖音「喜欢」「下载」「全局播放清单」、分隔线 2 条、切 YouTube 后喜欢键消失；下载页 / 播放清单页空态；稍后看工具行 `['本机 list','全部','未看完','已看完','全部清理']` + 刷新按钮 + 全部清理确认层；B站订阅未登录为引导（无「暂未接入」）；首页卡片点开进观看覆盖态，`.watch-acts` 含「加入播放清单」「下载」，加入后清单角标出现、播放清单页 1 行含「一键播放」、下载页 1 个任务；点第一栏「历史」后 `.w-on` 仍在（保持播放任务）。
+- 重打包 `NemoTube.app`（70.05 MiB / 50 dylib / codesign valid）；重启 **PID 74809**。
+
+**仍待手测 / 已知边界**：B站 `toview/clear` 与抖音 `watchlater/remove` 真网清空未执行（只做 mock 链路）；抖音「喜欢」分页游标真网翻页未连续翻多页；YouTube 频道头像补抓依赖 `yt_channel_page` 的 avatar（真网首次进订阅会顺序补抓）；旧壳 `HeadBar.tsx` / `SideDock.tsx` 仍未引用；P5 深色未做。

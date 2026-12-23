@@ -13,8 +13,10 @@ import { ACTION_PAYLOAD, describeError, errorToastText } from "../core/errors";
 import { clamp, nowSec } from "../core/format";
 import * as api from "../core/ipc";
 import { rememberFeed, rememberVid, lookupVid, isExternalVid } from "../core/vidmeta";
-import { wlAdd, wlList, wlRemove } from "../core/locallib";
+import { wlAdd, wlClear, wlList, wlRemove } from "../core/locallib";
+import { plAdd, plClear, plList, plRemove } from "../core/playlist";
 import { IS_TAURI } from "../core/ipc";
+import { YT_CHIPS } from "../core/chips";
 import type {
   Action,
   AppError,
@@ -41,11 +43,15 @@ import {
   DRAWER_IDS,
   initialState,
   isDrawerOpen,
+  listModeOf,
   PLATFORM_LABEL,
+  platformOfVid,
   reducer,
   SKIN_LABEL,
   storePlatform,
   storeAssistant,
+  storeLcolLock,
+  storeYtFaces,
   vidInPlatform,
   SKINS,
   synthVideo,
@@ -56,6 +62,7 @@ import {
   type BiliTab,
   type DrawerId,
   type DyTab,
+  type LcolPin,
   type Msg,
   type Platform,
   type PlatListKey,
@@ -64,6 +71,7 @@ import {
   type ToastItem,
   type UiState,
   type ViewKind,
+  type WlFilter,
 } from "./state";
 import { isEofStopped, rowClickIntent, shouldDropStopped, shouldDropTimePos } from "./playGuards";
 
@@ -80,21 +88,55 @@ export interface Actions {
   /* 启动 / 刷新 */
   boot(): Promise<void>;
   refreshSettings(): Promise<void>;
-  refreshStage(): Promise<void>;
+  refreshStage(over?: { view?: ViewKind; srcId?: string | null; unreadOnly?: boolean; platform?: Platform }): Promise<void>;
   syncLibrary(): Promise<void>;
   refreshCounts(): Promise<void>;
   refreshAuth(): Promise<void>;
   /** 平台账号（B 站 / 抖音）：读本机凭据登录态（与 YouTube auth 完全独立） */
   refreshPlatAuth(): Promise<void>;
   /** 第二栏当前视图 → 平台云列表（仅登录后；YouTube / 未登录时 no-op） */
-  platListEnsure(view: "subs" | "favorites" | "watchlater" | "history", force?: boolean): Promise<void>;
+  platListEnsure(view: "subs" | "favorites" | "watchlater" | "history", force?: boolean, platform?: Platform): Promise<void>;
   platListMore(): Promise<void>;
   /** B 站：打开收藏夹 → 夹内视频 */
   platPickFolder(id: string, name: string): Promise<void>;
-  /** B 站：打开关注 UP 的空间投稿 */
+  /** B 站 / 抖音：打开关注频道 → 该频道投稿 / 视频 */
   platPickUser(mid: string, name: string): Promise<void>;
-  /** 从收藏夹内 / UP 空间返回上一级 */
+  /** 从收藏夹内 / UP 空间 / 抖音频道视频返回上一级 */
   platBack(): Promise<void>;
+  /** YouTube 订阅频道头像补抓（首次见到某频道时抓一次，缓存本机） */
+  ensureYtFaces(cids: string[]): Promise<void>;
+
+  /* 第二栏（需求 4 / 7 / 11） */
+  /** 第二栏锁定开关（锁定时点击第一栏不换清单） */
+  toggleLcolLock(): void;
+  /** 「本机 list」开关：历史 / 收藏 / 稍后看 看本机记录还是账号云列表 */
+  setLocalList(on: boolean): void;
+  /** 稍后观看筛选：全部 / 未看完 / 已看完 */
+  setWlFilter(f: WlFilter): void;
+  /** 刷新第二栏当前清单（本机 / 账号各自对应源） */
+  refreshList(view: "history" | "favorites" | "watchlater"): Promise<void>;
+  /** 稍后观看「全部清理」（按当前筛选；本机 / 账号各自对应动作） */
+  clearWatchLater(): Promise<void>;
+  /** YouTube 首页栏目（第二栏 chips）切换 + 刷新 */
+  setYtChip(id: string): void;
+  refreshYtChip(): void;
+
+  /* 第一栏 · 抖音喜欢 / 下载 / 全局播放清单 */
+  openDyLikes(): void;
+  loadDyLikes(more?: boolean): Promise<void>;
+  openDownloads(): void;
+  refreshDownloads(): Promise<void>;
+  /** 开始下载（播放页 / 播放清单共用）；平台由 vid 前缀推导 */
+  startDownload(vid: string, title?: string | null): Promise<void>;
+  openPlaylist(): void;
+  /** 加入全局播放清单（同 vid 去重） */
+  playlistAdd(e: { vid: string; title?: string | null; channel?: string | null; dur?: number }): void;
+  playlistRemove(vid: string): void;
+  playlistClear(): void;
+  /** 一键播放 / 从某条开始连续播放（vid 缺省 = 第一条） */
+  playlistPlay(vid?: string): Promise<void>;
+  /** 停止播放清单连续播放队列 */
+  playlistStopQueue(): void;
   reprobe(): Promise<void>;
 
   /* 导航 / 列表 */
@@ -275,6 +317,12 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let dySeq = 0;
   let plistSeq = 0;
   let hotSeq = 0;
+  let likesSeq = 0;
+  let dlSeq = 0;
+  /** 播放中「列表实时更新」节流：上次刷新 counts / stage 的时间（ms） */
+  let lastListSync = 0;
+  /** YouTube 频道头像补抓：已排队 / 已尝试过的 cid（避免重复抓） */
+  const faceAsked = new Set<string>();
   /** SponsorBlock：当前 vid 的跳段表 + 已跳过的段（undo 后不再自动跳回同一段） */
   let sbVid = "";
   let sbSegs: SkipSegment[] = [];
@@ -485,6 +533,16 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     await Promise.all(Array.from({ length: n }, () => worker()));
   };
 
+  /** 第一栏导航时：第三栏有播放任务（覆盖态且播放未结束/未出错）→ 保持播放任务（需求 13） */
+  const keepOverlay = (): boolean => {
+    const p = get().play;
+    return !!p.vid && p.phase !== "idle" && p.phase !== "error" && p.overlay;
+  };
+  /** 第一栏导航后把被 `view` 消息收起的覆盖态补回来（需求 13） */
+  const restoreOverlay = (keep: boolean): void => {
+    if (keep) dispatch({ type: "play/overlay", on: true });
+  };
+
   /* ────────────── 播放 ────────────── */
 
   const cancelAutoplay = (): void => {
@@ -505,6 +563,13 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       autoplayTimer = null;
     }
     if (cur.autoplay) dispatch({ type: "autoplay", pending: null });
+    // 播放清单连续播放队列：播的是队列里的条目 → 对齐 idx；播了队列外的 → 结束连续播放
+    if (target.vid && cur.plQueue) {
+      const idx = cur.plQueue.vids.indexOf(target.vid);
+      if (idx >= 0) {
+        if (idx !== cur.plQueue.idx) dispatch({ type: "plq", queue: { vids: cur.plQueue.vids, idx } });
+      } else dispatch({ type: "plq", queue: null });
+    }
     if (target.vid || target.url) lastTarget = { vid: target.vid, url: target.url };
     const active = cur.play.phase === "resolving" || cur.play.phase === "playing" || cur.play.phase === "paused";
     if (active) {
@@ -857,7 +922,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         dispatch({
           type: "plist/ok",
           append,
-          channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign })),
+          channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign, face: x.face || "" })),
           page: r.value.page,
           total: r.value.total,
           hasMore: r.value.has_more,
@@ -911,7 +976,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         dispatch({
           type: "plist/ok",
           append,
-          channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign, handle: x.handle, fans: x.fans })),
+          channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign, face: x.face || "", handle: x.handle, fans: x.fans })),
           cursor: r.value.offset,
           total: r.value.total ?? 0,
           hasMore: r.value.has_more,
@@ -936,12 +1001,30 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         videos(r.value.items, { cursor: r.value.cursor, hasMore: r.value.has_more });
         return;
       }
+      case "dy_user_videos": {
+        const sec = String(over?.mid ?? cur.mid ?? "").trim();
+        if (!sec) return fail({ code: "URL_INVALID", detail: "sec_uid missing" });
+        const r = await api.ytDyUserVideos(sec, append && cur.cursor > 0 ? cur.cursor : undefined);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { cursor: r.value.cursor, hasMore: r.value.has_more });
+        return;
+      }
+      case "dy_likes": {
+        const r = await api.ytDyLikes(append && cur.cursor > 0 ? cur.cursor : undefined);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { cursor: r.value.cursor, hasMore: r.value.has_more });
+        return;
+      }
     }
   };
 
-  const platListEnsure = async (view: "subs" | "favorites" | "watchlater" | "history", force = false): Promise<void> => {
+  const platListEnsure = async (
+    view: "subs" | "favorites" | "watchlater" | "history",
+    force = false,
+    platform?: Platform,
+  ): Promise<void> => {
     const cur = get();
-    const p = cur.ui.platform;
+    const p = platform ?? cur.ui.platform;
     if (p === "youtube") return;
     if (!(p === "bili" ? cur.platAuth.bili : cur.platAuth.dy).logged_in) return;
     const pl = cur.plist;
@@ -961,9 +1044,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
             : view === "watchlater"
               ? "dy_watch_later"
               : "dy_history";
-    // 收藏夹内 / UP 空间内保持当前子列表，不自动跳回上一级
-    if (key === "bili_fav_folders" && pl.key === "bili_fav_videos") return;
-    if (key === "bili_followings" && pl.key === "bili_user_videos") return;
+    // 收藏夹内 / UP 空间内 / 抖音频道视频内保持当前子列表，不自动跳回上一级
+    if (key === "bili_fav_folders" && pl.key === "bili_fav_videos" && pl.folderId) return;
+    if (key === "bili_followings" && pl.key === "bili_user_videos" && pl.mid) return;
+    if (key === "dy_following" && (pl.key === "dy_user_videos" || pl.key === "dy_likes") && pl.mid) return;
     if (pl.key === key && pl.loading) return;
     if (pl.key === key && pl.loaded && !force) return;
     await loadPlatList(key, false);
@@ -976,17 +1060,219 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   };
 
   const platPickFolder = async (id: string, name: string): Promise<void> => {
+    actions.leaveWatch(); // 第二栏点击 → 第三栏展示夹内视频
     await loadPlatList("bili_fav_videos", false, { folderId: id, folderName: name });
   };
 
   const platPickUser = async (mid: string, name: string): Promise<void> => {
-    await loadPlatList("bili_user_videos", false, { mid, midName: name });
+    actions.leaveWatch(); // 第二栏点击 → 第三栏展示该频道视频列表
+    const p = get().ui.platform;
+    if (p === "douyin") await loadPlatList("dy_user_videos", false, { mid, midName: name });
+    else await loadPlatList("bili_user_videos", false, { mid, midName: name });
   };
 
   const platBack = async (): Promise<void> => {
+    actions.leaveWatch();
     const pl = get().plist;
     if (pl.key === "bili_fav_videos") await loadPlatList("bili_fav_folders", false);
     else if (pl.key === "bili_user_videos") await loadPlatList("bili_followings", false);
+    else if (pl.key === "dy_user_videos") await loadPlatList("dy_following", false);
+  };
+
+  /* ────────────── 第二栏工具（需求 4 / 7 / 11）：锁定 · 本机 list · 刷新 · 稍后看筛选/清理 ────────────── */
+
+  const refreshList = async (view: "history" | "favorites" | "watchlater"): Promise<void> => {
+    const cur = get();
+    const p = cur.ui.platform;
+    const logged = p === "youtube" ? cur.auth.logged_in : (p === "bili" ? cur.platAuth.bili : cur.platAuth.dy).logged_in;
+    const local = cur.ui.localList || !logged || (view === "watchlater" && p === "youtube");
+    if (local) {
+      await Promise.all([loadStage({ view, platform: p }), refreshCounts()]);
+      return;
+    }
+    if (p === "youtube") {
+      const kind: LibraryKind = view === "history" ? "history" : view === "favorites" ? "liked" : "watch_later";
+      await loadLib(kind, false);
+      return;
+    }
+    await platListEnsure(view, true, p);
+  };
+
+  /** 稍后观看条目的看完判据：progress ≥ 95 视为已看完；缺省 / 更低 = 未看完 */
+  const wlFinished = (pct: number | undefined | null): boolean => (pct ?? 0) >= 95;
+
+  const clearWatchLater = async (): Promise<void> => {
+    const cur = get();
+    const p = cur.ui.platform;
+    const filter = cur.ui.wlFilter;
+    const label = PLATFORM_LABEL[p];
+    const logged = p === "youtube" ? cur.auth.logged_in : (p === "bili" ? cur.platAuth.bili : cur.platAuth.dy).logged_in;
+    const local = cur.ui.localList || !logged || (p === "youtube" && !logged);
+    if (local) {
+      if (p === "youtube") {
+        toast("YouTube 稍后观看在账号里，登录后才能清理", { kind: "error" });
+        return;
+      }
+      const lp = p === "bili" ? "bili" : "douyin";
+      actions.askConfirm({
+        title: `清空本机 ${label} 稍后看？`,
+        body: "将移除本机保存的全部稍后看条目（未看完与已看完一并清空）；账号里的稍后看不受影响。",
+        confirmLabel: "全部清理",
+        danger: true,
+        onConfirm: () => {
+          const n = wlClear(lp);
+          void loadStage({ view: "watchlater", platform: p });
+          toast(n > 0 ? `已清理 ${n} 条` : "稍后看已经是空的", { kind: "ok" });
+        },
+      });
+      return;
+    }
+    if (p === "youtube") {
+      const items = (cur.lib.kind === "watch_later" ? cur.lib.items : []).filter((it) => {
+        const fin = wlFinished(it.progress);
+        return filter === "all" ? true : filter === "finished" ? fin : !fin;
+      });
+      if (items.length === 0) {
+        toast("当前列表没有可清理的条目");
+        return;
+      }
+      actions.askConfirm({
+        title: `清理 ${items.length} 条稍后观看？`,
+        body: "将从 YouTube 账号的「稍后观看」里逐条移除当前列表中的这些视频。",
+        confirmLabel: "全部清理",
+        danger: true,
+        onConfirm: () => {
+          void (async () => {
+            let ok = 0;
+            for (const it of items) {
+              const r = await api.ytAccountRemoveWatchLater(it.vid);
+              if (r.ok) ok += 1;
+            }
+            await loadLib("watch_later", false);
+            toast(ok > 0 ? `已移除 ${ok} 条` : "未能移除任何条目", { kind: ok > 0 ? "ok" : "error" });
+          })();
+        },
+      });
+      return;
+    }
+    // B 站 / 抖音 账号云列表：服务端只有「清空全部」接口（无按条删除）
+    actions.askConfirm({
+      title: `清空 ${label} 账号稍后看？`,
+      body: "将清空账号里的全部稍后看（未看完与已看完一并清空）；此操作会同步到账号。",
+      confirmLabel: "全部清理",
+      danger: true,
+      onConfirm: () => {
+        void (async () => {
+          const r = await api.ytPlatWatchLaterClear(p === "bili" ? "bili" : "douyin");
+          if (!r.ok) {
+            toast(errorToastText(r.error), { kind: "error" });
+            return;
+          }
+          await platListEnsure("watchlater", true, p);
+          toast("已清空账号稍后看", { kind: "ok" });
+        })();
+      },
+    });
+  };
+
+  /* ────────────── YouTube 订阅频道头像补抓（需求 6） ────────────── */
+
+  const ensureYtFaces = async (cids: string[]): Promise<void> => {
+    const have = get().ytFaces;
+    const todo = cids.filter((id) => id && !have[id] && !faceAsked.has(id));
+    if (todo.length === 0) return;
+    for (const id of todo) faceAsked.add(id);
+    // 并发 2：频道页首屏一次即可拿到头像（browse 结果里 header.avatar）；失败不重试（下次启动再试）
+    let idx = 0;
+    const worker = async (): Promise<void> => {
+      while (idx < todo.length) {
+        const id = todo[idx];
+        idx += 1;
+        if (!id) break;
+        const r = await api.ytChannelPage(id);
+        if (r.ok && r.value.avatar) {
+          const faces = { ...get().ytFaces, [id]: r.value.avatar };
+          storeYtFaces(faces);
+          dispatch({ type: "ytfaces", faces: { [id]: r.value.avatar } });
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  };
+
+  /* ────────────── 抖音喜欢（第一栏 · 喜欢） ────────────── */
+
+  const loadDyLikes = async (more = false): Promise<void> => {
+    const cur = get();
+    if (!cur.platAuth.dy.logged_in) return;
+    const dl = cur.dyLikes;
+    if (more) {
+      if (!dl.hasMore || dl.loading || dl.loadingMore) return;
+    } else if (dl.loading) {
+      return;
+    }
+    const seq = ++likesSeq;
+    dispatch({ type: "dylikes/start", append: more });
+    const r = await api.ytDyLikes(more ? dl.cursor : undefined);
+    if (seq !== likesSeq) return;
+    if (r.ok) {
+      rememberFeed(r.value.items);
+      dispatch({ type: "dylikes/ok", items: r.value.items, cursor: r.value.cursor, hasMore: r.value.has_more, append: more });
+    } else dispatch({ type: "dylikes/err", error: r.error, append: more });
+  };
+
+  /* ────────────── 下载（第一栏 · 下载 / 播放页） ────────────── */
+
+  const refreshDownloads = async (): Promise<void> => {
+    const seq = ++dlSeq;
+    dispatch({ type: "downloads/start" });
+    const r = await api.ytDownloadList();
+    if (seq !== dlSeq) return;
+    if (r.ok) dispatch({ type: "downloads/ok", dir: r.value.dir, items: r.value.items });
+    else dispatch({ type: "downloads/err", error: r.error });
+  };
+
+  const startDownload = async (vid: string, title?: string | null): Promise<void> => {
+    if (!vid) return;
+    const platform = platformOfVid(vid);
+    const r = await api.ytDownloadStart(vid, platform);
+    if (!r.ok) {
+      toast(errorToastText(r.error), { kind: "error", ttl: 5000 });
+      return;
+    }
+    void refreshDownloads();
+    toast(`已开始下载：${title || r.value.title}`, {
+      kind: "ok",
+      actionLabel: "查看",
+      onAction: () => actions.openDownloads(),
+    });
+  };
+
+  /* ────────────── 全局播放清单（第一栏 · 播放清单 / 播放页） ────────────── */
+
+  const playlistMeta = (vid: string, given?: { title?: string | null; channel?: string | null; dur?: number }): { title: string; channel: string; dur: number; thumb: string } => {
+    const m = lookupVid(vid);
+    const cur = get();
+    const detail = cur.watch.detail && cur.watch.detail.vid === vid ? cur.watch.detail : null;
+    const title = (given?.title && given.title !== vid ? given.title : "") || detail?.title || m?.title || cur.play.title || vid;
+    const channel = given?.channel || detail?.channel || m?.channel || "";
+    const dur = given?.dur || detail?.duration || m?.dur || 0;
+    const thumb = m?.thumb || "";
+    return { title, channel, dur, thumb };
+  };
+
+  const playlistPlay = async (vid?: string): Promise<void> => {
+    const items = get().playlist;
+    if (items.length === 0) {
+      toast("播放清单是空的，先在观看页点「加入播放清单」");
+      return;
+    }
+    let idx = vid ? items.findIndex((e) => e.vid === vid) : 0;
+    if (idx < 0) idx = 0;
+    const entry = items[idx];
+    if (!entry) return;
+    dispatch({ type: "plq", queue: { vids: items.map((e) => e.vid), idx } });
+    await playVideo({ vid: entry.vid, title: entry.title, channel: entry.channel, dur: entry.dur });
   };
 
   /* ────────────── SponsorBlock（增强层 yt_enhance_get 拉段 + 到点自动跳过） ────────────── */
@@ -1031,6 +1317,37 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   const handleEnded = (): void => {
     const cur = get();
     void refreshCounts();
+    const scheduleAutoplay = (next: { vid: string; title: string; channel: string; dur: number }): void => {
+      const deadline = Date.now() + 3000;
+      const pending: AutoplayPending = { ...next, deadline };
+      dispatch({ type: "autoplay", pending });
+      if (autoplayTimer != null) window.clearTimeout(autoplayTimer);
+      autoplayTimer = window.setTimeout(() => {
+        autoplayTimer = null;
+        const p = stateRef.current.autoplay;
+        if (!p || p.deadline !== deadline) return;
+        dispatch({ type: "autoplay", pending: null });
+        void playVideo({ vid: p.vid, title: p.title, channel: p.channel, dur: p.dur });
+      }, 3000);
+    };
+    // ⓪ 全局播放清单连续播放队列：优先按清单顺序播下一条（不受「自动连播」开关影响）
+    if (cur.plQueue) {
+      const q = cur.plQueue;
+      const nextVid = q.vids[q.idx + 1];
+      if (nextVid) {
+        const entry = cur.playlist.find((e) => e.vid === nextVid);
+        const meta = playlistMeta(nextVid, {
+          title: entry?.title,
+          channel: entry?.channel,
+          dur: entry?.dur,
+        });
+        dispatch({ type: "plq", queue: { vids: q.vids, idx: q.idx + 1 } });
+        scheduleAutoplay({ vid: nextVid, title: meta.title, channel: meta.channel, dur: meta.dur });
+        return;
+      }
+      // 队列播完 → 清掉连续播放标记，继续走普通连播规则
+      dispatch({ type: "plq", queue: null });
+    }
     if (!cur.settings.tube.autoplay_next) return;
     let next: { vid: string; title: string; channel: string; dur: number } | null = null;
     // ① 相关推荐第一条（观看页真正「接下来播放」）
@@ -1052,17 +1369,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       }
     }
     if (!next) return; // 没有下一条：不续播，回 stopped
-    const deadline = Date.now() + 3000;
-    const pending: AutoplayPending = { ...next, deadline };
-    dispatch({ type: "autoplay", pending });
-    if (autoplayTimer != null) window.clearTimeout(autoplayTimer);
-    autoplayTimer = window.setTimeout(() => {
-      autoplayTimer = null;
-      const p = stateRef.current.autoplay;
-      if (!p || p.deadline !== deadline) return;
-      dispatch({ type: "autoplay", pending: null });
-      void playVideo({ vid: p.vid, title: p.title, channel: p.channel, dur: p.dur });
-    }, 3000);
+    scheduleAutoplay(next);
   };
 
   /* ────────────── 事件处理（7 个 yt-*） ────────────── */
@@ -1102,6 +1409,16 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       if (!shouldDropTimePos(scrubbing.current)) {
         dispatch({ type: "play/timepos", ev });
         maybeSkip(ev.vid, ev.pos);
+      }
+      // 观看列表实时更新（需求 7）：播放中每 ~6s 静默刷新一次本机历史 / 计数（列表列与历史页直接跟着变）
+      const nowMs = Date.now();
+      if (nowMs - lastListSync > 6000) {
+        lastListSync = nowMs;
+        void refreshCounts();
+        const cur = get();
+        if (cur.ui.page === "list" && (cur.view === "history" || cur.view === "watchlater")) {
+          void loadStage({ view: cur.view, platform: cur.ui.platform });
+        }
       }
     },
 
@@ -1244,9 +1561,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       void loadStage({ unreadOnly: on });
     },
 
-    /* 内容页（Dock 切页 = 真正的导航：正在观看时先收起播放面，保留后台播放走迷你条） */
+    /* 内容页（Dock 切页 = 真正的导航；需求 13：第一栏点击时第三栏若有播放任务 → 保持播放任务） */
     openHome: (refresh) => {
-      actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
       const cur = get();
       const p = cur.ui.platform;
@@ -1271,7 +1587,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     switchPlatform: (platform) => {
       const cur = get();
       if (cur.ui.platform === platform) return;
-      if (cur.play.overlay) actions.leaveWatch(); // 关闭观看层（后台继续播放走迷你条）
+      // 需求 13：点击第一栏（平台切换）→ 第三栏有播放任务就继续保持播放任务（不收起观看层）
       storePlatform(platform);
       dispatch({ type: "platform", platform });
       // 当前页按新平台自己的独立数据分派（各平台切片互不串）
@@ -1301,7 +1617,6 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     openBili: (tab) => {
-      actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
       storePlatform("bili");
       dispatch({ type: "platform", platform: "bili" });
@@ -1318,6 +1633,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     setBiliTab: (tab) => {
       const cur = get().bili;
       if (cur.tab === tab) return;
+      actions.leaveWatch(); // 第二栏栏目行点击 → 第三栏展示对应视频列表
       dispatch({ type: "bili/tab", tab });
       void loadBili("replace", { tab });
     },
@@ -1327,6 +1643,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     biliRid: (rid) => {
       const cur = get().bili;
       if (cur.tab === "ranking" && cur.rid === rid && cur.loaded) return Promise.resolve();
+      actions.leaveWatch();
       dispatch({ type: "bili/tab", tab: "ranking", rid });
       return loadBili("replace", { tab: "ranking", rid });
     },
@@ -1334,7 +1651,6 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     loadBili,
 
     openDouyin: (tab) => {
-      actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
       storePlatform("douyin");
       dispatch({ type: "platform", platform: "douyin" });
@@ -1351,6 +1667,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     setDyTab: (tab) => {
       const cur = get().dy;
       if (cur.tab === tab) return;
+      actions.leaveWatch(); // 第二栏栏目行点击 → 第三栏展示对应视频列表
       dispatch({ type: "dy/tab", tab });
       if (tab === "hot") {
         if (!cur.hotLoaded && !cur.hotLoading) void loadDyHot();
@@ -1369,39 +1686,185 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     loadDyRelated,
 
     openSubs: () => {
-      actions.leaveWatch();
+      const keep = keepOverlay(); // 需求 13：第一栏点击 → 保持播放任务
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("inbox");
-      // 仅 YouTube：登录态拉账号订阅动态（FEsubscriptions，所有已订阅频道混排）；B 站/抖音订阅页是独立提示
+      restoreOverlay(keep);
+      // 仅 YouTube：登录态拉账号订阅动态（FEsubscriptions，所有已订阅频道混排）；B 站/抖音订阅页按账号关注/频道视频渲染
       const cur = get();
       if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadSubs(cur.subs.params, cur.subs.channelId, false);
+      if (cur.ui.platform !== "youtube") void platListEnsure("subs");
     },
 
     openHistory: () => {
-      actions.leaveWatch();
+      const keep = keepOverlay();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("history");
+      restoreOverlay(keep);
       // selectView → loadStage 已按当前平台过滤本机历史；YouTube 登录态另外拉账号观看记录（FEhistory）
       const cur = get();
       if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadLib("history", false);
+      if (cur.ui.platform !== "youtube") void platListEnsure("history");
     },
 
     openFavorites: () => {
-      actions.leaveWatch();
+      const keep = keepOverlay();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("favorites");
+      restoreOverlay(keep);
       // selectView → loadStage 已按当前平台过滤本机收藏；YouTube 登录态另外拉账号赞过的视频（VLLL）
       const cur = get();
       if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadLib("liked", false);
+      if (cur.ui.platform !== "youtube") void platListEnsure("favorites");
     },
 
     openWatchLater: () => {
-      actions.leaveWatch();
+      const keep = keepOverlay();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("watchlater");
+      restoreOverlay(keep);
       // YouTube = 账号稍后观看（VLWL）；B 站/抖音 = 本机按平台独立存（selectView → loadStage 已读取）
       const cur = get();
       if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadLib("watch_later", false);
+      if (cur.ui.platform !== "youtube") void platListEnsure("watchlater");
+    },
+
+    /* 第一栏 · 抖音喜欢 / 下载 / 全局播放清单（需求 9 / 10 / 12；需求 13：第一栏点击保持播放任务） */
+    openDyLikes: () => {
+      dispatch({ type: "page", page: "likes", back: null });
+      if (get().ui.platform !== "douyin") {
+        storePlatform("douyin");
+        dispatch({ type: "platform", platform: "douyin" });
+      }
+      void loadDyLikes(false);
+    },
+
+    loadDyLikes,
+
+    openDownloads: () => {
+      dispatch({ type: "page", page: "downloads", back: null });
+      void refreshDownloads();
+    },
+
+    refreshDownloads,
+    startDownload,
+
+    openPlaylist: () => {
+      dispatch({ type: "page", page: "playlist", back: null });
+    },
+
+    playlistAdd: (e) => {
+      if (!e.vid) return;
+      const meta = playlistMeta(e.vid, e);
+      const items = plAdd({ vid: e.vid, ...meta });
+      dispatch({ type: "pl", items });
+      toast("已加入播放清单", { kind: "ok", actionLabel: "打开", onAction: () => actions.openPlaylist() });
+    },
+
+    playlistRemove: (vid) => {
+      const items = plRemove(vid);
+      dispatch({ type: "pl", items });
+      const q = get().plQueue;
+      if (q) {
+        const vids = q.vids.filter((v) => v !== vid);
+        if (vids.length === 0) dispatch({ type: "plq", queue: null });
+        else {
+          const cur = q.vids[q.idx] ?? "";
+          const idx = Math.max(0, vids.indexOf(cur));
+          dispatch({ type: "plq", queue: { vids, idx } });
+        }
+      }
+    },
+
+    playlistClear: () => {
+      const n = get().playlist.length;
+      if (n === 0) return;
+      actions.askConfirm({
+        title: "清空播放清单？",
+        body: `将移除播放清单里的全部 ${n} 条视频（不会删除任何别的内容）。`,
+        confirmLabel: "清空",
+        danger: true,
+        onConfirm: () => {
+          plClear();
+          dispatch({ type: "pl", items: plList() });
+          dispatch({ type: "plq", queue: null });
+          toast("已清空播放清单", { kind: "ok" });
+        },
+      });
+    },
+
+    playlistPlay,
+    playlistStopQueue: () => {
+      dispatch({ type: "plq", queue: null });
+      toast("已停止连续播放");
+    },
+
+    /* 第二栏工具（需求 4 / 7 / 11） */
+    toggleLcolLock: () => {
+      const cur = get();
+      const next = !cur.ui.lcolLocked;
+      storeLcolLock(next);
+      if (next) {
+        const pin: LcolPin = {
+          mode: listModeOf(cur.ui.page, cur.view),
+          platform: cur.ui.platform,
+          view: cur.view,
+          srcId: cur.srcId,
+        };
+        dispatch({ type: "ui", patch: { lcolLocked: true, lcolPin: pin } });
+        toast("已锁定第二栏清单（点第一栏不再切换）", { kind: "ok" });
+      } else {
+        dispatch({ type: "ui", patch: { lcolLocked: false, lcolPin: null } });
+        toast("已解除第二栏锁定");
+      }
+    },
+
+    setLocalList: (on) => dispatch({ type: "ui", patch: { localList: on } }),
+    setWlFilter: (f) => dispatch({ type: "ui", patch: { wlFilter: f } }),
+    refreshList,
+    clearWatchLater,
+    ensureYtFaces,
+
+    setYtChip: (id) => {
+      const cur = get();
+      if (cur.ui.ytChip === id && id !== "discover") return;
+      actions.leaveWatch(); // 第二栏栏目点击 → 第三栏展示对应视频列表
+      dispatch({ type: "ui", patch: { ytChip: id } });
+      const logged = get().auth.logged_in;
+      if (id === "all") {
+        if (!cur.home.loaded && !cur.home.loading) void loadHome();
+      } else if (id === "discover") {
+        void loadHome();
+      } else if (id === "recent") {
+        if (logged) void loadSubs(get().subs.params, get().subs.channelId, false);
+      } else if (id === "watched") {
+        if (logged) void loadLib("history", false);
+        void refreshCounts();
+      } else {
+        const chip = YT_CHIPS.find((c) => c.id === id);
+        if (chip?.query) void actions.runSearch(chip.query, { platform: "youtube", kind: chip.kind });
+      }
+    },
+
+    refreshYtChip: () => {
+      const cur = get();
+      const chip = cur.ui.ytChip;
+      const logged = cur.auth.logged_in;
+      if (chip === "recent") {
+        if (logged) void loadSubs(cur.subs.params, cur.subs.channelId, false);
+        return;
+      }
+      if (chip === "watched") {
+        if (logged) void loadLib("history", false);
+        void refreshCounts();
+        return;
+      }
+      if (chip === "all" || chip === "discover") {
+        void loadHome();
+        return;
+      }
+      const c = YT_CHIPS.find((x) => x.id === chip);
+      if (c?.query) void actions.runSearch(c.query, { platform: "youtube", kind: c.kind });
     },
 
     openSearch: () => {
@@ -1439,6 +1902,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
     subsPick: (params, channelId) => {
       if (get().subs.params === params && get().subs.loaded) return;
+      actions.leaveWatch(); // 第二栏频道行点击 → 第三栏展示该频道视频
       void loadSubs(params, channelId, false);
     },
     subsMore: () => loadSubs(get().subs.params, get().subs.channelId, true),

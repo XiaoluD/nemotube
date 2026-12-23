@@ -10,7 +10,7 @@ import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type 
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { filterStageRows, selectRail } from "../store/selectors";
-import { fmtRelative, fmtViews, localAgo, localViews } from "../core/format";
+import { fmtRelative, fmtViews, imgSrc, localAgo, localViews } from "../core/format";
 import { errorToastText } from "../core/errors";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
 import { PLATFORM_LABEL, type Platform, type StageRow } from "../store/state";
@@ -348,6 +348,198 @@ function LocalWatchLater({ platform }: { platform: Platform }) {
   );
 }
 
+/** B站 / 抖音 订阅（需求 2 / 6）：已登录 → 关注频道卡片（带头像）；点频道 → 该频道视频网格（FeedGrid + 下拉自动加载）。
+ *  未登录 → 登录引导（不再显示「订阅暂未接入」）。 */
+function PlatSubs({ platform }: { platform: "bili" | "douyin" }) {
+  const { state, actions } = useStore();
+  const { plist, platAuth } = state;
+  const label = PLATFORM_LABEL[platform];
+  const acc = platform === "bili" ? platAuth.bili : platAuth.dy;
+  const logged = acc.logged_in && !!acc.account;
+
+  useEffect(() => {
+    if (!logged) return;
+    void actions.platListEnsure("subs", false, platform);
+  }, [logged, platform, actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+
+  if (!logged) {
+    return (
+      <div className="page-scroll">
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>{label} 订阅</h1>
+              <div className="page-sub">{label} · 独立的用户体系（当前为匿名浏览）</div>
+            </div>
+          </div>
+          <PageEmpty
+            icon="inbox"
+            title={`登录 ${label} 账号查看订阅`}
+            sub={`登录后可同步你在 ${label} 关注的频道；点任一频道即可查看它的最新视频。B站 / 抖音 / YouTube 三平台账号互相独立。`}
+            action={{ label: `登录 ${label}`, onClick: () => actions.openSettings("account") }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const inSpace = plist.key === "bili_user_videos" || plist.key === "dy_user_videos";
+
+  /* ── 某频道视频列表（第二栏点关注频道 → 这里显示视频网格） ── */
+  if (inSpace) {
+    const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+      const el = e.currentTarget;
+      if (!plist.hasMore || plist.loading || plist.loadingMore) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.platListMore();
+    };
+    return (
+      <div className="page-scroll" onScroll={onScroll}>
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>{plist.midName || `${label} 频道`}</h1>
+              <div className="page-sub">
+                {label} · 关注频道的视频
+                {plist.items.length > 0 ? ` · 已加载 ${plist.items.length} 条` : ""}
+                {plist.total > 0 ? ` / 共 ${plist.total} 条` : ""}
+              </div>
+            </div>
+            <div className="page-tools">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void actions.platPickUser(plist.mid, plist.midName)}
+                disabled={plist.loading}
+                aria-busy={plist.loading}
+              >
+                <Icon name="refresh" size={14} />
+                刷新
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => void actions.platBack()}>
+                <Icon name="arrowLeft" size={14} />
+                关注列表
+              </button>
+            </div>
+          </div>
+          {plist.loading && plist.items.length === 0 ? (
+            <GridSkeleton n={12} />
+          ) : plist.error && plist.items.length === 0 ? (
+            <PageError text={errorToastText(plist.error)} onRetry={() => void actions.platPickUser(plist.mid, plist.midName)} />
+          ) : plist.items.length === 0 ? (
+            <PageEmpty icon="film" title="这个频道还没有视频" sub="换个频道看看，或点「刷新」重试" />
+          ) : (
+            <>
+              <FeedGrid items={plist.items.map(feedItem)} onPlay={play} />
+              {plist.loadingMore ? (
+                <div className="page-foot">
+                  <span className="spinner sm" aria-hidden="true" />
+                  <span className="page-end">加载中…</span>
+                </div>
+              ) : !plist.hasMore && plist.items.length > 0 ? (
+                <div className="page-foot">
+                  <span className="page-end">已经到底了</span>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ── 关注频道列表（头像 + 名称 + 简介；点卡片 → 该频道视频） ── */
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (!plist.hasMore || plist.loading || plist.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.platListMore();
+  };
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>{label} 订阅</h1>
+            <div className="page-sub">
+              关注频道{plist.channels.length > 0 ? ` · 已加载 ${plist.channels.length} 个` : ""}
+              {plist.total > 0 ? ` / 共 ${plist.total} 个` : ""} · 点频道查看它的视频
+            </div>
+          </div>
+          <div className="page-tools">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void actions.platListEnsure("subs", true, platform)}
+              disabled={plist.loading}
+              aria-busy={plist.loading}
+            >
+              <Icon name="refresh" size={14} />
+              {plist.loading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </div>
+        {plist.loading && plist.channels.length === 0 ? (
+          <GridSkeleton n={12} />
+        ) : plist.error && plist.channels.length === 0 ? (
+          <PageError text={errorToastText(plist.error)} onRetry={() => void actions.platListEnsure("subs", true, platform)} />
+        ) : plist.channels.length === 0 ? (
+          <PageEmpty icon="inbox" title={`还没有关注任何 ${label} 频道`} sub="先去关注几个感兴趣的频道，再回来看看" />
+        ) : (
+          <>
+            <div className="pl-chgrid">
+              {plist.channels.map((c) => {
+                const src = imgSrc(c.face);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="pl-chcard"
+                    title={c.name}
+                    onClick={() => void actions.platPickUser(c.id, c.name)}
+                  >
+                    <span className="pl-chav" aria-hidden="true">
+                      {src ? (
+                        <img
+                          className="pl-chav-img"
+                          src={src}
+                          alt=""
+                          loading="lazy"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                            e.currentTarget.nextElementSibling?.classList.remove("hide");
+                          }}
+                        />
+                      ) : null}
+                      <span className={"pl-chav-fb" + (src ? " hide" : "")}>{c.name.slice(0, 1)}</span>
+                    </span>
+                    <span className="pl-chtx">
+                      <span className="pl-chname">{c.name}</span>
+                      <span className="pl-chsub">{c.handle ? `@${c.handle}` : c.sign || (c.fans ? `${c.fans} 粉丝` : "关注频道")}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {plist.loadingMore ? (
+              <div className="page-foot">
+                <span className="spinner sm" aria-hidden="true" />
+                <span className="page-end">加载中…</span>
+              </div>
+            ) : !plist.hasMore ? (
+              <div className="page-foot">
+                <span className="page-end">已经到底了</span>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ListPage() {
   const { state, actions } = useStore();
   const { view, stage, ui, auth, catalog, knownSources, playlistTotals, nowTick } = state;
@@ -523,28 +715,8 @@ export function ListPage() {
     );
   }
 
-  /* ── 订阅：B站 / 抖音 = 独立提示页（匿名模式未接入账号关注体系）；YouTube = 账号订阅动态 / 本地源 ── */
-  if (platform !== "youtube") {
-    const label = PLATFORM_LABEL[platform];
-    return (
-      <div className="page-scroll">
-        <div className="page-in">
-          <div className="page-head">
-            <div className="page-head-t">
-              <h1>{label} 订阅</h1>
-              <div className="page-sub">{label} · 独立的用户体系（当前为匿名浏览）</div>
-            </div>
-          </div>
-          <PageEmpty
-            icon="inbox"
-            title={`${label} 订阅暂未接入`}
-            sub={`${label} 匿名接口没有关注列表 / 关注动态；登录态功能暂未接入。YouTube 的订阅与动态在 YouTube 平台下，互不影响。`}
-            action={{ label: `去 ${label} 首页`, onClick: () => actions.openHome() }}
-          />
-        </div>
-      </div>
-    );
-  }
+  /* ── 订阅：B站 / 抖音 = 已登录展示关注频道 + 频道视频（需求 2 / 6）；未登录 = 登录引导 ── */
+  if (platform !== "youtube") return <PlatSubs platform={platform} />;
 
   /* ── 订阅：登录态直接用账号订阅动态（所有订阅频道混排，未登录才用本地源） ── */
   if (auth.logged_in) return <AccountSubs />;

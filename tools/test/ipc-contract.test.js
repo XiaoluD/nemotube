@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // IPC 契约闸门（IPC.md 维护责任：加/改命令 = 改本文 + web/src/core/ipc.ts + src-tauri/src/commands.rs + 本文件，四处缺一不可）
 //
-// 检查：① docs/IPC.md §2 的 81 命令 ↔ ② src-tauri/src/commands.rs 的 fn ↔
+// 检查：① docs/IPC.md §2 的 86 命令 ↔ ② src-tauri/src/commands.rs 的 fn ↔
 //       ③ src-tauri/src/lib.rs 的 invoke_handler ↔ ④ web/src/core/ipc.ts 的调用点
 //       ⑤ 12 错误码 ↔ errors.ts / error.rs ⑥ 7 个 yt-* 事件 ↔ events.ts，且 events.ts 不得出现 kernel:
 // 用法：node tools/test/ipc-contract.test.js   （退出码 0 绿 / 1 红）
@@ -37,8 +37,8 @@ for (const line of ipcMd.split('\n')) {
   const m = line.match(/^\|\s*\d+\s*\|\s*`(yt_[a-z_]+)`\s*\|/);
   if (m) commands.push(m[1]);
 }
-console.log('IPC 契约闸门 · 81 命令 / 12 错误码 / 7 事件');
-if (commands.length !== 81) bad(`IPC.md 命令数 = ${commands.length}（应 81）`);
+console.log('IPC 契约闸门 · 86 命令 / 12 错误码 / 7 事件');
+if (commands.length !== 86) bad(`IPC.md 命令数 = ${commands.length}（应 86）`);
 else ok(`IPC.md 命令 ${commands.length} 条`);
 if (new Set(commands).size !== commands.length) bad('IPC.md 命令有重复');
 
@@ -67,7 +67,7 @@ if (!libRs) {
     const listed = new Set([...m[1].matchAll(/(yt_[a-z_]+)/g)].map((x) => x[1]));
     const missing = commands.filter((c) => !listed.has(c));
     if (missing.length) bad(`lib.rs invoke_handler 缺: ${missing.join(', ')}`);
-    else ok('lib.rs invoke_handler 81 条齐');
+    else ok('lib.rs invoke_handler 86 条齐');
     const extra = [...listed].filter((x) => !commands.includes(x));
     if (extra.length) bad(`lib.rs invoke_handler 多出: ${extra.join(', ')}`);
   }
@@ -80,7 +80,7 @@ if (!ipcTs) {
 } else {
   const missing = commands.filter((c) => !new RegExp(`(['"\`])${c}\\1`).test(ipcTs));
   if (missing.length) bad(`ipc.ts 缺命令: ${missing.join(', ')}`);
-  else ok('web/src/core/ipc.ts 81 条齐');
+  else ok('web/src/core/ipc.ts 86 条齐');
   // 反查：ipc.ts 里 invoke 调用用到的 yt_ 名必须在 IPC.md
   const used = new Set([...ipcTs.matchAll(/['"`](yt_[a-z_]+)['"`]/g)].map((x) => x[1]));
   const extra = [...used].filter((c) => !commands.includes(c));
@@ -256,7 +256,7 @@ function readTreeRs(dir) {
     const inner = innerOfFirstBraces((cells[2] || '').replace(/\*\*/g, ''));
     ipcParams.set(cm[1], inner == null ? [] : keysOfObjContent(inner).map((k) => k.key));
   }
-  if (ipcParams.size !== 81) bad(`⑦.1 IPC.md §2 入参列解析到 ${ipcParams.size} 条命令（应 81）`);
+  if (ipcParams.size !== 86) bad(`⑦.1 IPC.md §2 入参列解析到 ${ipcParams.size} 条命令（应 86）`);
 
   // ② commands.rs 形参名（跳过 State 注入参数）
   const rsParams = new Map();
@@ -287,7 +287,7 @@ function readTreeRs(dir) {
     }
   }
   if (mismRs.length) bad(`⑦.1 commands.rs 形参名 ≠ IPC.md §2 入参键名:\n       ${mismRs.join('\n       ')}`);
-  else ok('⑦.1 commands.rs 81 条命令形参名 = IPC.md §2 入参键名');
+  else ok('⑦.1 commands.rs 86 条命令形参名 = IPC.md §2 入参键名');
 
   // ③ ipc.ts invoke 实参键名（字面量对象直接取键；`{...args}` 解析形参类型）
   const typesTs = read(path.join(ROOT, 'web', 'src', 'core', 'types.ts')) || '';

@@ -756,6 +756,51 @@ export interface DyWatchLaterResult {
   offset: number;
 }
 
+/** yt_dy_likes 出参（抖音「喜欢」列表；同收藏分页形状） */
+export type DyLikesResult = DyFeedPageResult;
+
+/** yt_dy_user_videos 出参（某抖音用户公开投稿） */
+export interface DyUserVideosResult {
+  items: FeedVideo[];
+  has_more: boolean;
+  cursor: number;
+  sec_uid: string;
+}
+
+/** yt_plat_watchlater_clear 出参（B 站 cleared=true；抖音 cleared=删除条数） */
+export interface PlatWatchLaterClearResult {
+  cleared: number | boolean;
+}
+
+/** yt_download_start 出参 */
+export interface DownloadStartResult {
+  id: string;
+  status: string;
+  title: string;
+  platform: string;
+  dir: string;
+}
+
+/** 下载任务（yt_download_list items） */
+export interface DownloadTask {
+  id: string;
+  vid: string;
+  platform: string;
+  title: string;
+  status: "running" | "done" | "error";
+  /** 0–100；-1 = 未知总大小 */
+  percent: number;
+  speed: string;
+  file: string;
+  error: AppError | null;
+}
+
+/** yt_download_list 出参 */
+export interface DownloadListResult {
+  dir: string;
+  items: DownloadTask[];
+}
+
 /* ══════════════ 事件载荷（IPC.md §5 · 7 个 yt-* 事件） ══════════════ */
 
 export type PlayPhase = "resolving" | "playing" | "paused" | "stopped";

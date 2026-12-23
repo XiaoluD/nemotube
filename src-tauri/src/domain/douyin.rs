@@ -885,7 +885,7 @@ fn aweme_to_watch_detail(core: &dyn NetEnv, aweme: &Value, id: &str) -> Value {
 pub fn feed(core: &dyn NetEnv, refresh_index: i64) -> Result<Value, AppError> {
     let idx = refresh_index.clamp(1, 100_000);
     let extra = format!(
-        "count=10&refresh_index={idx}&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type=0"
+        "count=20&refresh_index={idx}&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type=0"
     );
     let v = dy_get(core, "/aweme/v1/web/tab/feed/", &extra)?;
     let raw = v.get("aweme_list").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1339,6 +1339,95 @@ pub fn history(core: &dyn NetEnv, cursor: i64) -> Result<Value, AppError> {
     Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 } }))
 }
 
+/// `yt_dy_likes{max_cursor?}` → `{items, has_more, cursor}`（「喜欢」列表：自己点赞的视频）
+/// 实测：签名 `GET /aweme/v1/web/aweme/favorite/?sec_user_id=<own>&max_cursor=<c>&min_cursor=0&count=20&type=5`；
+/// `max_cursor` 是时间游标（大数），下一页原样回传。
+pub fn likes(core: &dyn NetEnv, max_cursor: i64) -> Result<Value, AppError> {
+    let acc = require_account(core)?;
+    let sec = acc.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if sec.is_empty() {
+        return Err(AppError::with_detail(codes::AUTH_REQUIRED, "douyin: account sec_uid missing"));
+    }
+    let c = max_cursor.max(0);
+    let extra = format!(
+        "sec_user_id={}&max_cursor={c}&min_cursor=0&count=20&type=5&whale_cut_token=&cut_version=1",
+        wbi::escape(&sec)
+    );
+    let v = dy_get(core, "/aweme/v1/web/aweme/favorite/", &extra)?;
+    let items = items_of(core, &v, "aweme_list", false);
+    let next = as_i64_any(v.get("max_cursor"));
+    let more = more_flag(&v) && !items.is_empty() && next > 0 && next != c;
+    Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 } }))
+}
+
+/// `yt_dy_user_videos{sec_uid, max_cursor?}` → `{items, has_more, cursor, sec_uid}`（某用户公开投稿）
+/// 实测：签名 `GET /aweme/v1/web/aweme/post/?sec_user_id=<sec>&max_cursor=<c>&count=20&…`；
+/// `max_cursor` 时间游标；无公开作品时 `aweme_list` 为空、`has_more=0`。
+pub fn user_videos(core: &dyn NetEnv, sec_uid: &str, max_cursor: i64) -> Result<Value, AppError> {
+    let sec = sec_uid.trim();
+    if sec.is_empty() {
+        return Err(invalid("sec_uid is required"));
+    }
+    let c = max_cursor.max(0);
+    let extra = format!(
+        "sec_user_id={}&max_cursor={c}&count=20&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1&publish_video_strategy_type=2",
+        wbi::escape(sec)
+    );
+    let v = dy_get(core, "/aweme/v1/web/aweme/post/", &extra)?;
+    let items = items_of(core, &v, "aweme_list", false);
+    let next = as_i64_any(v.get("max_cursor"));
+    let more = more_flag(&v) && !items.is_empty() && next > 0 && next != c;
+    Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 }, "sec_uid": sec }))
+}
+
+/// 清空稍后看（`yt_plat_watchlater_clear{platform:"douyin"}`）→ `{cleared: n}`。
+/// 抖音没有"清空全部"接口：先翻页收集全部 `aweme_id`，再 `POST /aweme/v1/web/watchlater/remove/`
+/// （表单 `item_ids=<JSON 数组>`，实测路径有效；`/watchlater/delete/` 是 404）。
+pub fn clear_watch_later(core: &dyn NetEnv) -> Result<Value, AppError> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut off: i64 = 0;
+    for _ in 0..20 {
+        let extra = format!("offset={off}&list_type=0&operate_type=0");
+        let v = dy_get(core, "/aweme/v1/web/watchlater/list/", &extra)?;
+        let raw = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        if raw.is_empty() {
+            break;
+        }
+        for a in &raw {
+            let id = str_or_num(a.get("aweme_id"));
+            if !id.is_empty() && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let next = as_i64_any(v.get("offset"));
+        if !more_flag(&v) || next <= 0 || next == off {
+            break;
+        }
+        off = next;
+    }
+    if ids.is_empty() {
+        return Ok(json!({ "cleared": 0 }));
+    }
+    // 分批（每批 50 条）避免请求体过大
+    let mut removed = 0usize;
+    for chunk in ids.chunks(50) {
+        let part = format!("item_ids={}", wbi::escape(&remove_body(chunk)));
+        let v = dy_post(core, "/aweme/v1/web/watchlater/remove/", "list_type=0&operate_type=0", &part)?;
+        let sc = as_i64_any(v.get("status_code"));
+        if sc != 0 {
+            return Err(net(format!("douyin watchlater remove status {sc}")));
+        }
+        removed += chunk.len();
+    }
+    Ok(json!({ "cleared": removed }))
+}
+
+/// 稍后看删除表单里的 `item_ids` 值：`["id1","id2"]`（JSON 数组字符串；转义由调用方做 URL encode）
+fn remove_body(ids: &[String]) -> String {
+    let arr: Vec<String> = ids.iter().map(|s| format!("\"{}\"" , s.replace('\\', "").replace('"', ""))).collect();
+    format!("[{}]", arr.join(","))
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1637,6 +1726,43 @@ mod tests {
         println!("live dy ok: {id} url={}", &st.url[..st.url.len().min(80)]);
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// 真网冒烟（需已登录）：喜欢 / 某用户投稿（取关注列表第一位）。
+    /// `NEMO_DATA_ROOT=<数据目录> YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_dy_logged_in_likes -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_dy_logged_in_likes() {
+        struct TestEnv {
+            root: std::path::PathBuf,
+        }
+        impl NetEnv for TestEnv {
+            fn data_root(&self) -> &std::path::Path {
+                &self.root
+            }
+            fn net_proxy(&self) -> String {
+                std::env::var("YT_PROBE_PROXY").unwrap_or_default()
+            }
+        }
+        let root = std::path::PathBuf::from(
+            std::env::var("NEMO_DATA_ROOT").expect("set NEMO_DATA_ROOT"),
+        );
+        let env = TestEnv { root };
+        let l0 = likes(&env, 0).expect("likes page 1");
+        let n = l0["items"].as_array().map(|a| a.len()).unwrap_or(0);
+        assert!(n > 0, "likes page1 items");
+        println!("likes: p1={n} has_more={} cursor={}", l0["has_more"], l0["cursor"]);
+        if l0["has_more"] == true {
+            let l1 = likes(&env, as_i64_any(l0.get("cursor"))).expect("likes page 2");
+            assert!(!l1["items"].as_array().unwrap().is_empty(), "likes page2 items");
+        }
+        let f = following(&env, 0).expect("following");
+        let sec = f["items"][0]["id"].as_str().unwrap_or("").to_string();
+        assert!(!sec.is_empty());
+        let u = user_videos(&env, &sec, 0).expect("user videos");
+        let un = u["items"].as_array().map(|a| a.len()).unwrap_or(0);
+        println!("user_videos({sec}): p1={un} has_more={} cursor={}", u["has_more"], u["cursor"]);
+        assert!(un > 0, "user videos should not be empty for a followed creator");
+    }
+
     /// 真网冒烟（需已登录：`NEMO_DATA_ROOT=<含 douyin-cookies.json 的数据目录> YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_dy_logged_in -- --ignored --nocapture`）。
     /// 覆盖：关注（has_more Bool + offset 翻页两页不重复 + total）、收藏（Argus 头 + cursor 游标翻页）、稍后看（items 键 + offset 游标）、历史。
     #[test]

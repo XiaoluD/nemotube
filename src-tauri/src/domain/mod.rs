@@ -18,6 +18,7 @@ pub mod b64;
 pub mod bili;
 pub mod comments;
 pub mod douyin;
+pub mod download;
 pub mod engine;
 pub mod enhance;
 pub mod feed;

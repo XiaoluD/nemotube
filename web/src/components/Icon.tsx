@@ -131,6 +131,12 @@ const LOCAL_ICONS = {
       <path d="M8 4.5v15M16 4.5v15M3.5 9.5h4.5M16 9.5h4.5M3.5 14.5h4.5M16 14.5h4.5" />
     </>
   ),
+  download: (
+    <>
+      <path d="M12 4v11.2M7.6 11.2 12 15.6l4.4-4.4" />
+      <path d="M4.6 19.4h14.8" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 /* ── 2) 别名层（一版过渡；只增不减，阶段 3 / 合并抽包时清空） ──

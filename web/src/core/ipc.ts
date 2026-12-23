@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · core/ipc.ts —— 81 条 yt_* 命令的唯一 TS 封装（IPC.md v1.8 §2）
+// NemoTube · core/ipc.ts —— 86 条 yt_* 命令的唯一 TS 封装（IPC.md v1.9 §2）
 //
 // 约定：
 //  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
@@ -36,6 +36,11 @@ import type {
   DyFeedPageResult,
   DyFollowingResult,
   DyHotResult,
+  DyLikesResult,
+  DyUserVideosResult,
+  DownloadListResult,
+  DownloadStartResult,
+  PlatWatchLaterClearResult,
   DyLoginPollResult,
   DyRelatedResult,
   DyWatchLaterResult,
@@ -559,6 +564,31 @@ export function ytDyWatchLater(offset?: number): Promise<Result<DyWatchLaterResu
 /** #81 yt_dy_history { cursor? } → { items, has_more, cursor }（观看历史，最新在前） */
 export function ytDyHistory(cursor?: number): Promise<Result<DyFeedPageResult>> {
   return call<DyFeedPageResult>("yt_dy_history", { cursor });
+}
+
+/** #82 yt_dy_likes { max_cursor? } → { items, has_more, cursor }（抖音「喜欢」列表） */
+export function ytDyLikes(max_cursor?: number): Promise<Result<DyLikesResult>> {
+  return call<DyLikesResult>("yt_dy_likes", { max_cursor });
+}
+
+/** #83 yt_dy_user_videos { sec_uid, max_cursor? } → { items, has_more, cursor, sec_uid }（抖音用户公开投稿） */
+export function ytDyUserVideos(sec_uid: string, max_cursor?: number): Promise<Result<DyUserVideosResult>> {
+  return call<DyUserVideosResult>("yt_dy_user_videos", { sec_uid, max_cursor });
+}
+
+/** #84 yt_plat_watchlater_clear { platform } → { cleared }（B 站 / 抖音账号稍后看全部清理） */
+export function ytPlatWatchLaterClear(platform: "bili" | "douyin"): Promise<Result<PlatWatchLaterClearResult>> {
+  return call<PlatWatchLaterClearResult>("yt_plat_watchlater_clear", { platform });
+}
+
+/** #85 yt_download_start { vid, platform? } → { id, status, title, platform, dir } */
+export function ytDownloadStart(vid: string, platform?: "youtube" | "bili" | "douyin"): Promise<Result<DownloadStartResult>> {
+  return call<DownloadStartResult>("yt_download_start", { vid, platform });
+}
+
+/** #86 yt_download_list {} → { dir, items }（下载任务表，前端轮询 1.5s） */
+export function ytDownloadList(): Promise<Result<DownloadListResult>> {
+  return call<DownloadListResult>("yt_download_list");
 }
 
 /** 调试 / 测试用：把任意异常对象规整成 AppError。 */

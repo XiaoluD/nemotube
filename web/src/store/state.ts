@@ -5,11 +5,13 @@
 
 import { clamp, nowSec } from "../core/format";
 import { wlHas } from "../core/locallib";
+import { plList, type PlEntry } from "../core/playlist";
 import type {
   AccountSettings,
   AiSettings,
   AppError,
   AuthAccount,
+  DownloadTask,
   EnhanceSettings,
   FavItem,
   HistoryItem,
@@ -129,9 +131,10 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
 /* ══════════════ 视图 / 播放 / UI 形状 ══════════════ */
 
 export type ViewKind = "inbox" | "history" | "favorites" | "watchlater" | "channel" | "playlist";
-/** 内容页路由（MyDouyin 式内容客户端）：首页 / 列表（订阅·历史·收藏，走 view）/ 搜索 / YouTube 频道页。
+/** 内容页路由（MyDouyin 式内容客户端）：首页 / 列表（订阅·历史·收藏，走 view）/ 搜索 / YouTube 频道页 /
+ *  抖音喜欢 / 下载任务 / 全局播放清单。
  *  观看页不在这里：它由 play.overlay 驱动（覆盖在内容页之上，返回即可回到原页面与滚动位置）。 */
-export type Page = "home" | "list" | "search" | "ytchannel";
+export type Page = "home" | "list" | "search" | "ytchannel" | "likes" | "downloads" | "playlist";
 
 /** 平台（v1.7 顶层模型）：YouTube / B站 / 抖音 同级、各带独立用户体系（订阅 · 搜索 · 历史 · 收藏 · 稍后看）。
  *  左侧「切换卡」改 ui.platform；首页 / 搜索 / 列表（历史收藏稍后看订阅）/ 账号都按当前平台分派。 */
@@ -169,19 +172,87 @@ export function storePlatform(p: Platform): void {
   }
 }
 
-/** 右侧「小助手」栏收起态（§26 四栏壳：展开 280 / 收起 44 竖条）。localStorage `nemotube.assistant.v1`。 */
-const ASST_KEY = "nemotube.assistant.v1";
+/** 右侧「小助手」栏默认折叠（v2：未设置 = 折叠；'0' = 展开。旧键 v1 作废 → 老用户也回到「默认折叠」）。 */
+const ASST_KEY = "nemotube.assistant.v2";
 export function loadStoredAssistant(): boolean {
   try {
-    if (typeof localStorage === "undefined") return false;
-    return localStorage.getItem(ASST_KEY) === "1";
+    if (typeof localStorage === "undefined") return true;
+    return localStorage.getItem(ASST_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 export function storeAssistant(collapsed: boolean): void {
   try {
     if (typeof localStorage !== "undefined") localStorage.setItem(ASST_KEY, collapsed ? "1" : "0");
+  } catch {
+    /* 隐私模式 / 配额满：忽略 */
+  }
+}
+
+/** 第二栏「锁定」图标（需求 4）：锁定后点击第一栏 / 切平台不换第二栏清单（清单被钉在当前模式/平台）。
+ *  持久化 localStorage `nemotube.lcol.lock.v1`。 */
+const LCOL_LOCK_KEY = "nemotube.lcol.lock.v1";
+export function loadStoredLcolLock(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(LCOL_LOCK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+export function storeLcolLock(on: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(LCOL_LOCK_KEY, on ? "1" : "0");
+  } catch {
+    /* 隐私模式 / 配额满：忽略 */
+  }
+}
+
+/** 第二栏清单模式（锁定钉住用） */
+export type ListColMode = "continue" | "history" | "favorites" | "watchlater" | "subs" | "channel";
+/** 第二栏锁定快照：锁定时钉住的清单模式 / 平台 / 视图 / 源 */
+export interface LcolPin {
+  mode: ListColMode;
+  platform: Platform;
+  view: ViewKind;
+  srcId: string | null;
+}
+
+/** 稍后观看筛选（需求 11）：全部 / 未看完 / 已看完 */
+export type WlFilter = "all" | "unfinished" | "finished";
+
+/** 第二栏清单模式（纯函数：ListCol 与锁定快照共用同一份推导） */
+export function listModeOf(page: Page, view: ViewKind): ListColMode {
+  if (page === "home" || page === "search" || page === "likes" || page === "downloads" || page === "playlist") return "continue";
+  if (page === "ytchannel") return "channel";
+  if (view === "history") return "history";
+  if (view === "favorites") return "favorites";
+  if (view === "watchlater") return "watchlater";
+  return "subs";
+}
+
+/** YouTube 订阅频道头像缓存（订阅 tab 本身不带头像 → 首次见到某频道时用 yt_channel_page 补抓一次，缓存本机） */
+const FACE_KEY = "nemotube.ytface.v1";
+export function loadStoredYtFaces(): Record<string, string> {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(FACE_KEY);
+    if (!raw) return {};
+    const v: unknown = JSON.parse(raw);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (typeof val === "string" && val) out[k] = val;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+export function storeYtFaces(faces: Record<string, string>): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(FACE_KEY, JSON.stringify(faces));
   } catch {
     /* 隐私模式 / 配额满：忽略 */
   }
@@ -253,16 +324,48 @@ export type PlatListKey =
   | "dy_following"
   | "dy_collections"
   | "dy_watch_later"
-  | "dy_history";
+  | "dy_history"
+  | "dy_user_videos"
+  | "dy_likes";
 
 /** 关注 / 空间条目（B 站 following 与抖音 following 归一成频道行） */
 export interface PlatChannel {
   id: string;
   name: string;
   sign: string;
+  /** 频道头像 URL（v1.9：关注列表抓取头像；空串 = 无头像，回落首字色块） */
+  face?: string;
   /** 抖音号（B 站恒空） */
   handle?: string;
   fans?: number;
+}
+
+/** 抖音「喜欢」切片（第一栏 · 喜欢）：yt_dy_likes 分页 */
+export interface DyLikesSlice {
+  items: FeedVideo[];
+  cursor: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyDyLikes(): DyLikesSlice {
+  return { items: [], cursor: 0, hasMore: false, loading: false, loadingMore: false, loaded: false, error: null };
+}
+
+/** 下载任务切片（第一栏 · 下载）：yt_download_list 轮询快照 */
+export interface DownloadsSlice {
+  dir: string;
+  items: DownloadTask[];
+  loading: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyDownloads(): DownloadsSlice {
+  return { dir: "", items: [], loading: false, loaded: false, error: null };
 }
 
 /** B 站收藏夹（文件夹）条目 */
@@ -557,8 +660,17 @@ export interface UiState {
   page: Page;
   /** 当前平台（左侧切换卡）：首页 / 搜索 / 订阅 / 历史 / 收藏 / 稍后看 / 账号 全部按它分派 */
   platform: Platform;
-  /** 右栏「小助手」收起（§26 四栏壳：true = 44px 竖条，false = 280px 展开） */
+  /** 右栏「小助手」收起（§26 四栏壳：true = 44px 竖条，false = 展开；默认折叠 · 需求 3） */
   asstCollapsed: boolean;
+  /** 第二栏锁定开关 + 锁定快照（需求 4：锁定后点第一栏 / 切平台不换第二栏清单） */
+  lcolLocked: boolean;
+  lcolPin: LcolPin | null;
+  /** 历史 / 收藏 / 稍后看：「本机 list」开关（true = 看本机记录，false = 账号云列表） */
+  localList: boolean;
+  /** 稍后观看筛选：全部 / 未看完 / 已看完 */
+  wlFilter: WlFilter;
+  /** YouTube 首页栏目（第二栏 chips）：all / podcast / gaming / music / mix / live / travel / football / recent / watched / discover */
+  ytChip: string;
   /** 返回栈（一层）：从首页进搜索 / 频道页时记下来处 */
   backPage: Page | null;
   /** ⌘F / 打开搜索页：每次 +1 当信号用（顶栏搜索框 focus） */
@@ -643,6 +755,16 @@ export interface AppState {
   platAuth: Record<"bili" | "dy", PlatAuthState>;
   /** 平台云列表（仅登录后使用；同一时刻只展示一份） */
   plist: PlatListSlice;
+  /** 抖音「喜欢」（第一栏 · 喜欢） */
+  dyLikes: DyLikesSlice;
+  /** 下载任务（第一栏 · 下载） */
+  downloads: DownloadsSlice;
+  /** 全局播放清单（本机 localStorage 同步） */
+  playlist: PlEntry[];
+  /** 播放清单连续播放队列：vids = 播放顺序；idx = 当前/即将播的下标；null = 未启用连续播放 */
+  plQueue: { vids: string[]; idx: number } | null;
+  /** YouTube 频道头像缓存（channel_id → avatar URL；订阅清单 / 频道页共用） */
+  ytFaces: Record<string, string>;
 }
 
 /** 只改某一个平台的搜索切片（其余平台原样保留）。 */
@@ -683,6 +805,11 @@ export function initialState(): AppState {
       page: "home",
       platform: loadStoredPlatform(),
       asstCollapsed: loadStoredAssistant(),
+      lcolLocked: loadStoredLcolLock(),
+      lcolPin: null,
+      localList: false,
+      wlFilter: "all",
+      ytChip: "all",
       backPage: null,
       searchTick: 0,
     },
@@ -702,6 +829,11 @@ export function initialState(): AppState {
     dy: emptyDy(),
     platAuth: { bili: emptyPlatAuth(), dy: emptyPlatAuth() },
     plist: emptyPlatList(),
+    dyLikes: emptyDyLikes(),
+    downloads: emptyDownloads(),
+    playlist: plList(),
+    plQueue: null,
+    ytFaces: loadStoredYtFaces(),
   };
 }
 
@@ -825,6 +957,16 @@ export type Msg =
     }
   | { type: "plist/err"; error: AppError; append: boolean }
   | { type: "plist/reset" }
+  | { type: "dylikes/start"; append: boolean }
+  | { type: "dylikes/ok"; items: FeedVideo[]; cursor: number; hasMore: boolean; append: boolean }
+  | { type: "dylikes/err"; error: AppError; append: boolean }
+  | { type: "dylikes/reset" }
+  | { type: "downloads/start" }
+  | { type: "downloads/ok"; dir: string; items: DownloadTask[] }
+  | { type: "downloads/err"; error: AppError }
+  | { type: "pl"; items: PlEntry[] }
+  | { type: "plq"; queue: { vids: string[]; idx: number } | null }
+  | { type: "ytfaces"; faces: Record<string, string> }
   | { type: "feed/hide"; vid?: string; cid?: string; name?: string };
 
 /* ══════════════ 小工具 ══════════════ */
@@ -1190,8 +1332,11 @@ export function reducer(state: AppState, msg: Msg): AppState {
         subs: { ...state.subs, loading: false, loadingMore: false, loaded: true, error: msg.error },
       };
 
-    case "platform":
-      return { ...state, ui: { ...state.ui, platform: msg.platform } };
+    case "platform": {
+      // 抖音限定页（喜欢）切到别的平台时回到首页，避免页面内容与平台错位
+      const page = state.ui.page === "likes" && msg.platform !== "douyin" ? "home" : state.ui.page;
+      return { ...state, ui: { ...state.ui, platform: msg.platform, page } };
+    }
 
     case "search/start": {
       const p = msg.platform ?? state.ui.platform;
@@ -1471,8 +1616,10 @@ export function reducer(state: AppState, msg: Msg): AppState {
       const next = { ...state, platAuth: { ...state.platAuth, [msg.platform]: msg.status } };
       // 登出 → 该平台已加载的云列表作废（避免别处还展示旧账号的清单）
       const pfx = msg.platform === "bili" ? "bili_" : "dy_";
-      if (!msg.status.logged_in && state.plist.key.startsWith(pfx)) return { ...next, plist: emptyPlatList() };
-      return next;
+      const extra: Partial<AppState> = {};
+      if (!msg.status.logged_in && state.plist.key.startsWith(pfx)) extra.plist = emptyPlatList();
+      if (!msg.status.logged_in && msg.platform === "dy") extra.dyLikes = emptyDyLikes();
+      return { ...next, ...extra };
     }
 
     case "plist/start": {
@@ -1538,6 +1685,61 @@ export function reducer(state: AppState, msg: Msg): AppState {
 
     case "plist/reset":
       return { ...state, plist: emptyPlatList() };
+
+    case "dylikes/start":
+      return {
+        ...state,
+        dyLikes: {
+          ...(msg.append ? state.dyLikes : emptyDyLikes()),
+          loading: !msg.append,
+          loadingMore: msg.append,
+          error: null,
+        },
+      };
+
+    case "dylikes/ok": {
+      const l = state.dyLikes;
+      return {
+        ...state,
+        dyLikes: {
+          ...l,
+          items: msg.append ? mergeFeed(l.items, msg.items) : msg.items,
+          cursor: msg.cursor,
+          hasMore: msg.hasMore,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: null,
+        },
+      };
+    }
+
+    case "dylikes/err":
+      return {
+        ...state,
+        dyLikes: { ...state.dyLikes, loading: false, loadingMore: false, loaded: true, error: msg.error },
+      };
+
+    case "dylikes/reset":
+      return { ...state, dyLikes: emptyDyLikes() };
+
+    case "downloads/start":
+      return { ...state, downloads: { ...state.downloads, loading: true, error: null } };
+
+    case "downloads/ok":
+      return { ...state, downloads: { dir: msg.dir, items: msg.items, loading: false, loaded: true, error: null } };
+
+    case "downloads/err":
+      return { ...state, downloads: { ...state.downloads, loading: false, loaded: true, error: msg.error } };
+
+    case "pl":
+      return { ...state, playlist: msg.items };
+
+    case "plq":
+      return { ...state, plQueue: msg.queue };
+
+    case "ytfaces":
+      return { ...state, ytFaces: { ...state.ytFaces, ...msg.faces } };
 
     case "feed/hide": {
       const drop = (list: FeedVideo[]): FeedVideo[] =>

@@ -28,6 +28,8 @@ await esbuild.build({
     path.join(root, "src/store/playGuards.ts"),
     path.join(root, "src/core/vidmeta.ts"),
     path.join(root, "src/core/locallib.ts"),
+    path.join(root, "src/core/playlist.ts"),
+    path.join(root, "src/core/chips.ts"),
     path.join(root, "src/core/mock.ts"),
   ],
   outdir: outDir,

@@ -34,6 +34,12 @@ import type {
   DyFollowingResult,
   DyHotItem,
   DyHotResult,
+  DyLikesResult,
+  DyUserVideosResult,
+  DownloadListResult,
+  DownloadStartResult,
+  DownloadTask,
+  PlatWatchLaterClearResult,
   DyLoginPollResult,
   DyRelatedResult,
   DyWatchLaterResult,
@@ -1006,6 +1012,11 @@ const MOCK_DY_ACC: PlatAccount = {
 };
 let biliAcc: PlatAccount | null = null;
 let dyAcc: PlatAccount | null = null;
+/** v1.9 mock：稍后看清空标记（置 true 后列表回空） */
+let biliWlCleared = false;
+let dyWlCleared = false;
+/** v1.9 mock：下载任务表（start 后 1.6s 自动完成） */
+const mockDownloads: DownloadTask[] = [];
 let biliQr: { key: string; url: string; cells: string[]; polls: number } | null = null;
 let dyWin: { polls: number } | null = null;
 
@@ -1048,8 +1059,8 @@ const BILI_FOLLOW_NAMES = [
 ];
 
 function biliFollowingsMock(page: number): BiliFollowingsResult {
-  // 与真接口同形：每页 18 条、共 30 条（第 2 页 12 条）→ has_more 翻页
-  const all = Array.from({ length: 30 }, (_, i) => {
+  // 与真接口同形（v1.9）：每页 20 条、共 45 条（第 3 页 5 条）→ has_more 翻页
+  const all = Array.from({ length: 45 }, (_, i) => {
     const base = BILI_FOLLOW_NAMES[i % BILI_FOLLOW_NAMES.length] ?? `UP 主 ${i + 1}`;
     const name = i >= BILI_FOLLOW_NAMES.length ? `${base} ${i + 1}` : base;
     return {
@@ -1060,8 +1071,8 @@ function biliFollowingsMock(page: number): BiliFollowingsResult {
     };
   });
   const p = Math.max(1, Math.floor(page));
-  const items = all.slice((p - 1) * 18, p * 18);
-  return { items, total: all.length, has_more: p * 18 < all.length, page: p };
+  const items = all.slice((p - 1) * 20, p * 20);
+  return { items, total: all.length, has_more: p * 20 < all.length, page: p };
 }
 
 function biliFavFoldersMock(): BiliFavFoldersResult {
@@ -1084,6 +1095,7 @@ function biliFavVideosMock(mediaId: number, page: number): BiliVideoPageResult {
 }
 
 function biliWatchLaterMock(): BiliWatchLaterResult {
+  if (biliWlCleared) return { items: [] };
   return {
     items: Array.from({ length: 8 }, (_, i) => {
       const it = biliItem(`bili-wl:${i}`);
@@ -1147,8 +1159,43 @@ function dyCollectionsMock(cursor: number): DyFeedPageResult {
 }
 
 function dyWatchLaterMock(offset: number): DyWatchLaterResult {
-  const items = Array.from({ length: 6 }, (_, i) => dyItem(`dywl:${i}`));
+  if (dyWlCleared) return { items: [], has_more: false, offset: 0 };
+  // 带进度：一半未看完（<95）、一半已看完（≥95 或不带 progress）
+  const items = Array.from({ length: 6 }, (_, i) => {
+    const it = dyItem(`dywl:${i}`);
+    return i % 2 === 0 ? { ...it, progress: 100 } : { ...it, progress: 30 + i * 5 };
+  });
   return { items, has_more: false, offset: offset + items.length };
+}
+
+/** 下载 mock 的标题占位（避免把会员 id 拼进标题太长） */
+function insertTitle(vid: string, plat: string): string {
+  const short = vid.replace(/^(bili:|dy:)/, "").slice(0, 12);
+  return `${plat === "bili" ? "B站" : plat === "douyin" ? "抖音" : "YouTube"} ${short}`;
+}
+
+function dyLikesMock(cursor: number): DyLikesResult {
+  const page = cursor > 0 ? 2 : 1;
+  return {
+    items: Array.from({ length: 10 }, (_, i) => dyItem(`dylike:${page}:${i}`)),
+    has_more: page < 2,
+    cursor: page < 2 ? 1781268684000 : 0,
+  };
+}
+
+function dyUserVideosMock(secUid: string, cursor: number): DyUserVideosResult {
+  const page = cursor > 0 ? 2 : 1;
+  const name = DY_AUTHORS[Math.abs(hash32(secUid)) % DY_AUTHORS.length] ?? "抖音作者";
+  return {
+    items: Array.from({ length: 10 }, (_, i) => ({
+      ...dyItem(`dyuser:${secUid}:${page}:${i}`),
+      channel: name,
+      channel_id: secUid,
+    })),
+    has_more: page < 2,
+    cursor: page < 2 ? 1782270982000 : 0,
+    sec_uid: secUid,
+  };
 }
 
 function dyHistoryMock(cursor: number): DyFeedPageResult {
@@ -2108,6 +2155,68 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       await sleep(400);
       return ok(dyHistoryMock(Math.max(0, Math.floor(num(a, "cursor", 0)))));
     }
+
+    /* ── M · 喜欢 / 抖音投稿 / 稍后看清空 / 下载（5 · v1.9） ── */
+    case "yt_dy_likes": {
+      if (!dyAcc) return fail("AUTH_REQUIRED", "douyin: not logged in");
+      await sleep(400);
+      return ok(dyLikesMock(Math.max(0, Math.floor(num(a, "max_cursor", 0)))));
+    }
+
+    case "yt_dy_user_videos": {
+      const sec = str(a, "sec_uid").trim();
+      if (!sec) return fail("URL_INVALID", "sec_uid is required");
+      await sleep(420);
+      return ok(dyUserVideosMock(sec, Math.max(0, Math.floor(num(a, "max_cursor", 0)))));
+    }
+
+    case "yt_plat_watchlater_clear": {
+      const platform = str(a, "platform").trim();
+      if (platform === "bili") {
+        if (!biliAcc) return fail("AUTH_REQUIRED", "bilibili: not logged in");
+        biliWlCleared = true;
+        return ok({ cleared: true } satisfies PlatWatchLaterClearResult);
+      }
+      if (platform === "douyin") {
+        if (!dyAcc) return fail("AUTH_REQUIRED", "douyin: not logged in");
+        dyWlCleared = true;
+        return ok({ cleared: 6 } satisfies PlatWatchLaterClearResult);
+      }
+      return fail("URL_INVALID", "platform must be bili / douyin");
+    }
+
+    case "yt_download_start": {
+      const vid = str(a, "vid").trim();
+      if (!vid) return fail("URL_INVALID", "vid is empty");
+      const plat = str(a, "platform").trim() || (vid.startsWith("bili:") ? "bili" : vid.startsWith("dy:") ? "douyin" : "youtube");
+      const running = mockDownloads.find((t) => t.vid === vid && t.status === "running");
+      if (running) return ok({ id: running.id, status: running.status, title: running.title, platform: running.platform, dir: "/Users/mock/Downloads/NemoTube" } satisfies DownloadStartResult);
+      const id = `dl-mock-${mockDownloads.length + 1}`;
+      const title = `示例视频 ${insertTitle(vid, plat)}`;
+      const task: DownloadTask = {
+        id,
+        vid,
+        platform: plat,
+        title,
+        status: "running",
+        percent: 0,
+        speed: "1.2MiB/s",
+        file: "",
+        error: null,
+      };
+      mockDownloads.unshift(task);
+      if (mockDownloads.length > 50) mockDownloads.length = 50;
+      setTimeout(() => {
+        task.status = "done";
+        task.percent = 100;
+        task.speed = "";
+        task.file = `/Users/mock/Downloads/NemoTube/${title}.mp4`;
+      }, 1600);
+      return ok({ id, status: "running", title, platform: plat, dir: "/Users/mock/Downloads/NemoTube" } satisfies DownloadStartResult);
+    }
+
+    case "yt_download_list":
+      return ok({ dir: "/Users/mock/Downloads/NemoTube", items: mockDownloads.map((t) => ({ ...t })) } satisfies DownloadListResult);
 
     default:
       return fail("YTDLP_FAIL_UNKNOWN", `mock: 未实现的命令 ${cmd}`);
