@@ -719,3 +719,51 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 **验证**：`npx tsc --noEmit` 0 错；`npm run build` 通过；`bash scripts/verify.sh` 全绿（含 tokens.lint / contract.lint / 24 tests）；无头冒烟 `/tmp/nt_smoke3.py`（Chrome 1440×900，mock 数据，所有断言通过）：几何 `64 + 300 + 796 + 280 = 1440`、`mhead4 = 52`；三平台 tab 标签 + 导航 5 键随平台切换口径；清单 继续观看（4 条）→ 订阅（7 个源，8 条）→ 历史（5）→ 收藏（5）→ 稍后看（空态）；抖音订阅匿名空态；列宽拖动 +80 → 380、极限 clamp 460、双击 300、键盘 → 310；右栏折叠 → 44 竖条 → 刷新仍收起（localStorage 持久化）→ 展开；中栏搜索提交 → 面包屑「YouTube › 搜索：测试关键词」、切 B站 输入框清空且面包屑「B站 › 搜索」；多视口（1440 / 1280 / 1120）布局审计 0 横向溢出、0 行内溢出、网格 3 / 2 / 2 列，收起右栏 4 / 3 / 3 列。冒烟里 `ERR_UNKNOWN_URL_SCHEME` 是浏览器预览下 mock 封面 `ntimg://` 的既有噪声（非本次引入）。
 
 **已知边界**：窗口 <1280 不自动收起右栏（用户未拍板）；`HeadBar.tsx` / `SideDock.tsx` 暂留未引用；P2 清单 → 内容（频道页 / 窗口式观看页联动）、P3 首页与操作（播放全部 / 自动连播 / 随机 / 拖动排序 / 换一批 / 视图切换 / 抖音竖封行）、P4 登录能力全量接入（B站 扫码 + Cookie；抖音 扫码 + 内置网页）、P5 深色 均未开始。
+
+---
+
+## §27 B站 / 抖音账号登录 P4 落地（2026-12-23 16:xx）· IPC v1.8（81 命令）
+
+**用户请求**：「你把 b 站和抖音的账号也搞定吧，我需要登录查看一下」→ 实施 P4 首批：**登录能力 + 登录态贯通 + 关注 / 收藏夹 / 稍后看 / 历史云列表**（B站 扫码优先 + Cookie 备选；抖音 内置网页登录窗 + Cookie 备选；Cookie 存本机 0600 文件，不走 Keychain）。
+
+**后端（20 条 L 区命令 #62–#81 · `cargo test --lib` 158 passed / 4 ignored）**：
+
+| 文件 | 内容 |
+|---|---|
+| `src-tauri/src/domain/qr.rs`（新） | 纯 Rust 二维码编码器（无新 crate）：字节模式 + 版本 1–10 + EC-M + Reed-Solomon + 掩码 8 选 1；`encode` → 矩阵；出参 `cells: string[]`（每行 `'1'`/`'0'`）供前端 SVG 绘制 |
+| `src-tauri/src/domain/plat_auth.rs`（新） | B站 / 抖音凭据文件层：`<data_root>/bili-cookies.json`、`douyin-cookies.json`，写时 0600；存 Cookie 串 + 账号快照（`PlatAccount`）；登出即删；Cookie 不进日志、不进 error detail |
+| `src-tauri/src/domain/bili.rs`（账号区） | 扫码 `qrcode/generate` + `qrcode/poll`（waiting→scanned→confirmed/expired）；`auth_status`（带 cookie 校验 nav）；`cookie_login`（需 `SESSDATA` + `bili_jct`）；`logout`；云列表：`followings`（关注，分页）、`fav_folders`（收藏夹）、`fav_videos`（夹内视频，分页）、`watch_later`（稍后观看，带 progress）、`history`（历史，带 watched_at/progress，游标 `{max, view_at}`）、`user_videos`（UP 主投稿，分页） |
+| `src-tauri/src/domain/douyin.rs`（账号区） | 内置登录窗 `yt_dy_web_login_start`（Tauri webview 打开 douyin.com 登录，取 Cookie → `douyin-cookies.json`，出参 `{opened:true}`）；`login_poll`（waiting→confirmed/closed）；`auth_status` / `cookie_login`（需 `sessionid`）/ `logout`；云列表：`following`（关注，带 handle/fans，offset）、`collections`（收藏，cursor）、`watchlater`（稍后看，offset）、`history`（历史，带 progress，cursor） |
+| `src-tauri/src/commands.rs` / `lib.rs` / `domain/mod.rs` | L 区 20 条 `yt_*` 注册（#62–#81）；非登录态列表命令回 `AUTH_REQUIRED` |
+| `docs/IPC.md` | v1.8：81 命令；§2 域 L（#62–#81）入参/出参键名；`PlatAccount` 两平台形状（B站：id/name/face/level/vip_label/vip_status/vip_type；抖音：id/name/face/sign/handle/fans/following/works） |
+| `tools/test/ipc-contract.test.js` | 61 → **81**（⑦.1 静态解析 81/81） |
+
+**前端（`web/`，不新增依赖；`tsc --noEmit` 0 错，web `npm test` 24 → 28 pass）**：
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/core/types.ts` | 新增「平台账号（B 站 / 抖音 · P4）」段：`PlatAccount` / `PlatAuthStatus` / `PlatLoginResult` / `BiliQrResult` / `BiliQrState` / `BiliQrPollResult` / `BiliFollowingItem(s)` / `BiliFavFolderItem(s)` / `BiliVideoPageResult` / `BiliWatchLaterResult` / `BiliHistoryItem` / `BiliHistoryResult` / `DyWebLoginStartResult` / `DyLoginState` / `DyLoginPollResult` / `DyFollowingItem` / `DyFollowingResult` / `DyFeedPageResult` / `DyWatchLaterResult` |
+| `web/src/core/ipc.ts` | L 区 20 个封装（`ytBiliAuthStatus / QrGenerate / QrPoll / CookieLogin / Logout / Followings / FavFolders / FavVideos / WatchLater / History / UserVideos`；`ytDyAuthStatus / WebLoginStart / LoginPoll / CookieLogin / Logout / Following / Collections / WatchLater / History`），实参写成对象字面量或 `{...}` 对应形参，键名照 IPC.md §2 |
+| `web/src/core/mock.ts` | 平台账号 mock：`MOCK_BILI_ACC`（小丑鱼不吃鱼 · Lv5 · 年度大会员）/ `MOCK_DY_ACC`（江城的阿哲 · @azhe_daily），模块态登录人 + 二维码会话 + 内置窗会话；`mockQrCells(seed)` 25×25 伪二维码（三定位角）；B站扫码三步（poll 1 waiting → 2 scanned → 3 confirmed）；抖音开窗后 3 次 poll confirmed；Cookie 登录正则校验（B站 `SESSDATA` + `bili_jct`；抖音 `sessionid(_ss)`）；登出清账号；未登录列表 → `AUTH_REQUIRED`；B站 关注 18 / 收藏夹 4 / 夹内视频 20 每页 / 稍后看 8（部分带 progress）/ 历史 20 每页 + cursor / UP 主投稿 15 每页；抖音 关注 8 / 收藏 10 每页 / 稍后看 6 / 历史 10 每页带 progress |
+| `web/src/store/state.ts` | `PlatAuthState` + `emptyPlatAuth()`；`PlatListKey`（10 个：`bili_followings / bili_fav_folders / bili_fav_videos / bili_watch_later / bili_history / bili_user_videos / dy_following / dy_collections / dy_watch_later / dy_history`）；`PlatChannel` / `PlatFolder` / `PlatListSlice`（items + channels + folders + folderId/folderName/mid/midName + page/max/viewAt/cursor + hasMore/loading/loadingMore/loaded/error）；`AppState.platAuth{bili,dy}` + `plist`；Msg：`plat/auth`、`plist/start`、`plist/ok`、`plist/err`、`plist/reset`；reducer：`plat/auth` 登出时清掉该平台 `plist`（不碰另一平台）；`plist/start` 仅同 key 且 append 才继承旧切片与 folder/mid 上下文；`plist/ok` append 用 `mergeFeed` 去重 |
+| `web/src/store/store.tsx` | `refreshPlatAuth()`（boot 时并发拉两平台 `auth_status`）；`loadPlatList(key, append, over?)`（switch 10 个 key，`plistSeq` 防迟到；B站 页类用 `page`、历史用 `max/viewAt`、抖音用 `cursor/offset`）；`platListEnsure(view, force?)`（仅非 YouTube 且已登录；保留收藏夹→夹内视频 / 关注→UP 投稿子级不被覆盖）；`platListMore()` / `platPickFolder(id,name)` / `platPickUser(mid,name)` / `platBack()` |
+| `web/src/components/SettingsAdvanced.tsx` | `PlatformAccountTab` 重写：B站 未登录 → 「扫码登录 B 站」→ `.plat-qr`（SVG `viewBox="0 0 size size"` + `<rect fill="#fff">` + `<path d={qrPath(qr)} fill="#000">`，`shapeRendering="crispEdges"`；任何主题可扫）每 2s `ytBiliQrPoll`，文案 waiting「请使用哔哩哔哩 App 扫码」/ scanned「已扫码，请在手机上确认」/ expired「二维码已过期」+ 刷新按钮；抖音 → 「打开抖音登录窗口」（已开会话变「重新聚焦登录窗口」）每 1.5s `ytDyLoginPoll`，closed 停止、confirmed 走 `afterLogin`；「改用 Cookie 登录（备选）」折叠 textarea + 「验证并登录」；已登录卡：头像 + 名 + `UID` / `抖音号 @handle` + B站 `Lv · 会员 · 第二栏已接入关注/收藏/稍后看/历史` 或 抖音 `粉丝 · 关注 · 作品` + `chip chip-ok 已登录` + 「重新读取登录态」/「退出登录」（`askConfirm` 危险确认）；底部注明凭据文件名 0600。空错误走 `.form-err.form-err-block`；① 按钮 busy spinner |
+| `web/src/components/ListCol.tsx` | 平台云列表接入：`platLogged`（读 `platAuth`），effect 进 subs/favorites/watchlater/history 即 `platListEnsure(mode)`；`usePl = platLogged && plKeys.includes(plist.key)`；未登录空态「登录 X 后同步关注列表」+「去账号登录」；B站 订阅：关注频道行（点击 `platPickUser` → UP 投稿列表 + 首行「全部关注」返回 + 加载更多）；收藏：收藏夹行（badge count，点击 `platPickFolder` → 夹内视频 +「全部收藏夹」返回行 + 加载更多）；稍后看 / 历史（带进度，历史按天 `groupByDay`）；抖音：关注（meta `@handle · N 粉丝`，不可点行 `disabled` 保持常显）/ 收藏 / 稍后看 / 历史 + 加载更多；`chanRow` `onClick` 改可选 |
+| `web/src/components/Rail4.tsx` | 平台 tab 绿点取 `platAuth` 真实登录态（`biliLogged / dyLogged`）；`.rl-user` 头像有账号名时显示 `Avatar`，否则 `user` 图标；`acctLabel/acctTitle` 按当前平台是否已登录变「账号 / 登录」 |
+| `web/src/components/Assistant.tsx` | 三平台账号卡改读 `platAuth`（B站 / 抖音 已登 → 显示昵称 + ok；未登 → 「未登录 · 点此登录」） |
+| `web/src/styles/panels2.css` | `.plat-qr / .plat-qr-svg / .plat-qr-off / .plat-qr-tx / .plat-qr-wait / .plat-cookie / .plat-ta`（全 token） |
+| `web/src/styles/shell.css` | `.lmore`（加载更多居中按钮）、`.litem:disabled` 常显不可点 |
+| `web/test/platform.test.mjs` | +4 条：`plat/auth` 三平台独立 + 登出清本平台云列表；`plist` start/append/folderName/midName/err；B站 扫码三步 → 云列表全量 → Cookie 校验 → 登出回 `AUTH_REQUIRED`；抖音 内置窗轮询 → 云列表 → Cookie → 登出 |
+
+**验证（2026-12-23 16:0x，macOS arm64）**：
+- `node tools/test/ipc-contract.test.js`：绿（0 失败，静态解析 81/81）。
+- `bash scripts/verify.sh`：全绿 —— 契约闸门 · `cargo test --lib` 158 passed / 4 ignored · `tsc --noEmit` 0 错 · web `npm test` 28 pass · vite build · sync-tokens/sync-icons · tokens.lint（仅既有 `--radius-xs` 1 条基线）· skin-palette 24/24 · icons.lint · contract.lint 全 0。
+- `NEMO_BUNDLE_SMOKE=1 bash scripts/bundle-app.sh`：release 构建通过（15 warning，含 `qr::to_svg` / `encode_svg` 未使用），`NemoTube.app` **69.96 MiB** / 50 dylib / codesign valid / 无头冒烟 `OK: mpv kernel ready`；`open -n` 重启（PID 22709）。
+- 无头冒烟 `/tmp/nt_smoke4.py`（Chrome 1440×900，mock）→ **`P4 SMOKE OK`**：B站 未登录订阅空态「登录 B站 后同步关注列表」→ 账号页「扫码登录 B 站」→ `.plat-qr-svg` viewBox `0 0 25 25`、path 4219 字符、白底 rect → 文案 `请使用哔哩哔哩 App 扫码` → `已扫码，请在手机上确认` → 账号卡「小丑鱼不吃鱼 | UID 3546612345678901 | Lv5 · 年度大会员」+ 绿点亮；B站 订阅 18 关注 → 点「理工科阿哲」→ UP 投稿 16 行（含返回行）→ 返回；收藏 4 夹 → 默认收藏夹 21 行 → 加载更多 41 行；稍后看 8 条（进度条 3）；历史 20 条 2 个分组头、20 进度条 → 加载更多 40；退出登录（确认弹窗）→ 绿点灭 → 订阅回空态；抖音 开窗轮询 → 账号卡「江城的阿哲 | 抖音号 azhe_daily | 1.3万 粉丝 · 213 关注 · 87 作品」+ 绿点亮；关注 8（首行 disabled）、收藏 10 → 20、稍后看 6、历史 10 带 10 进度条；抖音登出 → Cookie（`sessionid=abc123; ttwid=xyz`）登录成功；小助手账号卡 `['YouTube 未登录 · 点此登录', 'B站 未登录 · 点此登录', '抖音 江城的阿哲']`；非 `ntimg://` 控制台错误 0。
+
+**已知边界 / 待做（如实）**：
+- **真网登录未手测**：B站扫码需真实 App 扫；抖音内置窗加载 `douyin.com` 取 Cookie 受风控影响（失败可退 Cookie 粘贴）。冒烟为 mock 后端验证全链路 UI / store / reducer。
+- 「登录后能力全量接入」本轮只完成认证 + 云列表读取（关注 / 收藏夹 / 稍后看 / 历史）；**其余仍留待后批**：B站 动态流、完整评论回复（登录后翻页）、点赞 / 投币 / 发评；抖音 关键词搜索（2483 解除）、详情直取（不依赖 aweme 缓存）、关注 / 点赞 / 收藏 / 评论写入、无水印直链；两平台「云稍后看 / 云收藏写入」也未接。
+- 二维码编码器为纯 Rust 自实现（版本 1–10、EC-M、单块/多块交错）；B站返回的 URL 长度落在该范围（实测待真网确认，超版本 10 会报错而非降级）；`qr.rs::to_svg / encode_svg` 未用（后端以 `cells` 出参），留待清理。
+- B站 历史 `findings`：`cursor {max, view_at}` 由后端直接透传；B站 收藏夹 `media_id` / UP 主 `mid` 在前端以字符串存 slice、调用时 `Number()` 转回；抖音 关注行不可点（无空间页）。
+- 后续期：P2 清单 → 内容（频道页 / 窗口式观看页联动）、P3 首页与操作（播放全部 / 自动连播 / 随机 / 拖动排序 / 换一批 / 视图切换 / 抖音竖封行）、登录后其余能力、P5 深色；旧壳 `HeadBar.tsx` / `SideDock.tsx` 仍留未引用。
