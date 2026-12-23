@@ -599,6 +599,161 @@ export interface DyHotResult {
   items: DyHotItem[];
 }
 
+/* ══════════════ 平台账号（B 站 / 抖音 · v1.8 · P4 登录能力） ══════════════ */
+
+/**
+ * 平台账号摘要（只回摘要，绝不回 cookie）：
+ *  B 站：`{ id, name, face, level, vip_label, vip_status, vip_type }`
+ *  抖音：`{ id, name, face, sign, handle, fans, following, works }`
+ */
+export interface PlatAccount {
+  id: string;
+  name: string;
+  face: string;
+  /** B 站：等级（0–6） */
+  level?: number;
+  /** B 站：会员标签文案（"年度大会员" / "大会员" / ""） */
+  vip_label?: string;
+  vip_status?: number;
+  vip_type?: number;
+  /** 抖音：签名 */
+  sign?: string;
+  /** 抖音：抖音号（unique_id，缺省 short_id） */
+  handle?: string;
+  /** 抖音：粉丝数 */
+  fans?: number;
+  /** 抖音：关注数 */
+  following?: number;
+  /** 抖音：作品数 */
+  works?: number;
+}
+
+/** yt_bili_auth_status / yt_dy_auth_status 出参 */
+export interface PlatAuthStatus {
+  logged_in: boolean;
+  account: PlatAccount | null;
+}
+
+/** yt_bili_cookie_login / yt_dy_cookie_login 出参 */
+export interface PlatLoginResult {
+  logged_in: boolean;
+  account: PlatAccount | null;
+}
+
+/** yt_bili_qr_generate 出参：`cells` = 每行 '1'/'0' 的二维码模块矩阵（size×size，纯 Rust 生成） */
+export interface BiliQrResult {
+  qrcode_key: string;
+  url: string;
+  size: number;
+  cells: string[];
+}
+
+export type BiliQrState = "waiting" | "scanned" | "confirmed" | "expired";
+
+/** yt_bili_qr_poll 出参 */
+export interface BiliQrPollResult {
+  state: BiliQrState;
+  message: string;
+  account?: PlatAccount;
+}
+
+/** B 站关注列表条目 */
+export interface BiliFollowingItem {
+  id: string;
+  name: string;
+  face: string;
+  sign: string;
+}
+
+/** yt_bili_followings 出参 */
+export interface BiliFollowingsResult {
+  items: BiliFollowingItem[];
+  total: number;
+  has_more: boolean;
+  page: number;
+}
+
+/** B 站收藏夹（文件夹）条目 */
+export interface BiliFavFolderItem {
+  id: string;
+  name: string;
+  count: number;
+}
+
+/** yt_bili_fav_folders 出参 */
+export interface BiliFavFoldersResult {
+  items: BiliFavFolderItem[];
+}
+
+/** yt_bili_fav_videos / yt_bili_user_videos 共用出参 */
+export interface BiliVideoPageResult {
+  items: FeedVideo[];
+  has_more: boolean;
+  page: number;
+}
+
+/** yt_bili_watch_later 出参（条目带 progress?） */
+export interface BiliWatchLaterResult {
+  items: FeedVideo[];
+}
+
+/** B 站历史条目：FeedVideo + watched_at（UTC 秒） */
+export interface BiliHistoryItem extends FeedVideo {
+  watched_at?: number;
+}
+
+/** yt_bili_history 出参 */
+export interface BiliHistoryResult {
+  items: BiliHistoryItem[];
+  has_more: boolean;
+  cursor: { max: number; view_at: number };
+}
+
+/** yt_dy_web_login_start 出参 */
+export interface DyWebLoginStartResult {
+  opened: boolean;
+}
+
+export type DyLoginState = "waiting" | "confirmed" | "closed";
+
+/** yt_dy_login_poll 出参 */
+export interface DyLoginPollResult {
+  state: DyLoginState;
+  message: string;
+  account?: PlatAccount;
+}
+
+/** 抖音关注条目 */
+export interface DyFollowingItem {
+  id: string;
+  name: string;
+  face: string;
+  sign: string;
+  handle: string;
+  fans: number;
+}
+
+/** yt_dy_following 出参 */
+export interface DyFollowingResult {
+  items: DyFollowingItem[];
+  has_more: boolean;
+  offset: number;
+}
+
+/** yt_dy_collections / yt_dy_history 共用出参 */
+export interface DyFeedPageResult {
+  items: FeedVideo[];
+  has_more: boolean;
+  cursor: number;
+}
+
+/** yt_dy_watchlater 出参 */
+export interface DyWatchLaterResult {
+  items: FeedVideo[];
+  has_more: boolean;
+  offset: number;
+}
+
 /* ══════════════ 事件载荷（IPC.md §5 · 7 个 yt-* 事件） ══════════════ */
 
 export type PlayPhase = "resolving" | "playing" | "paused" | "stopped";

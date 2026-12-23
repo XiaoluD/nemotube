@@ -1,7 +1,7 @@
 // Rail4：四栏壳第一栏 —— 64px 图标轨（§26 拍板：左轨 = 平台 ×3 + 导航 5 + 设置 + 账号）
 //   · 平台键：role="tablist" + role="tab" aria-selected，点击 → actions.switchPlatform（各平台独立用户体系）
 //   · 导航键：首页 / 订阅 / 历史 / 收藏 / 稍后看（全部作用于当前平台）；aria-current="page"
-//   · 平台键右下角状态点：绿 = 已登录，灰 = 匿名（当前仅 YouTube 接账号；B站 / 抖音 登录在 P4 全量接入）
+//   · 平台键右下角状态点：绿 = 已登录，灰 = 匿名（三平台各自独立账号：YouTube TV 设备码；B站 扫码/Cookie；抖音 内置登录窗/Cookie）
 //   · 选中配方照小丑鱼图标轨：brand-soft 底 + brand 字 + 左缘 3px 光条（.rl-btn.on::before）
 import { Icon, type IconName } from "./Icon";
 import { useStore } from "../store/store";
@@ -14,7 +14,7 @@ const PLAT_ICON: Record<Platform, IconName> = { youtube: "tube", bili: "monitor"
 
 export function Rail4() {
   const { state, actions } = useStore();
-  const { ui, view, auth } = state;
+  const { ui, view, auth, platAuth } = state;
   const platform = ui.platform;
 
   let active: NavKey | null = null;
@@ -38,17 +38,16 @@ export function Rail4() {
 
   const settingsOn = ui.settingsTab !== null;
   const ytLogged = auth.logged_in && !!auth.account;
-  /** 平台登录态（P1：仅 YouTube；B站 / 抖音 匿名，登录能力 P4 接入） */
-  const loggedOf = (p: Platform): boolean => (p === "youtube" ? ytLogged : false);
+  const biliLogged = platAuth.bili.logged_in && !!platAuth.bili.account;
+  const dyLogged = platAuth.dy.logged_in && !!platAuth.dy.account;
+  /** 平台登录态（三平台各自独立账号：P4 起 B站 / 抖音 也真实登录） */
+  const loggedOf = (p: Platform): boolean => (p === "youtube" ? ytLogged : p === "bili" ? biliLogged : dyLogged);
 
-  const acctLabel =
-    platform === "youtube" ? (ytLogged ? "账号" : "登录") : `${PLATFORM_LABEL[platform]} 匿名`;
-  const acctTitle =
-    platform === "youtube"
-      ? ytLogged && auth.account
-        ? `YouTube 账号：${auth.account.name}`
-        : "登录 YouTube 账号"
-      : `${PLATFORM_LABEL[platform]} · 匿名浏览`;
+  const curLogged = loggedOf(platform);
+  const curName =
+    platform === "youtube" ? (auth.account?.name ?? "") : platform === "bili" ? (platAuth.bili.account?.name ?? "") : (platAuth.dy.account?.name ?? "");
+  const acctLabel = curLogged ? "账号" : "登录";
+  const acctTitle = curLogged ? `${PLATFORM_LABEL[platform]} 账号：${curName}` : `登录 ${PLATFORM_LABEL[platform]} 账号`;
 
   return (
     <nav className="rail4" aria-label="主导航">
@@ -124,8 +123,8 @@ export function Rail4() {
         title={`${acctLabel} · ${acctTitle}`}
         onClick={() => actions.openSettings("account")}
       >
-        {ytLogged && auth.account && platform === "youtube" ? (
-          <Avatar name={auth.account.name} size="xs" />
+        {curLogged && curName ? (
+          <Avatar name={curName} size="xs" />
         ) : (
           <Icon name="user" size={16} />
         )}

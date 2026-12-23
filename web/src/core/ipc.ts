@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · core/ipc.ts —— 61 条 yt_* 命令的唯一 TS 封装（IPC.md v1.7 §2）
+// NemoTube · core/ipc.ts —— 81 条 yt_* 命令的唯一 TS 封装（IPC.md v1.8 §2）
 //
 // 约定：
 //  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
@@ -20,19 +20,33 @@ import type {
   AuthPollResult,
   AuthStatus,
   BiliFeedResult,
+  BiliFollowingsResult,
+  BiliFavFoldersResult,
+  BiliHistoryResult,
   BiliPageResult,
+  BiliQrPollResult,
+  BiliQrResult,
   BiliRankingResult,
+  BiliVideoPageResult,
+  BiliWatchLaterResult,
   CommentSort,
   CommentsListResult,
   CommentsRepliesResult,
   DyFeedResult,
+  DyFeedPageResult,
+  DyFollowingResult,
   DyHotResult,
+  DyLoginPollResult,
   DyRelatedResult,
+  DyWatchLaterResult,
+  DyWebLoginStartResult,
   Empty,
   EnhanceResult,
   FavListResult,
   HistoryListResult,
   HomeFeedResult,
+  PlatAuthStatus,
+  PlatLoginResult,
   SubsFeedResult,
   HideChannelResult,
   HideVideoResult,
@@ -443,6 +457,108 @@ export function ytDyHot(): Promise<Result<DyHotResult>> {
 /** #61 yt_dy_suggest { keyword } → { items }（抖音搜索建议；抖音搜索本身需登录，前端只展示建议） */
 export function ytDySuggest(keyword: string): Promise<Result<SuggestResult>> {
   return call<SuggestResult>("yt_dy_suggest", { keyword });
+}
+
+// ───────────────────────── L · B 站 / 抖音账号（20 · v1.8 · P4） ─────────────────────────
+
+/** #62 yt_bili_auth_status {} → { logged_in, account }（纯本地读盘，不触网） */
+export function ytBiliAuthStatus(): Promise<Result<PlatAuthStatus>> {
+  return call<PlatAuthStatus>("yt_bili_auth_status");
+}
+
+/** #63 yt_bili_qr_generate {} → { qrcode_key, url, size, cells }（cells = 每行 '1'/'0' 的二维码矩阵） */
+export function ytBiliQrGenerate(): Promise<Result<BiliQrResult>> {
+  return call<BiliQrResult>("yt_bili_qr_generate");
+}
+
+/** #64 yt_bili_qr_poll { qrcode_key } → { state, message, account? }（waiting / scanned / confirmed / expired；约 2s 轮询） */
+export function ytBiliQrPoll(qrcode_key: string): Promise<Result<BiliQrPollResult>> {
+  return call<BiliQrPollResult>("yt_bili_qr_poll", { qrcode_key });
+}
+
+/** #65 yt_bili_cookie_login { cookie } → { logged_in, account }（必须含 SESSDATA + bili_jct） */
+export function ytBiliCookieLogin(cookie: string): Promise<Result<PlatLoginResult>> {
+  return call<PlatLoginResult>("yt_bili_cookie_login", { cookie });
+}
+
+/** #66 yt_bili_logout {} → { logged_in: false, account: null } */
+export function ytBiliLogout(): Promise<Result<PlatAuthStatus>> {
+  return call<PlatAuthStatus>("yt_bili_logout");
+}
+
+/** #67 yt_bili_followings { pn? } → { items, total, has_more, page } */
+export function ytBiliFollowings(pn?: number): Promise<Result<BiliFollowingsResult>> {
+  return call<BiliFollowingsResult>("yt_bili_followings", { pn });
+}
+
+/** #68 yt_bili_fav_folders {} → { items: [{ id, name, count }] } */
+export function ytBiliFavFolders(): Promise<Result<BiliFavFoldersResult>> {
+  return call<BiliFavFoldersResult>("yt_bili_fav_folders");
+}
+
+/** #69 yt_bili_fav_videos { media_id, page? } → { items, has_more, page } */
+export function ytBiliFavVideos(media_id: number, page?: number): Promise<Result<BiliVideoPageResult>> {
+  return call<BiliVideoPageResult>("yt_bili_fav_videos", { media_id, page });
+}
+
+/** #70 yt_bili_watch_later {} → { items }（稍后观看，带 progress?） */
+export function ytBiliWatchLater(): Promise<Result<BiliWatchLaterResult>> {
+  return call<BiliWatchLaterResult>("yt_bili_watch_later");
+}
+
+/** #71 yt_bili_history { max?, view_at? } → { items, has_more, cursor: { max, view_at } } */
+export function ytBiliHistory(max?: number, view_at?: number): Promise<Result<BiliHistoryResult>> {
+  return call<BiliHistoryResult>("yt_bili_history", { max, view_at });
+}
+
+/** #72 yt_bili_user_videos { mid, page? } → { items, has_more, page }（UP 主空间投稿） */
+export function ytBiliUserVideos(mid: number, page?: number): Promise<Result<BiliVideoPageResult>> {
+  return call<BiliVideoPageResult>("yt_bili_user_videos", { mid, page });
+}
+
+/** #73 yt_dy_auth_status {} → { logged_in, account }（纯本地读盘） */
+export function ytDyAuthStatus(): Promise<Result<PlatAuthStatus>> {
+  return call<PlatAuthStatus>("yt_dy_auth_status");
+}
+
+/** #74 yt_dy_web_login_start {} → { opened: true }（打开内置登录窗加载 douyin.com） */
+export function ytDyWebLoginStart(): Promise<Result<DyWebLoginStartResult>> {
+  return call<DyWebLoginStartResult>("yt_dy_web_login_start");
+}
+
+/** #75 yt_dy_login_poll {} → { state, message, account? }（waiting / confirmed / closed；约 1.5s 轮询） */
+export function ytDyLoginPoll(): Promise<Result<DyLoginPollResult>> {
+  return call<DyLoginPollResult>("yt_dy_login_poll");
+}
+
+/** #76 yt_dy_cookie_login { cookie } → { logged_in, account }（必须含 sessionid 或 sessionid_ss） */
+export function ytDyCookieLogin(cookie: string): Promise<Result<PlatLoginResult>> {
+  return call<PlatLoginResult>("yt_dy_cookie_login", { cookie });
+}
+
+/** #77 yt_dy_logout {} → { logged_in: false, account: null } */
+export function ytDyLogout(): Promise<Result<PlatAuthStatus>> {
+  return call<PlatAuthStatus>("yt_dy_logout");
+}
+
+/** #78 yt_dy_following { offset? } → { items, has_more, offset } */
+export function ytDyFollowing(offset?: number): Promise<Result<DyFollowingResult>> {
+  return call<DyFollowingResult>("yt_dy_following", { offset });
+}
+
+/** #79 yt_dy_collections { cursor? } → { items, has_more, cursor }（收藏） */
+export function ytDyCollections(cursor?: number): Promise<Result<DyFeedPageResult>> {
+  return call<DyFeedPageResult>("yt_dy_collections", { cursor });
+}
+
+/** #80 yt_dy_watchlater { offset? } → { items, has_more, offset }（稍后看） */
+export function ytDyWatchLater(offset?: number): Promise<Result<DyWatchLaterResult>> {
+  return call<DyWatchLaterResult>("yt_dy_watchlater", { offset });
+}
+
+/** #81 yt_dy_history { cursor? } → { items, has_more, cursor }（观看历史，最新在前） */
+export function ytDyHistory(cursor?: number): Promise<Result<DyFeedPageResult>> {
+  return call<DyFeedPageResult>("yt_dy_history", { cursor });
 }
 
 /** 调试 / 测试用：把任意异常对象规整成 AppError。 */

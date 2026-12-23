@@ -6,9 +6,9 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { ACTION_LABEL, ACTION_PAYLOAD, errorToastText } from "../core/errors";
-import { avatarClass, fmtDate, initialOf } from "../core/format";
+import { avatarClass, fmtCount, fmtDate, initialOf } from "../core/format";
 import * as api from "../core/ipc";
-import type { AuthLoginStartResult, KernelInfo } from "../core/types";
+import type { AuthLoginStartResult, BiliQrResult, BiliQrState, KernelInfo } from "../core/types";
 
 /* ══════════════ 网络与引擎 ══════════════ */
 
@@ -559,45 +559,365 @@ export function AboutTab() {
 }
 
 
-/* ══════════════ 分平台账号（B站 / 抖音 · 匿名模式，无账号体系） ══════════════ */
+/* ══════════════ 分平台账号（B站 / 抖音 · P4：扫码 + Cookie / 内置登录窗 + Cookie） ══════════════ */
 
-/** 当前平台非 YouTube 时替换 AccountTab：说明该平台的用户体系现状（匿名浏览 + 本机独立的库） */
+const BILI_POLL_MS = 2000;
+const DY_POLL_MS = 1500;
+
+/** 二维码矩阵（cells 每行 '1'/'0'）→ 单条 SVG path（黑块白底，保证任何主题下都能扫）。 */
+function qrPath(qr: BiliQrResult): string {
+  let d = "";
+  qr.cells.forEach((row, r) => {
+    for (let c = 0; c < row.length; c++) {
+      if (row[c] === "1") d += `M${c} ${r}h1v1h-1z`;
+    }
+  });
+  return d;
+}
+
+/** 当前平台非 YouTube 时挂载：真实 B站 / 抖音 账号（扫码 / 内置登录窗 / Cookie 备选；凭据本机 0600） */
 export function PlatformAccountTab({ platform }: { platform: "bili" | "douyin" }) {
-  const { actions } = useStore();
+  const { state, actions } = useStore();
   const label = platform === "bili" ? "B站" : "抖音";
+  const auth = platform === "bili" ? state.platAuth.bili : state.platAuth.dy;
+
+  const [qr, setQr] = useState<BiliQrResult | null>(null);
+  const [qrState, setQrState] = useState<BiliQrState | "">("");
+  const [qrMsg, setQrMsg] = useState("");
+  const [qrBusy, setQrBusy] = useState(false);
+  const [cookie, setCookie] = useState("");
+  const [cookieBusy, setCookieBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [showCookie, setShowCookie] = useState(false);
+  const [webBusy, setWebBusy] = useState(false);
+  const [webWaiting, setWebWaiting] = useState(false);
+  const [webMsg, setWebMsg] = useState("");
+
+  /* 登录成功统一收口：刷本机登录态 → 清本地流程状态 → toast */
+  const afterLogin = async (name: string): Promise<void> => {
+    await actions.refreshPlatAuth();
+    setQr(null);
+    setQrState("");
+    setQrMsg("");
+    setWebWaiting(false);
+    setWebMsg("");
+    setCookie("");
+    setErr("");
+    actions.toast(`已登录 ${label}：${name}`, { kind: "ok" });
+  };
+
+  /* ── B 站：生成二维码（纯 Rust 编好的矩阵）→ 每 2s 轮询状态 ── */
+  const startBiliQr = async (): Promise<void> => {
+    setErr("");
+    setQrBusy(true);
+    const r = await api.ytBiliQrGenerate();
+    setQrBusy(false);
+    if (!r.ok) {
+      setErr(errorToastText(r.error));
+      return;
+    }
+    setQr(r.value);
+    setQrState("waiting");
+    setQrMsg("请使用哔哩哔哩 App 扫码登录");
+  };
+
+  const biliKey = qr?.qrcode_key ?? "";
+  const biliPolling = platform === "bili" && !!biliKey && (qrState === "waiting" || qrState === "scanned");
+  useEffect(() => {
+    if (!biliPolling) return;
+    let cancelled = false;
+    let timer = 0;
+    const tick = async (): Promise<void> => {
+      const r = await api.ytBiliQrPoll(biliKey);
+      if (cancelled) return;
+      if (!r.ok) {
+        setQr(null);
+        setQrState("");
+        setErr(errorToastText(r.error));
+        return;
+      }
+      setQrMsg(r.value.message);
+      if (r.value.state === "confirmed") {
+        await afterLogin(r.value.account?.name ?? "B站账号");
+        return;
+      }
+      setQrState(r.value.state);
+      if (r.value.state === "expired") return;
+      timer = window.setTimeout(() => void tick(), BILI_POLL_MS);
+    };
+    timer = window.setTimeout(() => void tick(), BILI_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // afterLogin 只依赖稳定引用（actions / setState），不随渲染重建轮询
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [biliPolling, biliKey]);
+
+  /* ── 抖音：内置登录窗（label dy-login）→ 每 1.5s 读窗内 cookie，成功后后端自动关窗 ── */
+  const startDyWeb = async (): Promise<void> => {
+    setErr("");
+    setWebBusy(true);
+    const r = await api.ytDyWebLoginStart();
+    setWebBusy(false);
+    if (!r.ok) {
+      setErr(errorToastText(r.error));
+      return;
+    }
+    setWebWaiting(true);
+    setWebMsg("登录窗口已打开，请在弹出的窗口中登录抖音（登录成功自动关闭）");
+  };
+
+  useEffect(() => {
+    if (platform !== "douyin" || !webWaiting) return;
+    let cancelled = false;
+    let timer = 0;
+    const tick = async (): Promise<void> => {
+      const r = await api.ytDyLoginPoll();
+      if (cancelled) return;
+      if (!r.ok) {
+        setWebWaiting(false);
+        setErr(errorToastText(r.error));
+        return;
+      }
+      setWebMsg(r.value.message);
+      if (r.value.state === "confirmed") {
+        await afterLogin(r.value.account?.name ?? "抖音账号");
+        return;
+      }
+      if (r.value.state === "closed") {
+        setWebWaiting(false);
+        return;
+      }
+      timer = window.setTimeout(() => void tick(), DY_POLL_MS);
+    };
+    timer = window.setTimeout(() => void tick(), DY_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [platform, webWaiting]);
+
+  const cookieLogin = async (): Promise<void> => {
+    const text = cookie.trim();
+    if (!text) {
+      setErr("请先粘贴 Cookie 文本");
+      return;
+    }
+    setErr("");
+    setCookieBusy(true);
+    const r = platform === "bili" ? await api.ytBiliCookieLogin(text) : await api.ytDyCookieLogin(text);
+    setCookieBusy(false);
+    if (!r.ok) {
+      setErr(errorToastText(r.error));
+      return;
+    }
+    await afterLogin(r.value.account?.name ?? `${label}账号`);
+  };
+
+  const doLogout = (): void => {
+    actions.askConfirm({
+      title: `退出 ${label} 账号？`,
+      body: `退出后会删除本机保存的 ${label} 凭据（0600 文件）；第二栏的关注 / 收藏 / 稍后看 / 历史将回到匿名或本机模式，云端数据不受影响。`,
+      confirmLabel: "退出登录",
+      danger: true,
+      onConfirm: () => {
+        void (async () => {
+          const r = platform === "bili" ? await api.ytBiliLogout() : await api.ytDyLogout();
+          if (!r.ok) {
+            actions.toast(errorToastText(r.error), { kind: "error" });
+            return;
+          }
+          setQr(null);
+          setQrState("");
+          setQrMsg("");
+          setWebWaiting(false);
+          setWebMsg("");
+          setCookie("");
+          setErr("");
+          await actions.refreshPlatAuth();
+          actions.toast(`已退出 ${label} 账号`, { kind: "ok" });
+        })();
+      },
+    });
+  };
+
+  /* ── 已登录 ── */
+  if (auth.logged_in && auth.account) {
+    const a = auth.account;
+    const idLine = platform === "bili" ? `UID ${a.id}` : a.handle ? `抖音号 ${a.handle}` : `ID ${a.id}`;
+    const subLine =
+      platform === "bili"
+        ? `Lv${a.level ?? 0}${a.vip_label ? ` · ${a.vip_label}` : ""} · 第二栏已接入关注 / 收藏 / 稍后看 / 历史`
+        : `${fmtCount(a.fans ?? 0)} 粉丝 · ${fmtCount(a.following ?? 0)} 关注 · ${fmtCount(a.works ?? 0)} 作品`;
+    return (
+      <section className="settings-section">
+        <h3 className="section-label">
+          {label} 账号 <span className="tag-std">已接入</span>
+        </h3>
+        <div className="row row-col">
+          <div className="acct-card">
+            <span className={`av av-lg ${avatarClass(a.name)}`} aria-hidden="true">
+              {initialOf(a.name)}
+            </span>
+            <div className="acct-meta">
+              <b>{a.name}</b>
+              <span className="mono">{idLine}</span>
+              <span>{subLine}</span>
+            </div>
+            <span className="chip chip-ok">
+              <Icon name="check" size={12} />
+              已登录
+            </span>
+          </div>
+          <p className="set-p">
+            {platform === "bili"
+              ? "第二栏清单：订阅 = 关注列表（点 UP 主看空间投稿）、收藏 = 收藏夹（点开看夹内视频）、稍后看、历史；观看页 / 评论等匿名接口也已带上登录态。"
+              : "第二栏清单：订阅 = 关注列表、收藏 = 收藏视频、稍后看、历史（带观看进度）；推荐流 / 热榜 / 相关推荐同样带登录态请求。"}
+          </p>
+          <div className="row-btns">
+            <button type="button" className="btn" onClick={() => void actions.refreshPlatAuth()}>
+              <Icon name="refresh" size={14} />
+              重新读取登录态
+            </button>
+            <button type="button" className="btn danger" onClick={doLogout}>
+              <Icon name="logout" size={14} />
+              退出登录
+            </button>
+          </div>
+          <p className="set-note">凭据保存在本机数据目录的 {platform === "bili" ? "bili-cookies.json" : "douyin-cookies.json"}（权限 0600），不进日志、不回传，退出登录即删除。</p>
+        </div>
+      </section>
+    );
+  }
+
+  /* ── 未登录 ── */
   return (
     <section className="settings-section">
       <h3 className="section-label">
-        {label} 账号 <span className="tag-std">匿名</span>
+        {label} 账号 <span className="tag-std">可登录</span>
       </h3>
       <div className="row row-col">
-        <div className="acct-card">
-          <span className="av av-lg a5" aria-hidden="true">
-            <Icon name="user" size={18} />
-          </span>
-          <div className="acct-meta">
-            <b>匿名浏览</b>
-            <span>无需登录 · {label} 登录态 / 账号体系暂未接入</span>
-          </div>
-          <span className="chip">未登录</span>
-        </div>
         <p className="set-p">
           {platform === "bili"
-            ? "B 站匿名接口支持推荐 / 热门 / 排行 / 搜索 / 评论（每页 3 条）与直链播放；关注、收藏同步等登录态功能暂未接入。"
-            : "抖音匿名接口支持推荐流 / 热榜 / 相关推荐 / 搜索联想与直链播放；登录态的视频搜索、回复等暂未接入。"}
+            ? "登录后可同步：关注列表（可点进 UP 空间投稿）、收藏夹、稍后观看、观看历史。推荐用 B 站 App 扫码；Cookie 作为备选。"
+            : "登录后可同步：关注列表、收藏、稍后看、观看历史。推荐用内置登录窗口（扫码 / 手机号）；Cookie 作为备选。"}
         </p>
-        <p className="set-note">
-          三个平台的用户体系互相独立：浏览历史、收藏、稍后看按平台分开记；{label} 的历史 / 收藏 / 稍后看只保存在本机。YouTube 账号登录、导入订阅与账号「稍后观看」请切回 YouTube 平台管理。
-        </p>
+
+        {platform === "bili" ? (
+          qr ? (
+            <div className="plat-qr">
+              <svg
+                className={`plat-qr-svg${qrState === "expired" ? " plat-qr-off" : ""}`}
+                viewBox={`0 0 ${qr.size || 1} ${qr.size || 1}`}
+                role="img"
+                aria-label="B站登录二维码"
+                shapeRendering="crispEdges"
+              >
+                <rect width={qr.size} height={qr.size} fill="#fff" />
+                <path d={qrPath(qr)} fill="#000" />
+              </svg>
+              <div className="plat-qr-tx" role="status" aria-live="polite">
+                <b>{qrState === "expired" ? "二维码已过期" : qrState === "scanned" ? "已扫码，请在手机上确认" : "请使用哔哩哔哩 App 扫码"}</b>
+                <span>{qrMsg || "打开 B 站 App → 右上角扫一扫"}</span>
+                {qrState === "expired" ? (
+                  <div className="row-btns">
+                    <button type="button" className="btn ok" onClick={() => void startBiliQr()}>
+                      <Icon name="refresh" size={14} />
+                      刷新二维码
+                    </button>
+                  </div>
+                ) : (
+                  <span className="plat-qr-wait">
+                    <span className="spinner sm" aria-hidden="true" />
+                    每 2 秒自动检查 · 约 3 分钟内有效
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="acct-login">
+              <button type="button" className="btn ok" disabled={qrBusy} aria-busy={qrBusy} onClick={() => void startBiliQr()}>
+                {qrBusy ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="monitor" size={14} />}
+                {qrBusy ? "正在生成二维码…" : "扫码登录 B 站"}
+              </button>
+              <span className="hint">推荐：用哔哩哔哩 App 扫码并在手机上确认，无需输入密码。</span>
+            </div>
+          )
+        ) : (
+          <>
+            <div className="acct-login">
+              <button type="button" className="btn ok" disabled={webBusy} aria-busy={webBusy} onClick={() => void startDyWeb()}>
+                {webBusy ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="live" size={14} />}
+                {webWaiting ? "重新聚焦登录窗口" : "打开抖音登录窗口"}
+              </button>
+              <span className="hint">在 NemoTube 内置窗口里扫码 / 手机号登录抖音；检测到登录后自动保存凭据并关闭窗口。</span>
+            </div>
+            {webWaiting ? (
+              <div className="device-wait" role="status" aria-live="polite">
+                <span className="spinner sm" aria-hidden="true" />
+                {webMsg || "请在弹出的窗口中登录抖音…（每 1.5 秒检查一次）"}
+              </div>
+            ) : null}
+          </>
+        )}
+
         <div className="row-btns">
-          <button type="button" className="btn" onClick={() => actions.switchPlatform("youtube")}>
-            <Icon name="tube" size={14} />
-            切到 YouTube 账号
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => actions.closeDrawer("settings")}>
-            返回
+          <button type="button" className="btn btn-ghost" aria-expanded={showCookie} onClick={() => setShowCookie((v) => !v)}>
+            <Icon name="chevronDown" size={13} />
+            {showCookie ? "收起 Cookie 登录" : "改用 Cookie 登录（备选）"}
           </button>
         </div>
+
+        {showCookie ? (
+          <div className="plat-cookie">
+            <label className="field">
+              <span className="field-label">
+                {platform === "bili" ? "Cookie 文本（必须包含 SESSDATA 与 bili_jct）" : "Cookie 文本（必须包含 sessionid 或 sessionid_ss）"}
+              </span>
+              <textarea
+                className="input plat-ta"
+                rows={3}
+                value={cookie}
+                onChange={(e) => setCookie(e.target.value)}
+                placeholder={platform === "bili" ? "SESSDATA=...; bili_jct=...; DedeUserID=..." : "sessionid=...; ttwid=...; ..."}
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                aria-label={`${label} Cookie`}
+              />
+            </label>
+            <div className="row-btns">
+              <button type="button" className="btn ok" disabled={cookieBusy || !cookie.trim()} aria-busy={cookieBusy} onClick={() => void cookieLogin()}>
+                {cookieBusy ? (
+                  <>
+                    <span className="spinner sm" aria-hidden="true" />
+                    验证中…
+                  </>
+                ) : (
+                  <>
+                    <Icon name="check" size={14} />
+                    验证并登录
+                  </>
+                )}
+              </button>
+              <span className="set-note">支持 a=b; c=d、多行、Cookie-Editor 导出的 JSON 数组；后端先校验账号再落盘。</span>
+            </div>
+          </div>
+        ) : null}
+
+        {err ? (
+          <div className="form-err form-err-block" role="alert">
+            <Icon name="alert" size={14} />
+            <span>{err}</span>
+          </div>
+        ) : null}
+
+        <p className="set-note">
+          三个平台用户体系互相独立：{label} 的关注 / 收藏 / 稍后看 / 历史登录后走账号云端；未登录时浏览与播放照常可用（匿名接口）。
+        </p>
       </div>
     </section>
   );

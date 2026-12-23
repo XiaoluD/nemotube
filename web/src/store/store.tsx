@@ -20,6 +20,7 @@ import type {
   AppError,
   AppIcon,
   AuthAccount,
+  FeedVideo,
   LibraryKind,
   ListVideosArgs,
   PlayStateEvent,
@@ -57,6 +58,7 @@ import {
   type DyTab,
   type Msg,
   type Platform,
+  type PlatListKey,
   type SettingsTab,
   type StageRow,
   type ToastItem,
@@ -82,6 +84,17 @@ export interface Actions {
   syncLibrary(): Promise<void>;
   refreshCounts(): Promise<void>;
   refreshAuth(): Promise<void>;
+  /** 平台账号（B 站 / 抖音）：读本机凭据登录态（与 YouTube auth 完全独立） */
+  refreshPlatAuth(): Promise<void>;
+  /** 第二栏当前视图 → 平台云列表（仅登录后；YouTube / 未登录时 no-op） */
+  platListEnsure(view: "subs" | "favorites" | "watchlater" | "history", force?: boolean): Promise<void>;
+  platListMore(): Promise<void>;
+  /** B 站：打开收藏夹 → 夹内视频 */
+  platPickFolder(id: string, name: string): Promise<void>;
+  /** B 站：打开关注 UP 的空间投稿 */
+  platPickUser(mid: string, name: string): Promise<void>;
+  /** 从收藏夹内 / UP 空间返回上一级 */
+  platBack(): Promise<void>;
   reprobe(): Promise<void>;
 
   /* 导航 / 列表 */
@@ -260,6 +273,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let watchSeq = 0;
   let biliSeq = 0;
   let dySeq = 0;
+  let plistSeq = 0;
   let hotSeq = 0;
   /** SponsorBlock：当前 vid 的跳段表 + 已跳过的段（undo 后不再自动跳回同一段） */
   let sbVid = "";
@@ -443,6 +457,13 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   const refreshAuth = async (): Promise<void> => {
     const r = await api.ytAuthStatus();
     if (r.ok) dispatch({ type: "auth", auth: { logged_in: r.value.logged_in, account: r.value.account } });
+  };
+
+  /** B 站 / 抖音 本机登录态（读 0600 凭据文件，不触网） */
+  const refreshPlatAuth = async (): Promise<void> => {
+    const [b, d] = await Promise.all([api.ytBiliAuthStatus(), api.ytDyAuthStatus()]);
+    if (b.ok) dispatch({ type: "plat/auth", platform: "bili", status: { logged_in: b.value.logged_in, account: b.value.account } });
+    if (d.ok) dispatch({ type: "plat/auth", platform: "dy", status: { logged_in: d.value.logged_in, account: d.value.account } });
   };
 
   const refreshLibraryAndStage = async (): Promise<void> => {
@@ -803,6 +824,169 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     else dispatch({ type: "lib/err", error: r.error, append });
   };
 
+  /* ────────────── 平台云列表（B 站 / 抖音 登录后：关注 · 收藏 · 稍后看 · 历史 · 空间投稿） ────────────── */
+
+  const loadPlatList = async (
+    key: PlatListKey,
+    append = false,
+    over?: { folderId?: string; folderName?: string; mid?: string; midName?: string },
+  ): Promise<void> => {
+    const cur = get().plist;
+    if (append) {
+      if (cur.key !== key || !cur.hasMore || cur.loading || cur.loadingMore) return;
+    } else if (cur.key === key && cur.loading) {
+      return;
+    }
+    const seq = ++plistSeq;
+    const page = (append ? cur.page : 0) + 1;
+    dispatch({ type: "plist/start", key, append, ...over });
+    const fail = (error: AppError): void => {
+      if (seq === plistSeq) dispatch({ type: "plist/err", error, append });
+    };
+    const videos = (items: FeedVideo[], patch: { hasMore: boolean; page?: number; max?: number; viewAt?: number; cursor?: number }): void => {
+      if (seq !== plistSeq) return;
+      rememberFeed(items);
+      dispatch({ type: "plist/ok", append, items, ...patch });
+    };
+
+    switch (key) {
+      case "bili_followings": {
+        const r = await api.ytBiliFollowings(page);
+        if (!r.ok) return fail(r.error);
+        if (seq !== plistSeq) return;
+        dispatch({
+          type: "plist/ok",
+          append,
+          channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign })),
+          page: r.value.page,
+          hasMore: r.value.has_more,
+        });
+        return;
+      }
+      case "bili_fav_folders": {
+        const r = await api.ytBiliFavFolders();
+        if (!r.ok) return fail(r.error);
+        if (seq !== plistSeq) return;
+        dispatch({
+          type: "plist/ok",
+          append: false,
+          folders: r.value.items.map((x) => ({ id: x.id, name: x.name, count: x.count })),
+          hasMore: false,
+        });
+        return;
+      }
+      case "bili_fav_videos": {
+        const id = Number(over?.folderId ?? cur.folderId);
+        if (!Number.isFinite(id) || id <= 0) return fail({ code: "URL_INVALID", detail: "media_id missing" });
+        const r = await api.ytBiliFavVideos(id, page);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { page: r.value.page || page, hasMore: r.value.has_more });
+        return;
+      }
+      case "bili_watch_later": {
+        const r = await api.ytBiliWatchLater();
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { hasMore: false });
+        return;
+      }
+      case "bili_history": {
+        const r = await api.ytBiliHistory(append && cur.max > 0 ? cur.max : undefined, append && cur.viewAt > 0 ? cur.viewAt : undefined);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { max: r.value.cursor.max, viewAt: r.value.cursor.view_at, hasMore: r.value.has_more });
+        return;
+      }
+      case "bili_user_videos": {
+        const mid = Number(over?.mid ?? cur.mid);
+        if (!Number.isFinite(mid) || mid <= 0) return fail({ code: "URL_INVALID", detail: "mid missing" });
+        const r = await api.ytBiliUserVideos(mid, page);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { page: r.value.page || page, hasMore: r.value.has_more });
+        return;
+      }
+      case "dy_following": {
+        const r = await api.ytDyFollowing(append ? cur.cursor : 0);
+        if (!r.ok) return fail(r.error);
+        if (seq !== plistSeq) return;
+        dispatch({
+          type: "plist/ok",
+          append,
+          channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign, handle: x.handle, fans: x.fans })),
+          cursor: r.value.offset,
+          hasMore: r.value.has_more,
+        });
+        return;
+      }
+      case "dy_collections": {
+        const r = await api.ytDyCollections(append ? cur.cursor : 0);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { cursor: r.value.cursor, hasMore: r.value.has_more });
+        return;
+      }
+      case "dy_watch_later": {
+        const r = await api.ytDyWatchLater(append ? cur.cursor : 0);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { cursor: r.value.offset, hasMore: r.value.has_more });
+        return;
+      }
+      case "dy_history": {
+        const r = await api.ytDyHistory(append ? cur.cursor : 0);
+        if (!r.ok) return fail(r.error);
+        videos(r.value.items, { cursor: r.value.cursor, hasMore: r.value.has_more });
+        return;
+      }
+    }
+  };
+
+  const platListEnsure = async (view: "subs" | "favorites" | "watchlater" | "history", force = false): Promise<void> => {
+    const cur = get();
+    const p = cur.ui.platform;
+    if (p === "youtube") return;
+    if (!(p === "bili" ? cur.platAuth.bili : cur.platAuth.dy).logged_in) return;
+    const pl = cur.plist;
+    const key: PlatListKey =
+      p === "bili"
+        ? view === "subs"
+          ? "bili_followings"
+          : view === "favorites"
+            ? "bili_fav_folders"
+            : view === "watchlater"
+              ? "bili_watch_later"
+              : "bili_history"
+        : view === "subs"
+          ? "dy_following"
+          : view === "favorites"
+            ? "dy_collections"
+            : view === "watchlater"
+              ? "dy_watch_later"
+              : "dy_history";
+    // 收藏夹内 / UP 空间内保持当前子列表，不自动跳回上一级
+    if (key === "bili_fav_folders" && pl.key === "bili_fav_videos") return;
+    if (key === "bili_followings" && pl.key === "bili_user_videos") return;
+    if (pl.key === key && pl.loading) return;
+    if (pl.key === key && pl.loaded && !force) return;
+    await loadPlatList(key, false);
+  };
+
+  const platListMore = async (): Promise<void> => {
+    const pl = get().plist;
+    if (!pl.key) return;
+    await loadPlatList(pl.key, true);
+  };
+
+  const platPickFolder = async (id: string, name: string): Promise<void> => {
+    await loadPlatList("bili_fav_videos", false, { folderId: id, folderName: name });
+  };
+
+  const platPickUser = async (mid: string, name: string): Promise<void> => {
+    await loadPlatList("bili_user_videos", false, { mid, midName: name });
+  };
+
+  const platBack = async (): Promise<void> => {
+    const pl = get().plist;
+    if (pl.key === "bili_fav_videos") await loadPlatList("bili_fav_folders", false);
+    else if (pl.key === "bili_user_videos") await loadPlatList("bili_followings", false);
+  };
+
   /* ────────────── SponsorBlock（增强层 yt_enhance_get 拉段 + 到点自动跳过） ────────────── */
 
   const loadEnhance = async (vid: string): Promise<void> => {
@@ -1014,6 +1198,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         if (r.ok) dispatch({ type: "kernel", info: r.value });
       });
       void refreshAuth();
+      void refreshPlatAuth();
       void refreshCounts();
       void syncLibrary();
       void loadHome();
@@ -1033,6 +1218,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     syncLibrary,
     refreshCounts,
     refreshAuth,
+    refreshPlatAuth,
     reprobe: async () => {
       const r = await api.ytProbe();
       if (r.ok) {
@@ -1525,6 +1711,13 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       if (!l.kind) return;
       await loadLib(l.kind, true);
     },
+
+    /* 平台账号（B 站 / 抖音 · P4）：第二栏云列表 */
+    platListEnsure,
+    platListMore,
+    platPickFolder,
+    platPickUser,
+    platBack,
 
     hideVideo: async (vid) => {
       const r = await api.ytHideVideo(vid, true);

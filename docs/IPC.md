@@ -2,13 +2,13 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.7 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；v1.4 = 内容发现域 I；v1.5 = 登录态内容流；v1.6 = 域 J 账号媒体库 / 订阅管理 / 推荐屏蔽；**v1.7 = 域 K 哔哩哔哩 / 抖音**：+10 命令（#52–#61）+ vid 前缀 `bili:` / `dy:` 贯通播放 / 详情 / 评论 / 历史收藏，见 §8） |
+| 版本 | **v1.8 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；v1.4 = 内容发现域 I；v1.5 = 登录态内容流；v1.6 = 域 J 账号媒体库 / 订阅管理 / 推荐屏蔽；**v1.7 = 域 K 哔哩哔哩 / 抖音**：+10 命令（#52–#61）+ vid 前缀 `bili:` / `dy:` 贯通播放 / 详情 / 评论 / 历史收藏；**v1.8 = 域 L B 站 / 抖音账号**：+20 命令（#62–#81）：扫码 / 内置登录窗 / Cookie 登录 + 关注 · 收藏 · 稍后看 · 历史，见 §8） |
 | 地位 | 命令名 / 入参 / 出参 / 事件 / 错误码的**唯一清单**。开发公约 §3.2 指向本文；plan §3.8、设计报告 v2 §8.3、P01 §05 与本文冲突的，**以本文为准** |
 | 来源 | plan §3.8 + 报告 v2 §8.3 + P01 定稿 v0.2（22 控件）+ 2026-12-22 拍板（见 `DECISIONS.md` D-01…D-17）；v1.1 追加 = D-19（账号域 + 双引擎 + 评论，`DECISIONS.md` §8） |
 | 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
 | 维护 | owner：Sean。加/改命令 = 改本文 + `web/src/core/ipc.ts` + `src-tauri/src/commands.rs` + `tools/test/ipc-contract.test.js`，四处缺一不可 |
 
-**规模：61 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
+**规模：81 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
 
 | 域 | 命令数 | 版本 |
 |---|---|---|
@@ -45,7 +45,7 @@
 
 ---
 
-## 2. 命令全表（61）
+## 2. 命令全表（81）
 
 > 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
 
@@ -262,6 +262,45 @@
 - `yt_history_add` / `yt_fav_add`：`url::is_any_vid`（YouTube 11 位 ∪ `bili:` ∪ `dy:`）。
 - 图片：`ntimg://localhost/g/<b64url>` 白名单增 `hdslb.com` / `biliimg.com` / `douyinpic.com` / `byteimg.com`（按域带对应 UA + Referer）；`/v/<vid>` 仍仅 11 位 YouTube vid。
 
+
+### L · B 站 / 抖音账号（20 · v1.8 新增 · P4 登录能力）
+
+> 凭据落本机：`<data_root>/bili-cookies.json`（`SESSDATA` / `bili_jct` / `DedeUserID` / `DedeUserID__ckMd5` / `sid` …
+> + `account` 摘要 + `refresh_token`）与 `<data_root>/douyin-cookies.json`（douyin.com 域全部 cookie + `account` 摘要），
+> 均 **0600**；**不进日志、不进错误 detail、不出现在任何事件载荷**，对外只回 `account` 摘要。登出 = 删文件。
+> `PlatAccount = { id: string, name: string, face: string, sign?: string, handle?: string, level?: number, vip_label?: string, vip_status?: number, vip_type?: number, fans?: number, following?: number, works?: number }`
+> （B 站：`id` = mid，`face` 归一 https，`level` / `vip_label` 来自 nav；抖音：`id` = sec_uid，`handle` = 抖音号 / short_id，`fans` / `following` / `works` 来自 `profile/self`）。
+> 登录态贯通：B 站 `auth_cookie()` = 设备 `buvid3/4` + 登录 cookie（同名以登录为准），抖音 `dy_ctx()` = 登录 cookie 优先、缺 `ttwid` 再补访客 ttwid、`verifyFp` 取 `s_v_web_id`、`msToken` 取 cookie（没有则随机）—— 即登录后 #53–#61 与观看 / 评论自动带凭据（#58/#59/#60 等匿名接口拿到的内容也随之个性化）。
+> 未登录调用账号域接口回 `AUTH_REQUIRED`；凭据被服务端拒绝（nav 非登录 / `status_code=8`）回 `AUTH_FAILED`。**不新增事件 / 错误码**。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 62 | `yt_bili_auth_status` | `{}` | `{ logged_in: boolean, account: PlatAccount \| null }` | 设置 › 账号 › B 站卡 / 左轨平台点 / 右栏账号卡 | 纯本地读盘，不触网 |
+| 63 | `yt_bili_qr_generate` | `{}` | `{ qrcode_key: string, url: string, size: number, cells: string[] }` | 设置 › 账号 › B 站「扫码登录」 | `GET passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-header&go_url=…`；`cells` = 二维码模块矩阵行（`'1'`/`'0'`，Version ≤ 10 / ECC L，纯 Rust `domain/qr.rs` 生成，前端直接画 SVG）；失败 `NETWORK` |
+| 64 | `yt_bili_qr_poll` | `{ qrcode_key: string }` | `{ state: string, message: string, account?: PlatAccount }` | 同上（每 2s 轮询） | `GET …/web/qrcode/poll?qrcode_key=…`；`state` ∈ `waiting`（86101）/ `scanned`（86090，已扫码待确认）/ `expired`（86038）/ `confirmed`（0，已落盘 + 回 `account`）；凭证取 Set-Cookie 头（缺失项由回调 URL 查询串补，单次 URL 解码）；`qrcode_key` 空 → `URL_INVALID` |
+| 65 | `yt_bili_cookie_login` | `{ cookie: string }` | `{ logged_in: boolean, account: PlatAccount }` | 设置 › 账号 › B 站「用 Cookie 登录」 | 支持 `a=b; c=d` / 多行 / JSON 数组 / `Cookie:` 前缀；必须含 `SESSDATA` + `bili_jct`（否则 `URL_INVALID`）；先 nav 校验再落盘，nav 非登录 → `AUTH_FAILED` |
+| 66 | `yt_bili_logout` | `{}` | `{ logged_in: boolean, account: null }` | 设置 › 账号 › B 站「退出登录」 | 删 `bili-cookies.json`（幂等，不触网） |
+| 67 | `yt_bili_followings` | `{ pn?: number }` | `{ items: { id: string, name: string, face: string, sign: string }[], total: number, has_more: boolean, page: number }` | 第二栏清单 › 订阅（B 站） | WBI `GET /x/relation/followings?vmid=<mid>&pn=<pn>&ps=50&order=desc&order_type=attention`；`id` = mid |
+| 68 | `yt_bili_fav_folders` | `{}` | `{ items: { id: string, name: string, count: number }[] }` | 第二栏清单 › 收藏（B 站顶层） | `GET /x/v3/fav/folder/created/list-all?up_mid=<mid>&platform=web&web_location=333.1387`；`count` = `media_count` |
+| 69 | `yt_bili_fav_videos` | `{ media_id: number, page?: number }` | `{ items: FeedVideo[], has_more: boolean, page: number }` | 第二栏清单 › 收藏夹内 | `GET /x/v3/fav/resource/list?media_id=<id>&pn=<page>&ps=20&platform=web&order=mtime&type=0&tid=0`；过滤 `attr != 0` / 「已失效视频」；`media_id` 缺或 ≤0 → `URL_INVALID` |
+| 70 | `yt_bili_watch_later` | `{}` | `{ items: FeedVideo[] }` | 第二栏清单 › 稍后看（B 站） | `GET /x/v2/history/toview`；带 `progress`（`progress/duration` 百分比，1–100） |
+| 71 | `yt_bili_history` | `{ max?: number, view_at?: number }` | `{ items: FeedVideo[], has_more: boolean, cursor: { max: number, view_at: number } }` | 第二栏清单 › 历史（B 站） | WBI `GET /x/web-interface/history/cursor?ps=20&business=archive[&max=&view_at=]`；每条带 `progress` 与 `watched_at`（UTC 秒）；仅取有 `history.bvid` 的稿件（番剧 / 直播跳过）；首页不传 `max` / `view_at`，续页传上一页 `cursor` |
+| 72 | `yt_bili_user_videos` | `{ mid: number, page?: number }` | `{ items: FeedVideo[], has_more: boolean, page: number }` | 第二栏清单 › 订阅 › 频道（B 站 UP 主） | WBI `GET /x/space/wbi/arc/search?mid=<mid>&pn=<page>&ps=30&order=pubdate&platform=web`（`Referer: space.bilibili.com/<mid>/video`）；`dur` 由 `length`（`mm:ss`）解析；`mid` 缺或 ≤0 → `URL_INVALID` |
+| 73 | `yt_dy_auth_status` | `{}` | `{ logged_in: boolean, account: PlatAccount \| null }` | 设置 › 账号 › 抖音卡 / 左轨平台点 / 右栏账号卡 | 纯本地读盘，不触网 |
+| 74 | `yt_dy_web_login_start` | `{}` | `{ opened: boolean }` | 设置 › 账号 › 抖音「打开登录窗口」 | 建 label `dy-login` 的内置 WebView 窗（480×820，加载 `https://www.douyin.com/`）；已存在则 `set_focus` 复用；建窗失败 → `NETWORK` |
+| 75 | `yt_dy_login_poll` | `{}` | `{ state: string, message: string, account?: PlatAccount }` | 同上（每 1.5s 轮询） | 读 `dy-login` 窗 douyin.com 域 cookie：无 `sessionid`/`sessionid_ss` → `waiting`；有 → 调 `profile/self` 落盘并关窗 → `confirmed`（`account`）；校验暂未通过仍回 `waiting`；窗被关 → `closed` |
+| 76 | `yt_dy_cookie_login` | `{ cookie: string }` | `{ logged_in: boolean, account: PlatAccount }` | 设置 › 账号 › 抖音「用 Cookie 登录」 | 必须含 `sessionid` / `sessionid_ss`（否则 `URL_INVALID`）；`profile/self` 校验通过才保留凭据，被拒 → `AUTH_FAILED` 且删文件 |
+| 77 | `yt_dy_logout` | `{}` | `{ logged_in: boolean, account: null }` | 设置 › 账号 › 抖音「退出登录」 | 删 `douyin-cookies.json`（幂等，不触网） |
+| 78 | `yt_dy_following` | `{ offset?: number }` | `{ items: { id: string, name: string, face: string, sign: string, handle: string, fans: number }[], has_more: boolean, offset: number }` | 第二栏清单 › 订阅（抖音） | 签名 `GET /aweme/v1/web/user/following/list/`（`sec_user_id=<自己的 sec_uid>&offset=<offset>&min_time=0&max_time=0&count=20&source_type=4`）；`id` = sec_uid |
+| 79 | `yt_dy_collections` | `{ cursor?: number }` | `{ items: FeedVideo[], has_more: boolean, cursor: number }` | 第二栏清单 › 收藏（抖音） | 签名 **POST** `/aweme/v1/web/aweme/listcollection/`（query `publish_video_strategy_type=2`，body `count=10&cursor=<cursor>`，`a_bogus` 同签 query+body）；列表 aweme 入缓存（观看页可播） |
+| 80 | `yt_dy_watchlater` | `{ offset?: number }` | `{ items: FeedVideo[], has_more: boolean, offset: number }` | 第二栏清单 › 稍后看（抖音） | 签名 `GET /aweme/v1/web/watchlater/list/?offset=<offset>&list_type=0&operate_type=0` |
+| 81 | `yt_dy_history` | `{ cursor?: number }` | `{ items: FeedVideo[], has_more: boolean, cursor: number }` | 第二栏清单 › 历史（抖音） | 签名 `GET /aweme/v1/web/history/read/?max_cursor=<cursor>&count=20`；尽量带 `progress`（`video_progress/duration`） |
+
+**L 组与既有命令的交叉行为（v1.8）**
+
+- 登录后 B 站 #53–#61 与 `yt_watch_detail` / `yt_comments_list` / `yt_comments_replies` / `yt_play` 的取流请求一律带登录 cookie（`auth_cookie`）；抖音同理（`dy_ctx`）——无需改调用方。
+- `yt_dy_feed` / `yt_dy_related` / `yt_dy_hot` / `yt_dy_suggest` 在登录后用 cookie 里的 `s_v_web_id`（`verifyFp`）与 `msToken` 签名。
+
 ---
 
 ## 3. 主链路：`yt_play`（域侧编排，报告 v2 §8.4 的落地写法）
@@ -402,6 +441,7 @@
 | 引擎 `comments_*` | 硬超时 **8s**（超时 → `NETWORK`，抽屉内联失败） | v1.1 |
 | B 站匿名接口（#53–#57 / 详情 / 取流 / 评论） | `/usr/bin/curl` 硬超时 **12s**；WBI key 缓存 12h；412 / v_voucher 退避重试 ≤3 次 | v1.7 |
 | 抖音匿名接口（#58–#61 / 评论） | `/usr/bin/curl` 硬超时 **15s**；`ttwid` 缓存 7 天；aweme 缓存 ≤80 条（磁盘 ≤60） | v1.7 |
+| B 站 / 抖音账号（#62–#81） | `/usr/bin/curl` 硬超时 **12s**（B 站 `/ 15s` 抖音）；扫码轮询由前端驱动（B 站 2s / 抖音 1.5s），后端无定时器 | v1.8 |
 | 短链解析（#52 `yt_resolve_link`） | 硬超时 **12s**，跟随重定向 ≤5 跳，只读 1 字节（`-r 0-0`） | v1.7 |
 
 ---
@@ -418,4 +458,5 @@
 | **v1.5** | 2026-12-22 | **登录态内容流**：+1 命令 `#46 yt_subs_feed`（账号订阅动态）→ **46 命令**；`#39 yt_home_feed` 入参加 `cursor?`、出参加 `cursor` / `source`（登录 = 账号个性化推荐，匿名 = 主题墙）；`yt_account_set_like` / `yt_account_add_watch_later` 由占位改真实现（形状不变） |
 | **v1.6** | 2026-12-23 | **域 J 账号媒体库 / 订阅管理 / 推荐屏蔽**：+5 命令（#47 `yt_library_feed` / #48 `yt_account_remove_watch_later` / #49 `yt_set_subscribed` / #50 `yt_hide_video` / #51 `yt_hide_channel`）→ **51 命令**；#40 `yt_search_page` 的 `kind` 增 `"live"`（搜索「直播」）；#41 出参增 `subscribed` / `liked`；#42 出参增 `subscribed`；#43 `yt_captions` 入参增 `translate?`、出参增 `translated`（字幕中文翻译）；`FeedVideo` 增 `progress`（观看记录进度）；`yt_enhance_get` 由只读缓存改为真拉 SponsorBlock；7 事件 / 12 错误码不变 |
 | **v1.7** | 2026-12-23 | **域 K 哔哩哔哩 / 抖音（对齐 MyDouyin 的 B 站 / 抖音匿名部分）**：+10 命令（#52 `yt_resolve_link` / #53 `yt_bili_feed` / #54 `yt_bili_popular` / #55 `yt_bili_ranking` / #56 `yt_bili_search` / #57 `yt_bili_suggest` / #58 `yt_dy_feed` / #59 `yt_dy_related` / #60 `yt_dy_hot` / #61 `yt_dy_suggest`）→ **61 命令**；vid 前缀 `bili:` / `dy:` 贯通 `yt_play` / `yt_watch_detail` / `yt_comments_list` / `yt_comments_replies` / `yt_history_*` / `yt_fav_*`；`FeedVideo` 增 `thumb?`，`WatchDetail` 增 `source?` / `web_url?` / `stats_text?` / `tags?`，`CommentsListResult` 增 `limited?`；`yt_parse_url` / `yt_play_from_clipboard` 识别 B 站 / 抖音链接；`ntimg://` 图床白名单增 `hdslb.com` / `biliimg.com` / `douyinpic.com` / `byteimg.com`；自实现 WBI（MD5）与 `a_bogus`（SM3/RC4），**无新增 crate**；7 事件 / 12 错误码不变；配套 `DECISIONS.md` §21 |
+| **v1.8** | 2026-12-23 | **域 L B 站 / 抖音账号（P4）**：+20 命令（#62–#72 B 站 11 条：状态 / 扫码生成 / 扫码轮询 / Cookie 登录 / 登出 / 关注 / 收藏夹 / 收藏夹视频 / 稍后看 / 历史 / 空间投稿；#73–#81 抖音 9 条：状态 / 内置登录窗 / 登录轮询 / Cookie 登录 / 登出 / 关注 / 收藏 / 稍后看 / 历史）→ **81 命令**；纯 Rust 生成登录二维码矩阵（`domain/qr.rs`，无新增 crate）；凭据存 `bili-cookies.json` / `douyin-cookies.json`（0600）；登录态贯通既有 B 站 / 抖音匿名命令；7 事件 / 12 错误码不变；配套 `DECISIONS.md` §27 |
 | **v1.2 注记** | 2026-12-22 | **ADR-001-C（只加注记，不改字段名 / 不改出参形状，不升 v1.3）**：#29 备注写明「出参不含 `device_code`」；#30 备注写明「入参 `device_code` 字段名沿用 v1.2，值 = #29 的 `user_code`，后端以它查内存 pending flow」——见 `docs/ADR-001-m1-contract-notes.md`。闸门 `tools/test/ipc-contract.test.js` 增补契约面断言（入参键名 / 事件载荷键名 / 映射表 / 信封 / emit 核查） |

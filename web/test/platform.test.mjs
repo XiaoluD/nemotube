@@ -555,3 +555,174 @@ test("mock · yt_history_clear 按平台 scope 清历史（只清指定平台，
   await call("yt_history_clear", {});
   assert.equal((await call("yt_history_list", { limit: 100 })).value.total, 0);
 });
+
+/* ══════════════════════════ 平台账号（v1.8 · P4：B站 / 抖音 登录 + 云列表） ══════════════════════════ */
+
+test("reducer · plat/auth：三平台登录态独立；登出清掉该平台云列表、不碰另一平台", () => {
+  let s = initialState();
+  assert.equal(s.platAuth.bili.logged_in, false);
+  assert.equal(s.platAuth.dy.logged_in, false);
+  s = reducer(s, { type: "plat/auth", platform: "bili", status: { logged_in: true, account: { id: "42", name: "UP", face: "" } } });
+  s = reducer(s, { type: "plat/auth", platform: "dy", status: { logged_in: true, account: { id: "MS4w", name: "抖", face: "", handle: "dy" } } });
+  assert.equal(s.platAuth.bili.logged_in, true);
+  assert.equal(s.platAuth.bili.account.name, "UP");
+  assert.equal(s.platAuth.dy.account.handle, "dy");
+
+  // B 站云列表加载 → 抖音登出不应清它；B 站登出才清
+  s = reducer(s, { type: "plist/start", key: "bili_followings", append: false });
+  s = reducer(s, { type: "plist/ok", append: false, channels: [{ id: "1", name: "A", sign: "" }], page: 1, hasMore: true });
+  assert.equal(s.plist.key, "bili_followings");
+  assert.equal(s.plist.channels.length, 1);
+  s = reducer(s, { type: "plat/auth", platform: "dy", status: { logged_in: false, account: null } });
+  assert.equal(s.plist.key, "bili_followings");
+  s = reducer(s, { type: "plat/auth", platform: "bili", status: { logged_in: false, account: null } });
+  assert.equal(s.plist.key, "");
+  assert.equal(s.plist.channels.length, 0);
+});
+
+test("reducer · plist：start 清旧列表 / append 合并去重；folderName 与 midName 随列表携带；err 收 loading", () => {
+  let s = initialState();
+  s = reducer(s, { type: "plist/start", key: "bili_fav_videos", append: false, folderId: "9", folderName: "学习资料" });
+  assert.equal(s.plist.folderName, "学习资料");
+  assert.equal(s.plist.folderId, "9");
+  assert.equal(s.plist.loading, true);
+  s = reducer(s, { type: "plist/ok", append: false, items: [fv("bili:BV1aaaaaaaaa", { progress: 30 })], page: 1, hasMore: true });
+  assert.equal(s.plist.loaded, true);
+  assert.equal(s.plist.items.length, 1);
+
+  // 追加：同 key 才合并；去重靠 mergeFeed（同 vid 不重复）
+  s = reducer(s, { type: "plist/start", key: "bili_fav_videos", append: true });
+  assert.equal(s.plist.folderName, "学习资料"); // append 保留当前收藏夹上下文
+  assert.equal(s.plist.loadingMore, true);
+  s = reducer(s, { type: "plist/ok", append: true, items: [fv("bili:BV1aaaaaaaaa"), fv("bili:BV1bbbbbbbbb")], page: 2, hasMore: false });
+  assert.deepEqual(s.plist.items.map((x) => x.vid), ["bili:BV1aaaaaaaaa", "bili:BV1bbbbbbbbb"]);
+  assert.equal(s.plist.hasMore, false);
+
+  // 切另一个 key（非 append）→ 清掉旧条目 / 旧上下文
+  s = reducer(s, { type: "plist/start", key: "bili_history", append: false });
+  assert.equal(s.plist.folderName, "");
+  assert.equal(s.plist.key, "bili_history");
+  s = reducer(s, { type: "plist/ok", append: false, items: [], max: 10, viewAt: 20, hasMore: true });
+  assert.equal(s.plist.max, 10);
+  assert.equal(s.plist.viewAt, 20);
+  s = reducer(s, { type: "plist/err", error: { code: "NETWORK" }, append: false });
+  assert.equal(s.plist.loading, false);
+  assert.equal(s.plist.error.code, "NETWORK");
+});
+
+test("mock · B 站账号：扫码三步（waiting → scanned → confirmed）→ 云列表 → 登出回 AUTH_REQUIRED", async () => {
+  await call("yt_bili_logout");
+  assert.equal((await call("yt_bili_auth_status")).value.logged_in, false);
+  assert.equal((await call("yt_bili_followings")).ok, false);
+
+  const qr = await call("yt_bili_qr_generate");
+  assert.equal(qr.ok, true);
+  const { qrcode_key: key, size, cells } = qr.value;
+  assert.ok(key.length > 0);
+  assert.equal(cells.length, size);
+  assert.ok(cells.every((row) => row.length === size && /^[01]+$/.test(row)));
+
+  const p1 = await call("yt_bili_qr_poll", { qrcode_key: key });
+  assert.equal(p1.value.state, "waiting");
+  const p2 = await call("yt_bili_qr_poll", { qrcode_key: key });
+  assert.equal(p2.value.state, "scanned");
+  const p3 = await call("yt_bili_qr_poll", { qrcode_key: key });
+  assert.equal(p3.value.state, "confirmed");
+  assert.ok(p3.value.account.name.length > 0);
+  assert.equal((await call("yt_bili_auth_status")).value.logged_in, true);
+  // 已消费的 key 再轮询 → 失败
+  assert.equal((await call("yt_bili_qr_poll", { qrcode_key: key })).ok, false);
+
+  // 登录后云列表
+  const fw = await call("yt_bili_followings", { pn: 1 });
+  assert.equal(fw.ok, true);
+  assert.ok(fw.value.items.length > 0);
+  assert.equal(fw.value.has_more, false);
+  const folders = await call("yt_bili_fav_folders");
+  assert.ok(folders.value.items.length >= 3);
+  const fid = Number(folders.value.items[0].id);
+  const fv1 = await call("yt_bili_fav_videos", { media_id: fid, page: 1 });
+  assert.equal(fv1.value.items.length, 20);
+  assert.equal(fv1.value.has_more, true);
+  assert.ok(fv1.value.items[0].vid.startsWith("bili:BV"));
+  const fv2 = await call("yt_bili_fav_videos", { media_id: fid, page: 2 });
+  assert.equal(fv2.value.has_more, false);
+  assert.equal((await call("yt_bili_fav_videos", { media_id: 0 })).ok, false);
+
+  const wl = await call("yt_bili_watch_later");
+  assert.ok(wl.value.items.length > 0);
+  assert.ok(wl.value.items.some((x) => typeof x.progress === "number"));
+
+  const h1 = await call("yt_bili_history");
+  assert.equal(h1.value.items.length, 20);
+  assert.equal(h1.value.has_more, true);
+  assert.ok(h1.value.cursor.max > 0 && h1.value.cursor.view_at > 0);
+  assert.ok(typeof h1.value.items[0].watched_at === "number");
+  const h2 = await call("yt_bili_history", { max: h1.value.cursor.max, view_at: h1.value.cursor.view_at });
+  assert.equal(h2.value.has_more, false);
+
+  const sp = await call("yt_bili_user_videos", { mid: Number(fw.value.items[0].id), page: 1 });
+  assert.equal(sp.ok, true);
+  assert.ok(sp.value.items.length > 0);
+  assert.equal((await call("yt_bili_user_videos", { mid: 0 })).ok, false);
+
+  // Cookie 登录：缺 SESSDATA/bili_jct 拒绝；齐全成功
+  const bad = await call("yt_bili_cookie_login", { cookie: "SESSDATA=abc" });
+  assert.equal(bad.ok, false);
+  const good = await call("yt_bili_cookie_login", { cookie: "SESSDATA=abc; bili_jct=xyz; DedeUserID=1" });
+  assert.equal(good.ok, true);
+  assert.equal(good.value.logged_in, true);
+
+  // 登出 → 状态清空、列表回 AUTH_REQUIRED
+  const out = await call("yt_bili_logout");
+  assert.equal(out.value.logged_in, false);
+  assert.equal((await call("yt_bili_watch_later")).error.code, "AUTH_REQUIRED");
+});
+
+test("mock · 抖音账号：内置登录窗轮询 → confirmed → 云列表 → Cookie 登录 → 登出", async () => {
+  await call("yt_dy_logout");
+  assert.equal((await call("yt_dy_auth_status")).value.logged_in, false);
+  assert.equal((await call("yt_dy_following")).ok, false);
+  // 无窗 → closed
+  assert.equal((await call("yt_dy_login_poll")).value.state, "closed");
+
+  const st = await call("yt_dy_web_login_start");
+  assert.deepEqual(st.value, { opened: true });
+  assert.equal((await call("yt_dy_login_poll")).value.state, "waiting");
+  assert.equal((await call("yt_dy_login_poll")).value.state, "waiting");
+  const done = await call("yt_dy_login_poll");
+  assert.equal(done.value.state, "confirmed");
+  assert.ok(done.value.account.handle.length > 0);
+  assert.equal((await call("yt_dy_login_poll")).value.state, "closed");
+
+  assert.equal((await call("yt_dy_auth_status")).value.logged_in, true);
+  const fol = await call("yt_dy_following", { offset: 0 });
+  assert.equal(fol.ok, true);
+  assert.ok(fol.value.items.length > 0);
+  assert.equal(fol.value.has_more, false);
+
+  const col1 = await call("yt_dy_collections", { cursor: 0 });
+  assert.equal(col1.value.items.length, 10);
+  assert.equal(col1.value.has_more, true);
+  assert.ok(col1.value.items[0].vid.startsWith("dy:"));
+  const col2 = await call("yt_dy_collections", { cursor: col1.value.cursor });
+  assert.equal(col2.value.has_more, false);
+
+  const wl = await call("yt_dy_watchlater", { offset: 0 });
+  assert.ok(wl.value.items.length > 0);
+  const hi1 = await call("yt_dy_history", { cursor: 0 });
+  assert.equal(hi1.value.has_more, true);
+  assert.ok(typeof hi1.value.items[0].progress === "number");
+  const hi2 = await call("yt_dy_history", { cursor: hi1.value.cursor });
+  assert.equal(hi2.value.has_more, false);
+
+  // Cookie 登录
+  const bad = await call("yt_dy_cookie_login", { cookie: "ttwid=abc" });
+  assert.equal(bad.ok, false);
+  const good = await call("yt_dy_cookie_login", { cookie: "sessionid=xyz; ttwid=abc" });
+  assert.equal(good.ok, true);
+  assert.equal(good.value.logged_in, true);
+
+  await call("yt_dy_logout");
+  assert.equal((await call("yt_dy_collections")).error.code, "AUTH_REQUIRED");
+});

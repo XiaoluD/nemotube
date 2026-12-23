@@ -1,6 +1,6 @@
 //! NemoTube 后端（Tauri 2 + Rust + `nemo-kernel`(libmpv) + yt-dlp 子进程）。
 //!
-//! - 61 条 `yt_*` 命令（`commands.rs`，IPC.md §2 逐一对应）；7 个 `yt-*` 域事件由 `bridge.rs` / domain 发出；
+//! - 81 条 `yt_*` 命令（`commands.rs`，IPC.md §2 逐一对应）；7 个 `yt-*` 域事件由 `bridge.rs` / domain 发出；
 //! - `setup`：`AppState::init`（建 data_root、加载/补建 4 个 JSON、尝试起 libmpv、起内核事件桥线程）→ `manage`；
 //! - 内核桥事件 `kernel:*` 只在 `bridge.rs` 内部消费，前端永不订阅。
 
@@ -152,7 +152,28 @@ pub fn run() {
             yt_dy_feed,
             yt_dy_related,
             yt_dy_hot,
-            yt_dy_suggest
+            yt_dy_suggest,
+            // L · B 站 / 抖音 账号（v1.8 · P4 · 20）
+            yt_bili_auth_status,
+            yt_bili_qr_generate,
+            yt_bili_qr_poll,
+            yt_bili_cookie_login,
+            yt_bili_logout,
+            yt_bili_followings,
+            yt_bili_fav_folders,
+            yt_bili_fav_videos,
+            yt_bili_watch_later,
+            yt_bili_history,
+            yt_bili_user_videos,
+            yt_dy_auth_status,
+            yt_dy_web_login_start,
+            yt_dy_login_poll,
+            yt_dy_cookie_login,
+            yt_dy_logout,
+            yt_dy_following,
+            yt_dy_collections,
+            yt_dy_watchlater,
+            yt_dy_history
         ])
         .run(tauri::generate_context!())
         .expect("error while running NemoTube");

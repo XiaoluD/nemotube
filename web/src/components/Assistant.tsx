@@ -2,7 +2,7 @@
 //   · 展开态 .rbar（280）：52 头「小助手 + 当前平台 + 折叠键」→ 滚动体三段：
 //       ① 正在播放（迷你播放器卡 .mpc：封面 / 标题 / 进度条 / 时间 / 播放暂停 / 去观看页）
 //       ② 接下来播放（.q-row 队列：优先当前详情的 related，缺省回落到当前平台首页流）
-//       ③ 账号（三平台账号卡 .acc-row：YouTube 真实登录态；B站 / 抖音 匿名，P4 接入登录能力）
+//       ③ 账号（三平台账号卡 .acc-row：YouTube / B站 / 抖音 各自真实登录态，P4 起全部接入）
 //   · 收起态 .rstrip（44）：展开键 / 分隔 / 在播声波（有在播时 .on）/ 队列 / 账号 / 弹性留白 / 设置
 import { Icon, type IconName } from "./Icon";
 import { useStore } from "../store/store";
@@ -38,13 +38,11 @@ export function Assistant() {
   const queue = rel.filter((r) => r.vid !== vid).slice(0, 8);
 
   const ytLogged = auth.logged_in && !!auth.account;
+  const { bili: biliAcc, dy: dyAcc } = state.platAuth;
   const acctOf = (p: Platform): { name: string; sub: string; ok: boolean } => {
-    if (p === "youtube") {
-      return ytLogged && auth.account
-        ? { name: "YouTube", sub: auth.account.name, ok: true }
-        : { name: "YouTube", sub: "未登录 · 点此登录", ok: false };
-    }
-    return { name: PLATFORM_LABEL[p], sub: "匿名浏览 · 登录 P4 接入", ok: false };
+    const acc = p === "youtube" ? (ytLogged ? auth.account : null) : p === "bili" ? (biliAcc.logged_in ? biliAcc.account : null) : dyAcc.logged_in ? dyAcc.account : null;
+    if (acc) return { name: PLATFORM_LABEL[p], sub: acc.name, ok: true };
+    return { name: PLATFORM_LABEL[p], sub: "未登录 · 点此登录", ok: false };
   };
 
   /* ── 收起态：44px 竖条 ── */

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::domain::bili::{fmt_count, fmt_date, normalize_img_url};
 use crate::domain::ytapi::curl_json;
-use crate::domain::{abogus, wbi, NetEnv};
+use crate::domain::{abogus, plat_auth, wbi, NetEnv};
 use crate::error::{codes, AppError};
 use crate::store;
 
@@ -329,23 +329,43 @@ fn ttwid_cookie(core: &dyn NetEnv, proxy: &str) -> String {
 // 签名 GET（a_bogus）
 // ---------------------------------------------------------------------------
 
-fn dy_get(core: &dyn NetEnv, path: &str, extra: &str) -> Result<Value, AppError> {
-    let proxy = core.net_proxy();
-    let cookie = ttwid_cookie(core, &proxy);
-    let fp = gen_verify_fp();
-    let ms = gen_ms_token();
-    let q = build_query(extra, &fp, &ms);
-    let url = build_signed_url(path, &q);
-    let mut headers: Vec<(&str, String)> = vec![
-        ("User-Agent", UA.to_string()),
-        ("Accept", "application/json, text/plain, */*".to_string()),
-        ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
-        ("Referer", REFER.to_string()),
-    ];
-    if !cookie.is_empty() {
-        headers.push(("Cookie", cookie));
+/// 请求上下文：账户 cookie（`douyin-cookies.json`）优先；缺 ttwid 时补访客 ttwid；
+/// `verifyFp` 取 cookie `s_v_web_id`（没有则随机）；`msToken` 取 cookie（没有则随机）。
+fn dy_ctx(core: &dyn NetEnv, proxy: &str) -> (String, String, String) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(v) = plat_auth::load(core, plat_auth::DY_FILE) {
+        for (k, val) in plat_auth::cookies_of(&v) {
+            pairs.push((k, val));
+        }
     }
-    let r = curl_json("GET", &url, &headers, None, &proxy, TIMEOUT)?;
+    let has = |ps: &Vec<(String, String)>, k: &str| ps.iter().any(|(ek, ev)| ek == k && !ev.is_empty());
+    if !has(&pairs, "ttwid") {
+        let t = ttwid_cookie(core, proxy);
+        if let Some((k, v)) = t.split_once('=') {
+            if !k.is_empty() && !v.is_empty() {
+                pairs.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+    let pick = |ps: &Vec<(String, String)>, k: &str| -> String {
+        ps.iter()
+            .find(|(ek, ev)| ek == k && !ev.is_empty())
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let fp = {
+        let f = pick(&pairs, "s_v_web_id");
+        if f.is_empty() { gen_verify_fp() } else { f }
+    };
+    let ms = {
+        let m = pick(&pairs, "msToken");
+        if m.is_empty() { gen_ms_token() } else { m }
+    };
+    (plat_auth::join_pairs(&pairs), fp, ms)
+}
+
+/// 响应收尾：HTTP 200 / 非空 / JSON / `status_code == 0`（2483 → 需登录；8 → 未登录 → AUTH_REQUIRED）。
+fn dy_finish(r: crate::domain::ytapi::HttpResp) -> Result<Value, AppError> {
     if r.status != 200 {
         return Err(net(format!("douyin HTTP {}", r.status)));
     }
@@ -365,9 +385,51 @@ fn dy_get(core: &dyn NetEnv, path: &str, extra: &str) -> Result<Value, AppError>
         if sc == 2483 {
             return Err(net("douyin requires login (status_code=2483)"));
         }
+        if sc == 8 {
+            return Err(AppError::with_detail(codes::AUTH_REQUIRED, "douyin: not logged in"));
+        }
         return Err(net(format!("douyin api status_code={sc}: {msg}")));
     }
     Ok(v)
+}
+
+fn dy_get(core: &dyn NetEnv, path: &str, extra: &str) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let (cookie, fp, ms) = dy_ctx(core, &proxy);
+    let q = build_query(extra, &fp, &ms);
+    let url = build_signed_url(path, &q);
+    let mut headers: Vec<(&str, String)> = vec![
+        ("User-Agent", UA.to_string()),
+        ("Accept", "application/json, text/plain, */*".to_string()),
+        ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
+        ("Referer", REFER.to_string()),
+    ];
+    if !cookie.is_empty() {
+        headers.push(("Cookie", cookie));
+    }
+    let r = curl_json("GET", &url, &headers, None, &proxy, TIMEOUT)?;
+    dy_finish(r)
+}
+
+/// 签名 POST（`a_bogus` 同时签 query 与 body；收藏列表 `aweme/listcollection` 用）。
+fn dy_post(core: &dyn NetEnv, path: &str, extra: &str, body: &str) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let (cookie, fp, ms) = dy_ctx(core, &proxy);
+    let q = build_query(extra, &fp, &ms);
+    let a_bogus = abogus::sign(&q, body, UA, abogus::DEFAULT_BROWSER_INFO);
+    let url = format!("{BASE}{path}?{q}&a_bogus={}", wbi::escape(&a_bogus));
+    let mut headers: Vec<(&str, String)> = vec![
+        ("User-Agent", UA.to_string()),
+        ("Accept", "application/json, text/plain, */*".to_string()),
+        ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
+        ("Referer", REFER.to_string()),
+        ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8".to_string()),
+    ];
+    if !cookie.is_empty() {
+        headers.push(("Cookie", cookie));
+    }
+    let r = curl_json("POST", &url, &headers, Some(body), &proxy, TIMEOUT)?;
+    dy_finish(r)
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,9 +1104,235 @@ pub fn comments_replies(core: &dyn NetEnv, vid: &str, cid: &str, _cursor: Option
     Ok(json!({ "items": [], "cursor": null }))
 }
 
+// ---------------------------------------------------------------------------
+// 账号（§27 P4）：Cookie 登录 · 状态 · 登出 · 关注 · 收藏 · 稍后看 · 历史
+// ---------------------------------------------------------------------------
+
+fn account_path(core: &dyn NetEnv) -> std::path::PathBuf {
+    core.data_root().join(plat_auth::DY_FILE)
+}
+
+/// 是否已登录（本地凭据文件里有 `sessionid` 且带 account 摘要）。
+pub fn logged_in(core: &dyn NetEnv) -> bool {
+    plat_auth::logged_in(core, plat_auth::DY_FILE)
+}
+
+fn require_account(core: &dyn NetEnv) -> Result<Value, AppError> {
+    plat_auth::load(core, plat_auth::DY_FILE)
+        .and_then(|v| v.get("account").cloned())
+        .filter(|a| !a.is_null())
+        .ok_or_else(|| AppError::with_detail(codes::AUTH_REQUIRED, "douyin: not logged in"))
+}
+
+/// `user`（profile/self 或 following 列表条目）→ 统一账号 / 频道摘要。
+fn account_from_user(u: &Value) -> Value {
+    let handle = {
+        let a = u.get("unique_id").and_then(Value::as_str).unwrap_or("").trim();
+        if a.is_empty() {
+            str_or_num(u.get("short_id"))
+        } else {
+            a.to_string()
+        }
+    };
+    let mut avatar = pick_url(u.pointer("/avatar_thumb/url_list"));
+    if avatar.is_empty() {
+        avatar = pick_url(u.pointer("/avatar_medium/url_list"));
+    }
+    json!({
+        "id": u.get("sec_uid").and_then(Value::as_str).unwrap_or("").trim(),
+        "name": u.get("nickname").and_then(Value::as_str).unwrap_or("").trim(),
+        "face": avatar,
+        "sign": u.get("signature").and_then(Value::as_str).unwrap_or("").trim(),
+        "handle": handle,
+        "fans": as_i64_any(u.get("follower_count")),
+        "following": as_i64_any(u.get("following_count")),
+        "works": as_i64_any(u.get("aweme_count")),
+    })
+}
+
+/// `yt_dy_auth_status{}` → `{logged_in, account}`（纯本地读盘）。
+pub fn auth_status(core: &dyn NetEnv) -> Value {
+    plat_auth::status(core, plat_auth::DY_FILE)
+}
+
+/// 拉自己的资料（`user/profile/self`）；未登录 → AUTH_REQUIRED。
+fn profile_self(core: &dyn NetEnv) -> Result<Value, AppError> {
+    let v = dy_get(core, "/aweme/v1/web/user/profile/self/", "&source=channel_pc_web")?;
+    let user = v.get("user").cloned().unwrap_or(Value::Null);
+    let sec = user.get("sec_uid").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if sec.is_empty() {
+        return Err(AppError::with_detail(codes::AUTH_REQUIRED, "douyin: profile self empty"));
+    }
+    Ok(account_from_user(&user))
+}
+
+fn save_dy_account(core: &dyn NetEnv, pairs: &[(String, String)], account: &Value) {
+    let mut m = serde_json::Map::new();
+    for (k, v) in pairs {
+        if !k.is_empty() && !v.is_empty() {
+            m.insert(k.clone(), Value::String(v.clone()));
+        }
+    }
+    let payload = json!({
+        "logged_in": true,
+        "account": account,
+        "cookies": Value::Object(m),
+        "saved_at": now_secs(),
+    });
+    plat_auth::save(core, plat_auth::DY_FILE, &payload);
+}
+
+/// `yt_dy_cookie_login{cookie}` → `{logged_in:true, account}`
+///
+/// 支持 `a=b; c=d` / 多行 / JSON 数组（Cookie-Editor）——必须含 `sessionid`；
+/// 先落盘再校验（`profile/self`），校验失败立刻删文件并回 `AUTH_FAILED`。
+pub fn cookie_login(core: &dyn NetEnv, cookie: &str) -> Result<Value, AppError> {
+    let pairs = plat_auth::parse_cookie_text(cookie);
+    let has = |k: &str| pairs.iter().any(|(ek, ev)| ek == k && !ev.is_empty());
+    if !has("sessionid") && !has("sessionid_ss") {
+        return Err(invalid("cookie must contain sessionid"));
+    }
+    // 先写盘（dy_ctx 读盘取 cookie），校验通过再补 account
+    let mut m = serde_json::Map::new();
+    for (k, v) in &pairs {
+        m.insert(k.clone(), Value::String(v.clone()));
+    }
+    plat_auth::save(core, plat_auth::DY_FILE, &json!({ "logged_in": false, "cookies": Value::Object(m), "saved_at": now_secs() }));
+    match profile_self(core) {
+        Ok(account) => {
+            save_dy_account(core, &pairs, &account);
+            Ok(json!({ "logged_in": true, "account": account }))
+        }
+        Err(e) => {
+            plat_auth::remove(core, plat_auth::DY_FILE);
+            if e.code == codes::AUTH_REQUIRED {
+                Err(AppError::with_detail(codes::AUTH_FAILED, "douyin: cookie rejected"))
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+/// `yt_dy_logout{}` → `{logged_in:false, account:null}`（删本地凭据文件）。
+pub fn logout(core: &dyn NetEnv) -> Value {
+    plat_auth::remove(core, plat_auth::DY_FILE);
+    json!({ "logged_in": false, "account": null })
+}
+
+/// 列表响应里的 aweme 数组 → 入缓存 + FeedVideo 形状（带 `progress` 时附上）。
+fn items_of(core: &dyn NetEnv, v: &Value, key: &str, with_progress: bool) -> Vec<Value> {
+    let raw = v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    cache_remember_list(core, &raw);
+    raw.iter()
+        .filter_map(|a| {
+            let mut it = aweme_to_item(a)?;
+            if with_progress {
+                let dur_ms = as_i64_any(a.pointer("/video/duration"));
+                let dur = if dur_ms > 0 { dur_ms / 1000 } else { 0 };
+                let prog = as_i64_any(a.get("video_progress")) / 1000;
+                if dur > 0 && prog > 0 {
+                    let pct = ((prog.min(dur) as f64 / dur as f64) * 100.0).round() as i64;
+                    it["progress"] = json!(pct.clamp(1, 100));
+                }
+            }
+            Some(it)
+        })
+        .collect()
+}
+
+/// `yt_dy_following{offset?}` → `{items:[{id,name,face,sign,handle,fans}], has_more, offset}`
+pub fn following(core: &dyn NetEnv, offset: i64) -> Result<Value, AppError> {
+    let acc = require_account(core)?;
+    let sec = acc.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if sec.is_empty() {
+        return Err(AppError::with_detail(codes::AUTH_REQUIRED, "douyin: account sec_uid missing"));
+    }
+    let off = offset.max(0);
+    let extra = format!(
+        "user_id=&sec_user_id={}&offset={off}&min_time=0&max_time=0&count=20&source_type=4&gps_access=0&address_book_access=0",
+        wbi::escape(&sec)
+    );
+    let v = dy_get(core, "/aweme/v1/web/user/following/list/", &extra)?;
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = v.get("followings").and_then(Value::as_array) {
+        for u in list {
+            let a = account_from_user(u);
+            if a.get("id").and_then(Value::as_str).unwrap_or("").is_empty() {
+                continue;
+            }
+            items.push(json!({
+                "id": a["id"], "name": a["name"], "face": a["face"], "sign": a["sign"],
+                "handle": a["handle"], "fans": a["fans"],
+            }));
+        }
+    }
+    let has_more = v.get("has_more").map(|x| as_i64_any(Some(x)) != 0).unwrap_or(false) && !items.is_empty();
+    Ok(json!({ "items": items, "has_more": has_more, "offset": off + items.len() as i64 }))
+}
+
+/// `yt_dy_collections{cursor?}` → `{items, has_more, cursor}`（收藏；POST `aweme/listcollection`）
+pub fn collections(core: &dyn NetEnv, cursor: i64) -> Result<Value, AppError> {
+    let c = cursor.max(0);
+    let body = format!("count=10&cursor={c}");
+    let v = dy_post(core, "/aweme/v1/web/aweme/listcollection/", "publish_video_strategy_type=2", &body)?;
+    let items = items_of(core, &v, "aweme_list", false);
+    let next = as_i64_any(v.get("cursor"));
+    let more = as_i64_any(v.get("has_more")) != 0 && !items.is_empty() && next != c;
+    Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 } }))
+}
+
+/// `yt_dy_watchlater{offset?}` → `{items, has_more, offset}`（稍后看）
+pub fn watch_later(core: &dyn NetEnv, offset: i64) -> Result<Value, AppError> {
+    let off = offset.max(0);
+    let extra = format!("offset={off}&list_type=0&operate_type=0");
+    let v = dy_get(core, "/aweme/v1/web/watchlater/list/", &extra)?;
+    let items = items_of(core, &v, "aweme_list", false);
+    let more = as_i64_any(v.get("has_more")) != 0 && !items.is_empty();
+    Ok(json!({ "items": items, "has_more": more, "offset": off + items.len() as i64 }))
+}
+
+/// `yt_dy_history{cursor?}` → `{items, has_more, cursor}`（观看历史，最新在前）
+pub fn history(core: &dyn NetEnv, cursor: i64) -> Result<Value, AppError> {
+    let c = cursor.max(0);
+    let extra = format!("max_cursor={c}&count=20");
+    let v = dy_get(core, "/aweme/v1/web/history/read/", &extra)?;
+    let items = items_of(core, &v, "aweme_list", true);
+    let next = as_i64_any(v.get("max_cursor"));
+    let more = as_i64_any(v.get("has_more")) != 0 && !items.is_empty() && next != c;
+    Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 } }))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_from_user_maps_profile() {
+        let u = json!({
+            "sec_uid": "MS4wLjAB",
+            "nickname": "我",
+            "unique_id": "me_1",
+            "avatar_thumb": { "url_list": ["http://p3.douyinpic.com/a.jpeg"] },
+            "follower_count": 12,
+            "following_count": 3,
+            "aweme_count": 7,
+            "signature": "签名"
+        });
+        let a = account_from_user(&u);
+        assert_eq!(a["id"], "MS4wLjAB");
+        assert_eq!(a["name"], "我");
+        assert_eq!(a["handle"], "me_1");
+        assert_eq!(a["face"], "https://p3.douyinpic.com/a.jpeg");
+        assert_eq!(a["fans"], 12);
+        assert_eq!(a["following"], 3);
+        assert_eq!(a["works"], 7);
+        // unique_id 空 → 回落 short_id；无头像 → 空串
+        let b = account_from_user(&json!({ "sec_uid": "s", "short_id": "123", "avatar_medium": { "url_list": ["https://x/y.jpg"] } }));
+        assert_eq!(b["handle"], "123");
+        assert_eq!(b["face"], "https://x/y.jpg");
+    }
 
     #[test]
     fn vid_and_aweme_id_validation() {

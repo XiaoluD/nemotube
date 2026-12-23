@@ -1,4 +1,4 @@
-//! 61 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
+//! 81 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
 //!
 //! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
 //! **不 throw**：域逻辑全部进 `spawn_blocking`（不阻塞主线程）；**dev（unwind）下 `catch_unwind` 兜底，
@@ -6,7 +6,7 @@
 //! `#[tauri::command(rename_all = "snake_case")]`：前端 `invoke('yt_settings_set', {section, patch})` 用 snake_case 键。
 
 use serde_json::Value;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::bridge;
 use crate::domain;
@@ -696,4 +696,231 @@ pub async fn yt_dy_hot(state: State<'_, AppState>) -> Result<Value, Value> {
 pub async fn yt_dy_suggest(state: State<'_, AppState>, keyword: String) -> Result<Value, Value> {
     let core = state.core.clone();
     run(move || domain::douyin::suggest(&*core, &keyword)).await
+}
+
+// ---------------------------------------------------------------------------
+// L · B 站 / 抖音 账号（v1.8 · P4 · 20 条：扫码 / 内置登录窗 / Cookie / 关注 · 收藏 · 稍后看 · 历史）
+// ---------------------------------------------------------------------------
+
+/// #62 `yt_bili_auth_status{}` → `{logged_in, account}`（纯本地读盘 `bili-cookies.json`）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_auth_status(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::bili::auth_status(&*core))).await
+}
+
+/// #63 `yt_bili_qr_generate{}` → `{qrcode_key, url, size, cells}`（`cells` = 二维码模块矩阵行，'1'/'0'）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_qr_generate(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::bili::qr_generate(&*core)).await
+}
+
+/// #64 `yt_bili_qr_poll{qrcode_key}` → `{state, message, account?}`（waiting / scanned / confirmed / expired）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_qr_poll(state: State<'_, AppState>, qrcode_key: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::bili::qr_poll(&*core, &qrcode_key)).await
+}
+
+/// #65 `yt_bili_cookie_login{cookie}` → `{logged_in, account}`（粘贴 Cookie；必须含 SESSDATA + bili_jct）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_cookie_login(state: State<'_, AppState>, cookie: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::bili::cookie_login(&*core, &cookie)).await
+}
+
+/// #66 `yt_bili_logout{}` → `{logged_in:false, account:null}`（删本地凭据文件）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_logout(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::bili::logout(&*core))).await
+}
+
+/// #67 `yt_bili_followings{pn?}` → `{items, total, has_more, page}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_followings(state: State<'_, AppState>, pn: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let p = as_i64_opt(pn, 1);
+    run(move || domain::bili::followings(&*core, p)).await
+}
+
+/// #68 `yt_bili_fav_folders{}` → `{items:[{id,name,count}]}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_fav_folders(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::bili::fav_folders(&*core)).await
+}
+
+/// #69 `yt_bili_fav_videos{media_id, page?}` → `{items, has_more, page}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_fav_videos(
+    state: State<'_, AppState>,
+    media_id: Option<f64>,
+    page: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let id = as_i64_opt(media_id, 0);
+    let p = as_i64_opt(page, 1);
+    run(move || domain::bili::fav_videos(&*core, id, p)).await
+}
+
+/// #70 `yt_bili_watch_later{}` → `{items}`（稍后观看，带 `progress`）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_watch_later(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::bili::watch_later(&*core)).await
+}
+
+/// #71 `yt_bili_history{max?, view_at?}` → `{items, has_more, cursor:{max, view_at}}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_history(
+    state: State<'_, AppState>,
+    max: Option<f64>,
+    view_at: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let m = as_i64_opt(max, 0);
+    let va = as_i64_opt(view_at, 0);
+    run(move || domain::bili::history(&*core, m, va)).await
+}
+
+/// #72 `yt_bili_user_videos{mid, page?}` → `{items, has_more, page}`（UP 主空间投稿 · 关注频道点进去）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_user_videos(
+    state: State<'_, AppState>,
+    mid: Option<f64>,
+    page: Option<f64>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let m = as_i64_opt(mid, 0);
+    let p = as_i64_opt(page, 1);
+    run(move || domain::bili::user_videos(&*core, m, p)).await
+}
+
+/// #73 `yt_dy_auth_status{}` → `{logged_in, account}`（纯本地读盘 `douyin-cookies.json`）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_auth_status(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::douyin::auth_status(&*core))).await
+}
+
+/// #74 `yt_dy_web_login_start{}` → `{opened:true}`（打开内置登录窗加载 douyin.com；登录后轮询自动取 cookie 并关窗）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_web_login_start(state: State<'_, AppState>) -> Result<Value, Value> {
+    let app = state.core.app.clone();
+    let res = (|| -> Result<Value, AppError> {
+        if let Some(w) = app.get_webview_window("dy-login") {
+            let _ = w.set_focus();
+            return Ok(serde_json::json!({ "opened": true }));
+        }
+        let url: tauri::Url = "https://www.douyin.com/"
+            .parse()
+            .map_err(|_| AppError::with_detail(codes::URL_INVALID, "bad douyin login url"))?;
+        tauri::WebviewWindowBuilder::new(&app, "dy-login", tauri::WebviewUrl::External(url))
+            .title("抖音登录（登录成功自动关闭）")
+            .inner_size(480.0, 820.0)
+            .center()
+            .build()
+            .map_err(|e| AppError::with_detail(codes::NETWORK, format!("login window: {e}")))?;
+        Ok(serde_json::json!({ "opened": true }))
+    })();
+    Ok(match res {
+        Ok(v) => error::ok(v),
+        Err(e) => e.to_value(),
+    })
+}
+
+/// #75 `yt_dy_login_poll{}` → `{state, message, account?}`（waiting / confirmed / closed）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_login_poll(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let app = core.app.clone();
+    let Some(win) = app.get_webview_window("dy-login") else {
+        return Ok(error::ok(serde_json::json!({ "state": "closed", "message": "登录窗口已关闭" })));
+    };
+    let cookies = win.cookies().unwrap_or_default();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for c in cookies {
+        let dom = c.domain().unwrap_or("").to_ascii_lowercase();
+        if !dom.contains("douyin.com") {
+            continue;
+        }
+        let name = c.name().to_string();
+        let val = c.value().to_string();
+        if name.is_empty() || val.is_empty() {
+            continue;
+        }
+        if pairs.iter().any(|(k, _)| *k == name) {
+            continue;
+        }
+        pairs.push((name, val));
+    }
+    let has_session = pairs.iter().any(|(k, _)| k == "sessionid" || k == "sessionid_ss");
+    if !has_session {
+        return Ok(error::ok(serde_json::json!({ "state": "waiting", "message": "请在弹出的窗口中登录抖音" })));
+    }
+    let joined = domain::plat_auth::join_pairs(&pairs);
+    let res = tauri::async_runtime::spawn_blocking(move || domain::douyin::cookie_login(&*core, &joined)).await;
+    match res {
+        Ok(Ok(v)) => {
+            let _ = win.close();
+            Ok(error::ok(serde_json::json!({
+                "state": "confirmed",
+                "message": "登录成功",
+                "account": v.get("account").cloned().unwrap_or(Value::Null),
+            })))
+        }
+        Ok(Err(e)) if e.code == codes::AUTH_REQUIRED || e.code == codes::AUTH_FAILED => {
+            Ok(error::ok(serde_json::json!({ "state": "waiting", "message": "正在确认登录状态…" })))
+        }
+        Ok(Err(e)) => Ok(e.to_value()),
+        Err(e) => Ok(AppError::with_detail(codes::YTDLP_FAIL_UNKNOWN, format!("task join error: {e}")).to_value()),
+    }
+}
+
+/// #76 `yt_dy_cookie_login{cookie}` → `{logged_in, account}`（粘贴 Cookie；必须含 sessionid）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_cookie_login(state: State<'_, AppState>, cookie: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::douyin::cookie_login(&*core, &cookie)).await
+}
+
+/// #77 `yt_dy_logout{}` → `{logged_in:false, account:null}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_logout(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || Ok(domain::douyin::logout(&*core))).await
+}
+
+/// #78 `yt_dy_following{offset?}` → `{items, has_more, offset}`
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_following(state: State<'_, AppState>, offset: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let off = as_i64_opt(offset, 0);
+    run(move || domain::douyin::following(&*core, off)).await
+}
+
+/// #79 `yt_dy_collections{cursor?}` → `{items, has_more, cursor}`（收藏）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_collections(state: State<'_, AppState>, cursor: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let c = as_i64_opt(cursor, 0);
+    run(move || domain::douyin::collections(&*core, c)).await
+}
+
+/// #80 `yt_dy_watchlater{offset?}` → `{items, has_more, offset}`（稍后看）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_watchlater(state: State<'_, AppState>, offset: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let off = as_i64_opt(offset, 0);
+    run(move || domain::douyin::watch_later(&*core, off)).await
+}
+
+/// #81 `yt_dy_history{cursor?}` → `{items, has_more, cursor}`（观看历史）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_history(state: State<'_, AppState>, cursor: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let c = as_i64_opt(cursor, 0);
+    run(move || domain::douyin::history(&*core, c)).await
 }

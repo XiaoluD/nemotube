@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::domain::ytapi::curl_json;
 use crate::domain::wbi;
+use crate::domain::{plat_auth, qr};
 use crate::domain::NetEnv;
 use crate::error::{codes, AppError};
 use crate::store;
@@ -632,7 +633,7 @@ fn search_item(raw: &Value) -> Option<Value> {
 pub fn recommend(core: &dyn NetEnv, fresh_idx: i64) -> Result<Value, AppError> {
     let idx = fresh_idx.max(1);
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let params: Vec<(String, String)> = vec![
         ("version".into(), "1".into()),
         ("feed_version".into(), "V8".into()),
@@ -658,7 +659,7 @@ pub fn recommend(core: &dyn NetEnv, fresh_idx: i64) -> Result<Value, AppError> {
 pub fn popular(core: &dyn NetEnv, page: i64) -> Result<Value, AppError> {
     let p = page.max(1);
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let params: Vec<(String, String)> = vec![("pn".into(), p.to_string()), ("ps".into(), "20".into())];
     let data = api_get(core, &proxy, "/x/web-interface/popular", &params, false, REFER, &cookie)?;
     let mut items: Vec<Value> = Vec::new();
@@ -677,7 +678,7 @@ pub fn popular(core: &dyn NetEnv, page: i64) -> Result<Value, AppError> {
 /// `yt_bili_ranking{rid}` → `{items}`（排行；rid=0 全站）。
 pub fn ranking(core: &dyn NetEnv, rid: i64) -> Result<Value, AppError> {
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let params: Vec<(String, String)> = vec![
         ("rid".into(), rid.max(0).to_string()),
         ("type".into(), "all".into()),
@@ -702,7 +703,7 @@ pub fn search(core: &dyn NetEnv, keyword: &str, page: i64, order: &str) -> Resul
         return Ok(json!({ "items": [], "has_more": false, "page": p }));
     }
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let order_clean = match order.trim() {
         "click" | "pubdate" | "totalrank" | "dm" | "stow" | "scores" => order.trim(),
         _ => "",
@@ -751,7 +752,7 @@ pub fn view_data(core: &dyn NetEnv, bvid: &str) -> Result<Value, AppError> {
         return Err(invalid("bvid must be 12 chars starting with BV"));
     }
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let params: Vec<(String, String)> = vec![("bvid".into(), bvid.to_string())];
     api_get(
         core,
@@ -909,7 +910,7 @@ pub fn stream_info(core: &dyn NetEnv, bvid: &str, cid: i64, height: i64) -> Resu
         return Err(invalid("cid must be positive"));
     }
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let qn = height_to_qn(height);
     let params: Vec<(String, String)> = vec![
         ("bvid".into(), bvid.to_string()),
@@ -995,7 +996,7 @@ pub fn bvid_by_aid(core: &dyn NetEnv, aid: i64) -> Result<String, AppError> {
         return Err(invalid("aid must be positive"));
     }
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let data = api_get(
         core,
         &proxy,
@@ -1016,7 +1017,7 @@ pub fn detail(core: &dyn NetEnv, bvid: &str) -> Result<Value, AppError> {
     let bvid = bvid_any(bvid).ok_or_else(|| invalid("bvid must be 12 chars starting with BV (bare or bili: prefixed)"))?;
     let view = view_data(core, bvid)?;
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let aid = as_i64_any(view.get("aid"));
     remember_aid(bvid, aid);
     let mut cid = as_i64_any(view.get("cid"));
@@ -1157,7 +1158,7 @@ pub fn comments_list(core: &dyn NetEnv, vid: &str, cursor: Option<&str>, sort: O
         ("web_location".into(), "1315875".into()),
     ];
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let data = api_get(core, &proxy, "/x/v2/reply/wbi/main", &params, true, REFER, &cookie)?;
     let cur = data.get("cursor").cloned().unwrap_or(Value::Null);
     let all_count = as_i64_any(cur.get("all_count"));
@@ -1222,7 +1223,7 @@ pub fn comments_replies(core: &dyn NetEnv, vid: &str, cid: &str, cursor: Option<
         ("ps".into(), "20".into()),
     ];
     let proxy = core.net_proxy();
-    let cookie = device_cookie(core, &proxy);
+    let cookie = auth_cookie(core, &proxy);
     let data = api_get(core, &proxy, "/x/v2/reply/reply", &params, false, REFER, &cookie)?;
     let mut items: Vec<Value> = Vec::new();
     if let Some(arr) = data.get("replies").and_then(Value::as_array) {
@@ -1242,9 +1243,608 @@ pub fn comments_replies(core: &dyn NetEnv, vid: &str, cid: &str, cursor: Option<
     }))
 }
 
+// ---------------------------------------------------------------------------
+// 账号（§27 P4）：扫码 / Cookie 登录 · 关注 · 收藏夹 · 稍后看 · 历史 · 空间视频
+// ---------------------------------------------------------------------------
+
+const PASSPORT: &str = "https://passport.bilibili.com";
+
+/// 设备 cookie（`buvid3/4`）+ 登录 cookie（`bili-cookies.json`）合并；同名以登录 cookie 为准。
+fn auth_cookie(core: &dyn NetEnv, proxy: &str) -> String {
+    let dev = device_cookie(core, proxy);
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for seg in dev.split(';') {
+        if let Some((k, v)) = seg.trim().split_once('=') {
+            if !k.is_empty() && !v.is_empty() {
+                pairs.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+    if let Some(v) = plat_auth::load(core, plat_auth::BILI_FILE) {
+        for (k, val) in plat_auth::cookies_of(&v) {
+            if let Some(slot) = pairs.iter_mut().find(|(ek, _)| *ek == k) {
+                slot.1 = val;
+            } else {
+                pairs.push((k, val));
+            }
+        }
+    }
+    plat_auth::join_pairs(&pairs)
+}
+
+/// B 站「未登录 / 登录失效」错误码（nav 或账号域接口回 -101）→ `AUTH_REQUIRED`。
+fn map_auth(e: AppError) -> AppError {
+    let d = e.detail.as_deref().unwrap_or("");
+    if d.contains("code=-101") || d.contains("code=-111") {
+        AppError::with_detail(codes::AUTH_REQUIRED, "bilibili: not logged in")
+    } else {
+        e
+    }
+}
+
+fn require_account(core: &dyn NetEnv) -> Result<Value, AppError> {
+    plat_auth::load(core, plat_auth::BILI_FILE)
+        .and_then(|v| v.get("account").cloned())
+        .filter(|a| !a.is_null())
+        .ok_or_else(|| AppError::with_detail(codes::AUTH_REQUIRED, "bilibili: not logged in"))
+}
+
+fn require_mid(core: &dyn NetEnv) -> Result<String, AppError> {
+    let acc = require_account(core)?;
+    let id = acc.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if id.is_empty() || id == "0" {
+        return Err(AppError::with_detail(codes::AUTH_REQUIRED, "bilibili: account id missing"));
+    }
+    Ok(id)
+}
+
+/// 带响应头的 GET（`curl -i`）：返回 `(状态码, 所有 set-cookie 行, body)`。
+/// 只在「需要拿 Set-Cookie」的登录流程用；普通接口仍走 [`raw_get`]（走 [`ytapi::curl_json`]）。
+fn raw_get_i(proxy: &str, url: &str, referer: &str, cookie: &str) -> Result<(u16, Vec<String>, String), AppError> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.arg("-sS")
+        .arg("-i")
+        .arg("-X")
+        .arg("GET")
+        .arg("--max-time")
+        .arg(TIMEOUT.as_secs().max(1).to_string())
+        .arg("--connect-timeout")
+        .arg("8");
+    let p = proxy.trim();
+    if !p.is_empty() {
+        cmd.arg("--proxy").arg(p);
+    }
+    cmd.arg("-H").arg(format!("User-Agent: {UA}"))
+        .arg("-H")
+        .arg("Accept: application/json, text/plain, */*")
+        .arg("-H")
+        .arg("Accept-Language: zh-CN,zh;q=0.9,en;q=0.8");
+    if !referer.is_empty() {
+        cmd.arg("-H").arg(format!("Referer: {referer}"));
+    }
+    if !cookie.is_empty() {
+        cmd.arg("-H").arg(format!("Cookie: {cookie}"));
+    }
+    cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = cmd.output().map_err(|e| net(format!("curl spawn failed: {e}")))?;
+    if !out.status.success() {
+        let code = out.status.code().unwrap_or(-1);
+        if (code == 5 || code == 7) && !p.is_empty() {
+            return Err(AppError::with_detail(codes::PROXY_UNREACHABLE, format!("curl exit {code}")));
+        }
+        return Err(net(format!("curl exit {code}")));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    // 取最后一个响应头块（走代理时前面还有 `HTTP/1.1 200 Connection Established`）
+    let (head, body) = match text.rfind("\r\n\r\n") {
+        Some(i) => (&text[..i], &text[i + 4..]),
+        None => match text.find("\n\n") {
+            Some(i) => (&text[..i], &text[i + 2..]),
+            None => (text.as_str(), ""),
+        },
+    };
+    let status = head
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("HTTP/"))
+        .and_then(|r| r.trim().split_whitespace().next())
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    let mut set_cookie: Vec<String> = Vec::new();
+    for l in head.lines() {
+        let l = l.trim();
+        if l.len() > 11 && l[..11].eq_ignore_ascii_case("set-cookie:") {
+            set_cookie.push(l[11..].trim().to_string());
+        }
+    }
+    Ok((status, set_cookie, body.to_string()))
+}
+
+/// 登录成功后的凭证提取：优先 Set-Cookie 头，缺失项再从回调 URL 查询串补（单次 URL 解码）。
+pub fn extract_login_cookies(set_cookie: &[String], data_url: &str) -> Vec<(String, String)> {
+    fn wanted(k: &str) -> bool {
+        matches!(
+            k,
+            "SESSDATA" | "bili_jct" | "DedeUserID" | "DedeUserID__ckMd5" | "sid" | "b_nut" | "ac_time_value" | "refresh_token"
+        )
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in set_cookie {
+        let first = line.split(';').next().unwrap_or("");
+        let Some((k, v)) = first.split_once('=') else { continue };
+        let k = k.trim();
+        let v = v.trim().trim_matches('"');
+        if wanted(k) && !v.is_empty() && !out.iter().any(|(ek, _)| ek == k) {
+            out.push((k.to_string(), v.to_string()));
+        }
+    }
+    for (k, v) in plat_auth::parse_query(data_url) {
+        if wanted(&k) && !v.is_empty() && !out.iter().any(|(ek, _)| ek == &k) {
+            out.push((k, v));
+        }
+    }
+    out
+}
+
+/// 用给定 cookie 调 nav：登录有效 → `Some(account)`；无效 → `None`。
+fn fetch_nav_account(proxy: &str, cookie: &str) -> Result<Option<Value>, AppError> {
+    let (st, body) = raw_get(proxy, &format!("{BASE}/x/web-interface/nav"), REFER, cookie)?;
+    if st != 200 {
+        return Err(net(format!("bilibili nav HTTP {st}")));
+    }
+    let v: Value = serde_json::from_str(body.trim()).map_err(|_| net("bilibili nav: invalid json"))?;
+    let d = v.get("data").cloned().unwrap_or(Value::Null);
+    let is_login = d.get("isLogin").and_then(Value::as_bool).unwrap_or(false);
+    let mid = as_i64_any(d.get("mid"));
+    if !is_login || mid <= 0 {
+        return Ok(None);
+    }
+    let vip_status = as_i64_any(d.get("vipStatus"));
+    let vip_type = as_i64_any(d.get("vipType"));
+    let vip_label = {
+        let a = str_at(&d, "/vip_label/text").trim();
+        if a.is_empty() {
+            str_at(&d, "/vip/label/text").trim().to_string()
+        } else {
+            a.to_string()
+        }
+    };
+    Ok(Some(json!({
+        "id": mid.to_string(),
+        "name": str_at(&d, "/uname").trim(),
+        "face": normalize_img_url(str_at(&d, "/face")),
+        "level": as_i64_any(d.pointer("/level_info/current_level")),
+        "vip_label": vip_label,
+        "vip_status": vip_status,
+        "vip_type": vip_type,
+    })))
+}
+
+fn save_bili_account(core: &dyn NetEnv, pairs: &[(String, String)], account: &Value, refresh_token: &str) {
+    let mut m = serde_json::Map::new();
+    for (k, v) in pairs {
+        m.insert(k.clone(), Value::String(v.clone()));
+    }
+    let payload = json!({
+        "logged_in": true,
+        "account": account,
+        "cookies": Value::Object(m),
+        "refresh_token": refresh_token,
+        "saved_at": now_secs(),
+    });
+    plat_auth::save(core, plat_auth::BILI_FILE, &payload);
+}
+
+/// `yt_bili_auth_status{}` → `{logged_in, account}`（纯本地读盘，不触网）。
+pub fn auth_status(core: &dyn NetEnv) -> Value {
+    plat_auth::status(core, plat_auth::BILI_FILE)
+}
+
+/// `yt_bili_qr_generate{}` → `{qrcode_key, url, size, cells}`（`cells` = QR 模块矩阵行，'1'/'0'）。
+pub fn qr_generate(core: &dyn NetEnv) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let url = format!(
+        "{PASSPORT}/x/passport-login/web/qrcode/generate?source=main-fe-header&go_url={}",
+        wbi::escape("https://www.bilibili.com/")
+    );
+    let (st, body) = raw_get(&proxy, &url, REFER, &cookie)?;
+    if !(200..300).contains(&st) {
+        return Err(net(format!("bilibili passport HTTP {st}")));
+    }
+    let v: Value = serde_json::from_str(body.trim()).map_err(|_| net("bilibili passport: invalid json"))?;
+    let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    let msg = v.get("message").and_then(Value::as_str).unwrap_or("");
+    if code != 0 {
+        return Err(api_err(code, msg));
+    }
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let qr_url = data.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let key = data.get("qrcode_key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if qr_url.is_empty() || key.is_empty() {
+        return Err(net("bilibili qr: empty url / key"));
+    }
+    let cells: Vec<String> = match qr::encode_matrix(&qr_url) {
+        Some(m) => m.iter().map(|row| row.iter().map(|b| if *b == 1 { '1' } else { '0' }).collect()).collect(),
+        None => Vec::new(),
+    };
+    Ok(json!({
+        "qrcode_key": key,
+        "url": qr_url,
+        "size": cells.len(),
+        "cells": cells,
+    }))
+}
+
+/// `yt_bili_qr_poll{qrcode_key}` → `{state, message, account?}`；state ∈ waiting / scanned / confirmed / expired。
+pub fn qr_poll(core: &dyn NetEnv, qrcode_key: &str) -> Result<Value, AppError> {
+    let key = qrcode_key.trim();
+    if key.is_empty() {
+        return Err(invalid("qrcode_key is empty"));
+    }
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let url = format!(
+        "{PASSPORT}/x/passport-login/web/qrcode/poll?qrcode_key={}&source=main-fe-header",
+        wbi::escape(key)
+    );
+    let (st, set_cookie, body) = raw_get_i(&proxy, &url, REFER, &cookie)?;
+    if !(200..300).contains(&st) {
+        return Err(net(format!("bilibili passport HTTP {st}")));
+    }
+    let v: Value = serde_json::from_str(body.trim()).map_err(|_| net("bilibili passport: invalid json"))?;
+    let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    let msg = v.get("message").and_then(Value::as_str).unwrap_or("");
+    if code != 0 {
+        return Err(api_err(code, msg));
+    }
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let sc = data.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    match sc {
+        0 => {
+            let data_url = data.get("url").and_then(Value::as_str).unwrap_or("");
+            let pairs = extract_login_cookies(&set_cookie, data_url);
+            let has = |k: &str| pairs.iter().any(|(ek, ev)| ek == k && !ev.is_empty());
+            if !has("SESSDATA") || !has("bili_jct") {
+                return Err(net("bilibili login: SESSDATA / bili_jct missing"));
+            }
+            let ck = plat_auth::join_pairs(&pairs);
+            let account = fetch_nav_account(&proxy, &ck)?
+                .ok_or_else(|| AppError::with_detail(codes::AUTH_FAILED, "bilibili: nav rejected new credentials"))?;
+            let refresh_token = data.get("refresh_token").and_then(Value::as_str).unwrap_or("");
+            save_bili_account(core, &pairs, &account, refresh_token);
+            Ok(json!({ "state": "confirmed", "message": "登录成功", "account": account }))
+        }
+        86101 => Ok(json!({ "state": "waiting", "message": "请使用哔哩哔哩 App 扫码登录" })),
+        86090 => Ok(json!({ "state": "scanned", "message": "已扫码，请在手机上点击确认" })),
+        86038 => Ok(json!({ "state": "expired", "message": "二维码已过期，请点击刷新" })),
+        other => {
+            let m = data.get("message").and_then(Value::as_str).unwrap_or("").trim();
+            let text = if m.is_empty() { format!("扫码状态 {other}") } else { m.to_string() };
+            Ok(json!({ "state": "waiting", "message": text }))
+        }
+    }
+}
+
+/// `yt_bili_cookie_login{cookie}` → `{account}`（支持 `a=b; c=d` / 多行 / JSON 数组 / 带 `Cookie:` 前缀）。
+pub fn cookie_login(core: &dyn NetEnv, cookie: &str) -> Result<Value, AppError> {
+    let pairs = plat_auth::parse_cookie_text(cookie);
+    let has = |k: &str| pairs.iter().any(|(ek, ev)| ek == k && !ev.is_empty());
+    if !has("SESSDATA") || !has("bili_jct") {
+        return Err(invalid("cookie must contain SESSDATA and bili_jct"));
+    }
+    let proxy = core.net_proxy();
+    let ck = plat_auth::join_pairs(&pairs);
+    let account = fetch_nav_account(&proxy, &ck)?
+        .ok_or_else(|| AppError::with_detail(codes::AUTH_FAILED, "bilibili: cookie rejected by nav"))?;
+    save_bili_account(core, &pairs, &account, "");
+    Ok(json!({ "account": account, "logged_in": true }))
+}
+
+/// `yt_bili_logout{}` → `{logged_in:false, account:null}`（删本地凭据文件）。
+pub fn logout(core: &dyn NetEnv) -> Value {
+    plat_auth::remove(core, plat_auth::BILI_FILE);
+    json!({ "logged_in": false, "account": null })
+}
+
+/// 关注列表（`yt_bili_followings{pn?}`）→ `{items:[{id,name,face,sign}], total, has_more, page}`。
+pub fn followings(core: &dyn NetEnv, pn: i64) -> Result<Value, AppError> {
+    let mid = require_mid(core)?;
+    let p = pn.max(1);
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let params: Vec<(String, String)> = vec![
+        ("vmid".into(), mid),
+        ("pn".into(), p.to_string()),
+        ("ps".into(), "50".into()),
+        ("order".into(), "desc".into()),
+        ("order_type".into(), "attention".into()),
+    ];
+    let data = signed_get(core, "/x/relation/followings", &params, REFER, &cookie).map_err(map_auth)?;
+    let total = as_i64_any(data.get("total"));
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = data.get("list").and_then(Value::as_array) {
+        for raw in list {
+            let m = as_i64_any(raw.get("mid"));
+            if m <= 0 {
+                continue;
+            }
+            items.push(json!({
+                "id": m.to_string(),
+                "name": str_at(raw, "/uname").trim(),
+                "face": normalize_img_url(str_at(raw, "/face")),
+                "sign": str_at(raw, "/sign").trim(),
+            }));
+        }
+    }
+    let has_more = !items.is_empty() && (p * items.len() as i64) < total;
+    Ok(json!({ "items": items, "total": total, "has_more": has_more, "page": p }))
+}
+
+/// 收藏夹列表（`yt_bili_fav_folders{}`）→ `{items:[{id,name,count}]}`。
+pub fn fav_folders(core: &dyn NetEnv) -> Result<Value, AppError> {
+    let mid = require_mid(core)?;
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let params: Vec<(String, String)> = vec![
+        ("up_mid".into(), mid),
+        ("platform".into(), "web".into()),
+        ("web_location".into(), "333.1387".into()),
+    ];
+    let data = unsigned_get(core, "/x/v3/fav/folder/created/list-all", &params, REFER, &cookie).map_err(map_auth)?;
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = data.get("list").and_then(Value::as_array) {
+        for raw in list {
+            let id = as_i64_any(raw.get("id"));
+            if id <= 0 {
+                continue;
+            }
+            items.push(json!({
+                "id": id.to_string(),
+                "name": str_at(raw, "/title").trim(),
+                "count": as_i64_any(raw.get("media_count")),
+            }));
+        }
+    }
+    Ok(json!({ "items": items }))
+}
+
+/// 收藏夹里的视频（`yt_bili_fav_videos{media_id, page?}`）→ `{items, has_more, page}`。
+pub fn fav_videos(core: &dyn NetEnv, media_id: i64, page: i64) -> Result<Value, AppError> {
+    if media_id <= 0 {
+        return Err(invalid("media_id is required"));
+    }
+    let p = page.max(1);
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let params: Vec<(String, String)> = vec![
+        ("media_id".into(), media_id.to_string()),
+        ("pn".into(), p.to_string()),
+        ("ps".into(), "20".into()),
+        ("platform".into(), "web".into()),
+        ("order".into(), "mtime".into()),
+        ("type".into(), "0".into()),
+        ("tid".into(), "0".into()),
+    ];
+    let data = unsigned_get(core, "/x/v3/fav/resource/list", &params, REFER, &cookie).map_err(map_auth)?;
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = data.get("medias").and_then(Value::as_array) {
+        for m in list {
+            if let Some(it) = fav_media_item(m) {
+                items.push(it);
+            }
+        }
+    }
+    let more_flag = match data.get("has_more") {
+        Some(Value::Bool(b)) => *b,
+        Some(other) => as_i64_any(Some(other)) != 0,
+        None => false,
+    };
+    let has_more = more_flag && !items.is_empty();
+    Ok(json!({ "items": items, "has_more": has_more, "page": p }))
+}
+
+/// 收藏夹条目（`medias[]`）→ FeedVideo 形状；已失效视频返回 None。
+fn fav_media_item(m: &Value) -> Option<Value> {
+    let bvid = {
+        let a = str_at(m, "/bvid");
+        if a.is_empty() {
+            str_at(m, "/bv_id")
+        } else {
+            a
+        }
+    };
+    if !is_bvid(bvid) || as_i64_any(m.get("attr")) != 0 {
+        return None;
+    }
+    let title = clean_html_text(str_at(m, "/title"));
+    if title.is_empty() || title == "已失效视频" {
+        return None;
+    }
+    let play = as_i64_any(m.pointer("/cnt_info/play"));
+    let pubtime = as_i64_any(m.get("pubtime"));
+    let um = as_i64_any(m.pointer("/upper/mid"));
+    let upper_id = if um > 0 { um.to_string() } else { String::new() };
+    Some(json!({
+        "vid": prefixed(bvid),
+        "title": title,
+        "channel": str_at(m, "/upper/name").trim(),
+        "channel_id": upper_id,
+        "dur": as_i64_any(m.get("duration")),
+        "live": false,
+        "views_text": if play > 0 { format!("{} 播放", fmt_count(play)) } else { String::new() },
+        "published_text": fmt_date(pubtime),
+        "badge": "",
+        "thumb": normalize_img_url(str_at(m, "/cover")),
+    }))
+}
+
+/// 给 FeedVideo 形状补 `progress`（百分比 1–100）；`dur`/`progress`（秒）任一为 0 则不加。
+fn attach_progress(it: &mut Value, dur: i64, prog: i64) {
+    if dur > 0 && prog > 0 {
+        let pct = ((prog.min(dur) as f64 / dur as f64) * 100.0).round() as i64;
+        it["progress"] = json!(pct.clamp(1, 100));
+    }
+}
+
+/// 稍后观看（`yt_bili_watch_later{}`）→ `{items}`（带 `progress`）。
+pub fn watch_later(core: &dyn NetEnv) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let data = unsigned_get(core, "/x/v2/history/toview", &[], REFER, &cookie).map_err(map_auth)?;
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = data.get("list").and_then(Value::as_array) {
+        for raw in list {
+            if let Some(mut it) = raw_video_item(raw) {
+                attach_progress(&mut it, as_i64_any(raw.get("duration")), as_i64_any(raw.get("progress")));
+                items.push(it);
+            }
+        }
+    }
+    Ok(json!({ "items": items }))
+}
+
+/// 观看历史（`yt_bili_history{max?, view_at?}`）→ `{items, has_more, cursor:{max, view_at}}`
+/// 每条额外带 `watched_at`（UTC 秒）与 `progress`；条目带 `history.bvid`（PG 番剧无 bvid 跳过）。
+pub fn history(core: &dyn NetEnv, max: i64, view_at: i64) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let mut params: Vec<(String, String)> = vec![("ps".into(), "20".into()), ("business".into(), "archive".into())];
+    if max > 0 {
+        params.push(("max".into(), max.to_string()));
+    }
+    if view_at > 0 {
+        params.push(("view_at".into(), view_at.to_string()));
+    }
+    let data = signed_get(core, "/x/web-interface/history/cursor", &params, REFER, &cookie).map_err(map_auth)?;
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = data.get("list").and_then(Value::as_array) {
+        for raw in list {
+            let bvid = str_at(raw, "/history/bvid");
+            if !is_bvid(bvid) {
+                continue;
+            }
+            let title = {
+                let a = clean_html_text(str_at(raw, "/title"));
+                if a.is_empty() { clean_html_text(str_at(raw, "/show_title")) } else { a }
+            };
+            if title.is_empty() {
+                continue;
+            }
+            let dur = as_i64_any(raw.get("duration"));
+            let prog = as_i64_any(raw.get("progress"));
+            let at = as_i64_any(raw.get("view_at"));
+            let am = as_i64_any(raw.get("author_mid"));
+            let author_id = if am > 0 { am.to_string() } else { String::new() };
+            let seen_at = json!(at);
+            let mut it = json!({
+                "vid": prefixed(bvid),
+                "title": title,
+                "channel": str_at(raw, "/author_name").trim(),
+                "channel_id": author_id,
+                "dur": dur,
+                "live": false,
+                "views_text": String::new(),
+                "published_text": fmt_date(at),
+                "badge": "",
+                "thumb": normalize_img_url(str_at(raw, "/cover")),
+                "watched_at": seen_at,
+            });
+            attach_progress(&mut it, dur, prog);
+            items.push(it);
+        }
+    }
+    let c = data.get("cursor").cloned().unwrap_or(Value::Null);
+    let next_max = as_i64_any(c.get("max"));
+    let next_va = as_i64_any(c.get("view_at"));
+    let has_more = !items.is_empty() && next_max > 0 && next_va > 0;
+    Ok(json!({
+        "items": items,
+        "has_more": has_more,
+        "cursor": { "max": if has_more { next_max } else { 0 }, "view_at": if has_more { next_va } else { 0 } },
+    }))
+}
+
+/// 空间投稿（`yt_bili_user_videos{mid, page?}`）→ `{items, has_more, page}`（关注频道点进去的视频清单）。
+pub fn user_videos(core: &dyn NetEnv, mid: i64, page: i64) -> Result<Value, AppError> {
+    if mid <= 0 {
+        return Err(invalid("mid is required"));
+    }
+    let p = page.max(1);
+    let proxy = core.net_proxy();
+    let cookie = auth_cookie(core, &proxy);
+    let params: Vec<(String, String)> = vec![
+        ("mid".into(), mid.to_string()),
+        ("ps".into(), "30".into()),
+        ("pn".into(), p.to_string()),
+        ("order".into(), "pubdate".into()),
+        ("platform".into(), "web".into()),
+        ("web_location".into(), "1550101".into()),
+    ];
+    let refer = format!("https://space.bilibili.com/{mid}/video");
+    let data = signed_get(core, "/x/space/wbi/arc/search", &params, &refer, &cookie).map_err(map_auth)?;
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(list) = data.pointer("/list/vlist").and_then(Value::as_array) {
+        for raw in list {
+            let bvid = str_at(raw, "/bvid");
+            if !is_bvid(bvid) {
+                continue;
+            }
+            let title = clean_html_text(str_at(raw, "/title"));
+            if title.is_empty() {
+                continue;
+            }
+            let play = as_i64_any(raw.get("play"));
+            let length = match raw.get("length") {
+                Some(Value::String(s)) => parse_clock_duration(s),
+                other => as_i64_any(other),
+            };
+            items.push(json!({
+                "vid": prefixed(bvid),
+                "title": title,
+                "channel": str_at(raw, "/author").trim(),
+                "channel_id": mid.to_string(),
+                "dur": length,
+                "live": false,
+                "views_text": if play > 0 { format!("{} 播放", fmt_count(play)) } else { String::new() },
+                "published_text": fmt_date(as_i64_any(raw.get("created"))),
+                "badge": "",
+                "thumb": normalize_img_url(str_at(raw, "/pic")),
+            }));
+        }
+    }
+    let count = as_i64_any(data.pointer("/page/count"));
+    let has_more = !items.is_empty() && (count <= 0 || p * 30 < count);
+    Ok(json!({ "items": items, "has_more": has_more, "page": p }))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_cookie_extract_prefers_set_cookie_then_url() {
+        let sc = vec![
+            "SESSDATA=abc%2C1%2Cxyz; Path=/; Domain=.bilibili.com; HttpOnly".to_string(),
+            "bili_jct=kt; Path=/".to_string(),
+            "buvid3=ignored; Path=/".to_string(),
+        ];
+        let url = "https://www.bilibili.com/h5/account-h5/auth/scan-web?qrcode_key=k&DedeUserID=42&DedeUserID__ckMd5=md5&SESSDATA=SHOULD_NOT_WIN&gourl=https%3A%2F%2Fwww.bilibili.com%2F";
+        let pairs = extract_login_cookies(&sc, url);
+        let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
+        assert_eq!(map.get("SESSDATA").map(String::as_str), Some("abc%2C1%2Cxyz"));
+        assert_eq!(map.get("bili_jct").map(String::as_str), Some("kt"));
+        assert_eq!(map.get("DedeUserID").map(String::as_str), Some("42"));
+        assert_eq!(map.get("DedeUserID__ckMd5").map(String::as_str), Some("md5"));
+        assert!(!map.contains_key("buvid3"));
+        assert!(!map.contains_key("gourl"));
+        // 只有 URL（无 Set-Cookie 头）也能拿到凭证
+        let only_url = extract_login_cookies(&[], url);
+        let m2: std::collections::HashMap<_, _> = only_url.into_iter().collect();
+        assert_eq!(m2.get("SESSDATA").map(String::as_str), Some("SHOULD_NOT_WIN"));
+    }
 
     #[test]
     fn bvid_validation() {

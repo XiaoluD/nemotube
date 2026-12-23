@@ -1219,3 +1219,17 @@ body.col-resizing {
   cursor: col-resize;
   user-select: none;
 }
+
+/* ListCol 平台云列表（P4）：加载更多 + 不可点频道行保持常显 */
+.lmore {
+  align-self: center;
+  flex: none;
+  margin: 4px 0;
+}
+.litem:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.litem:disabled:hover {
+  background: transparent;
+}

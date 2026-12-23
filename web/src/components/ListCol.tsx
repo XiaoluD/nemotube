@@ -1,6 +1,8 @@
 // ListCol：四栏壳第二栏 —— 小丑鱼式 list 清单（§25 / §26 拍板）
 //   · 左轨点什么，这一栏就换成什么清单：首页/搜索 → 继续观看；订阅 → 频道清单；历史 → 历史清单；
 //     收藏 → 收藏清单；稍后看 → 稍后看清单；频道页 → 该频道视频清单
+//   · 平台已登录（B站 / 抖音 · P4）：订阅 = 关注清单（B站点 UP 主 → 空间投稿）、收藏 = 收藏夹 → 夹内视频、
+//     稍后看 / 历史 = 账号云列表（state.plist，actions.platListEnsure 拉取）；未登录保留本机 / 匿名提示
 //   · 列结构照小丑鱼频道栏四段式：52 头（标题 + 计数 + 按钮）→ 36 搜索（本地筛选）→ 列表（分组吸顶视觉：3px 品牌短条 + 12/700 + 条数）→ 36 页脚
 //   · 行配方三种（§26 拍板）：频道行（40 头像 + 名 + meta + 星标 / Live 角标）/ 视频行（64×36 封 + 两行标题 + meta + 2px 进度/声波）/ 抖音竖封行（48×64，P3 起用）
 //   · 列宽由 App 持有（220–460 可拖，默认 300，双击复位）；本组件只画拖动柄
@@ -10,9 +12,9 @@ import { selectRail } from "../store/selectors";
 import { PLATFORM_LABEL, vidInPlatform } from "../store/state";
 import { Icon, type IconName } from "./Icon";
 import { Thumb } from "./FeedGrid";
-import { fmtDur, hash32 } from "../core/format";
+import { fmtCount, fmtDur, hash32 } from "../core/format";
 import { lookupVid } from "../core/vidmeta";
-import type { LibraryKind } from "../core/types";
+import type { FeedVideo, LibraryKind } from "../core/types";
 
 export interface ListColProps {
   width: number;
@@ -108,10 +110,12 @@ function pctOf(watched: number | undefined | null, dur: number | undefined | nul
 
 export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }: ListColProps) {
   const { state, actions } = useStore();
-  const { ui, view, auth, stage, lib, subs, ytchannel, nowTick, play, historyItems, catalog, knownSources, playlistTotals } = state;
+  const { ui, view, auth, stage, lib, subs, ytchannel, nowTick, play, historyItems, catalog, knownSources, playlistTotals, platAuth, plist } = state;
   const platform = ui.platform;
   const yt = platform === "youtube";
   const logged = yt && auth.logged_in;
+  /** 当前平台是否已登录（B站 / 抖音 各自独立；YouTube 走上面的 logged） */
+  const platLogged = platform === "bili" ? platAuth.bili.logged_in && !!platAuth.bili.account : platform === "douyin" ? platAuth.dy.logged_in && !!platAuth.dy.account : false;
   const [q, setQ] = useState("");
 
   type Mode = "continue" | "history" | "favorites" | "watchlater" | "subs" | "channel";
@@ -136,6 +140,13 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
   useEffect(() => {
     if (mode === "continue") void actions.refreshCounts();
   }, [mode, platform, play.vid, actions]);
+
+  /* 平台已登录（B站 / 抖音）：第二栏对应视图拉账号云列表（关注 / 收藏夹 / 稍后看 / 历史） */
+  useEffect(() => {
+    if (!platLogged) return;
+    if (mode !== "subs" && mode !== "favorites" && mode !== "watchlater" && mode !== "history") return;
+    void actions.platListEnsure(mode);
+  }, [mode, platform, platLogged, actions]);
 
   const rail = useMemo(
     () => selectRail({ catalog, knownSources, playlistTotals }),
@@ -210,6 +221,44 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     [lib.items],
   );
 
+  /* 平台云列表（B站 / 抖音 登录后）→ 视频行：带 progress，B站历史另带 watched_at（按天分组） */
+  const plRows: Row[] = useMemo(
+    () =>
+      (plist.items as (FeedVideo & { watched_at?: number })[]).map((it) => {
+        const pct = it.progress && it.progress > 0 ? Math.min(100, Math.round(it.progress)) : 0;
+        return {
+          key: it.vid,
+          vid: it.vid,
+          title: it.title,
+          channel: it.channel,
+          dur: it.dur,
+          live: it.live,
+          thumb: it.thumb || undefined,
+          pct: pct > 0 ? pct : undefined,
+          at: it.watched_at ?? 0,
+          meta: `${it.channel}${pct > 0 && pct < 100 ? ` · 已看 ${pct}%` : ""}`,
+        };
+      }),
+    [plist.items],
+  );
+
+  /** 当前视图是否展示平台云列表（plist.key 必须属于当前平台 × 当前视图，避免切换瞬间串列表） */
+  const plKeys: string[] =
+    mode === "subs"
+      ? platform === "bili"
+        ? ["bili_followings", "bili_user_videos"]
+        : ["dy_following"]
+      : mode === "favorites"
+        ? platform === "bili"
+          ? ["bili_fav_folders", "bili_fav_videos"]
+          : ["dy_collections"]
+        : mode === "watchlater"
+          ? [platform === "bili" ? "bili_watch_later" : "dy_watch_later"]
+          : mode === "history"
+            ? [platform === "bili" ? "bili_history" : "dy_history"]
+            : [];
+  const usePl = platLogged && plKeys.includes(plist.key);
+
   const chanRows: Row[] = useMemo(
     () =>
       ytchannel.items.map((it) => ({
@@ -274,7 +323,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     name: string;
     meta: string;
     on: boolean;
-    onClick: () => void;
+    onClick?: () => void;
     live?: boolean;
     star?: boolean;
     badge?: number;
@@ -287,6 +336,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
       className={`litem${opts.on ? " on" : ""}${opts.live ? " has-live" : ""}`}
       onClick={opts.onClick}
       onContextMenu={opts.onContextMenu}
+      disabled={!opts.onClick}
       title={opts.name}
     >
       <span className="l-av" style={{ ["--l-av-c" as string]: opts.icon ? "var(--color-ink-2)" : chanColor(opts.name) }} aria-hidden="true">
@@ -337,6 +387,14 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     </>
   );
 
+  /** 平台云列表「加载更多」行（hasMore 才出现；loadingMore 时禁用） */
+  const moreRow = (loadingMore: boolean, hasMore: boolean, onMore: () => void): ReactElement | null =>
+    !hasMore ? null : (
+      <button type="button" className="btn btn-sm lmore" disabled={loadingMore} aria-busy={loadingMore} onClick={onMore}>
+        {loadingMore ? "加载中…" : "加载更多"}
+      </button>
+    );
+
   /* ── 各模式的头 / 体 / 脚 ── */
   let title = "清单";
   let count = "";
@@ -382,16 +440,80 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         rows.map(vidRow)
       );
   } else if (mode === "subs") {
-    if (!yt) {
+    if (!yt && !platLogged) {
       const label = PLATFORM_LABEL[platform];
       title = "订阅";
       count = "";
       foot = `${label} · 独立用户体系`;
       body = empty(
-        `${label} 订阅待登录接入`,
-        `${label} 的关注列表与动态流需要登录后才能同步；现在可匿名浏览推荐 / 热门 / 搜索。`,
-        { label: "去账号", onClick: () => actions.openSettings("account") },
+        `登录 ${label} 后同步关注列表`,
+        `${label} 的关注列表需要登录后在账号里查看；现在可匿名浏览推荐 / 热门 / 搜索。`,
+        { label: "去账号登录", onClick: () => actions.openSettings("account") },
       );
+    } else if (!yt && platLogged) {
+      const label = PLATFORM_LABEL[platform];
+      const inSpace = plist.key === "bili_user_videos";
+      const chans = plist.channels.filter((c) => matchName(c.name));
+      const rows = plRows.filter(matchQ);
+      if (inSpace) {
+        /* B 站：点关注 UP 主 → 空间投稿 */
+        title = plist.midName || "UP 主空间";
+        count = rows.length > 0 ? `${rows.length} 个视频` : "";
+        searchPh = "搜索空间视频";
+        foot = "关注 UP 主 · 空间投稿";
+        footRight = plist.items.length > 0 ? `已加载 ${plist.items.length} 条` : "";
+        body = (
+          <>
+            {chanRow({ key: "__back__", name: "全部关注", meta: "返回关注列表", on: false, onClick: () => void actions.platBack(), icon: "arrowLeft" })}
+            {plist.loading && rows.length === 0
+              ? skel(6)
+              : rows.length === 0
+                ? empty("这个空间还没有可播放的投稿", "投稿为空或未公开，可以返回关注列表看看别的 UP 主")
+                : rows.map(vidRow)}
+            {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
+          </>
+        );
+      } else {
+        title = "订阅";
+        count = chans.length > 0 ? `${chans.length} 个关注` : "";
+        searchPh = "搜索关注";
+        headBtns = (
+          <button type="button" className="lh-btn" aria-label="刷新关注列表" title="刷新关注列表" onClick={() => void actions.platListEnsure("subs", true)}>
+            <Icon name="refresh" size={16} />
+          </button>
+        );
+        foot = `${plist.channels.length} 个关注`;
+        footRight = platform === "bili" ? "B 站账号同步 · 点 UP 主看投稿" : "抖音账号同步";
+        body =
+          plist.loading && plist.channels.length === 0 ? (
+            skel(6)
+          ) : plist.channels.length === 0 ? (
+            empty(
+              `还没有关注任何${platform === "bili" ? " UP 主" : "人"}`,
+              `在 ${label} 里关注后，这里会列出关注清单（账号同步）`,
+              { label: "刷新", onClick: () => void actions.platListEnsure("subs", true) },
+            )
+          ) : (
+            <>
+              {chans.map((c) =>
+                chanRow({
+                  key: c.id,
+                  name: c.name,
+                  meta:
+                    platform === "bili"
+                      ? c.sign || "B 站 UP 主 · 点击查看空间投稿"
+                      : c.handle || c.fans
+                        ? `${c.handle ? `@${c.handle}` : ""}${c.fans ? ` · ${fmtCount(c.fans)} 粉丝` : ""}`
+                        : "抖音用户",
+                  on: false,
+                  onClick: platform === "bili" ? () => void actions.platPickUser(c.id, c.name) : undefined,
+                }),
+              )}
+              {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
+              {fq && chans.length === 0 ? empty("没有匹配的关注", "换个关键词试试") : null}
+            </>
+          );
+      }
     } else if (logged) {
       const chans = subs.channels.filter((c) => matchName(c.name));
       title = "订阅";
@@ -510,6 +632,109 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
       label: "去登录",
       onClick: () => actions.openSettings("account"),
     });
+  } else if (usePl) {
+    /* 平台云列表（B站 / 抖音 已登录）：收藏（收藏夹 → 夹内视频）/ 历史 / 稍后看 */
+    const label = PLATFORM_LABEL[platform];
+    const rows = plRows.filter(matchQ);
+    if (mode === "history") {
+      const hasAt = rows.some((r) => (r.at ?? 0) > 0);
+      title = "历史";
+      count = rows.length > 0 ? `${rows.length} 条` : "";
+      searchPh = "搜索历史";
+      foot = "按观看时间排序";
+      footRight = `${label} · 账号同步`;
+      body =
+        plist.loading && rows.length === 0 ? (
+          skel(7)
+        ) : rows.length === 0 ? (
+          empty(`还没有 ${label} 观看记录`, "在账号里看过的视频会同步到这里，方便接着看", {
+            label: "回首页逛逛",
+            onClick: () => actions.openHome(),
+          })
+        ) : (
+          <>
+            {hasAt ? groupByDay(rows, nowTick).map((g) => groupEl(g, g.rows)) : rows.map(vidRow)}
+            {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
+          </>
+        );
+    } else if (mode === "favorites" && platform === "bili" && plist.key !== "bili_fav_videos") {
+      /* B 站：收藏夹（文件夹）清单；点进去才加载夹内视频 */
+      const folders = plist.folders.filter((f) => matchName(f.name));
+      title = "收藏";
+      count = folders.length > 0 ? `${folders.length} 个收藏夹` : "";
+      searchPh = "搜索收藏夹";
+      foot = "B 站账号同步 · 点收藏夹看夹内视频";
+      footRight = plist.folders.length > 0 ? `共 ${plist.folders.reduce((n, f) => n + f.count, 0)} 个视频` : "";
+      body =
+        plist.loading && plist.folders.length === 0 ? (
+          skel(5)
+        ) : plist.folders.length === 0 ? (
+          empty("还没有收藏夹", "在 B 站收藏视频后，收藏夹会同步到这里", {
+            label: "回首页逛逛",
+            onClick: () => actions.openHome(),
+          })
+        ) : (
+          <>
+            {folders.map((f) =>
+              chanRow({
+                key: f.id,
+                name: f.name,
+                meta: `${f.count} 个视频 · 点开查看`,
+                on: false,
+                onClick: () => void actions.platPickFolder(f.id, f.name),
+                icon: "star",
+                badge: f.count,
+              }),
+            )}
+            {fq && folders.length === 0 ? empty("没有匹配的收藏夹", "换个关键词试试") : null}
+          </>
+        );
+    } else if (mode === "favorites") {
+      const inFolder = platform === "bili" && plist.key === "bili_fav_videos";
+      title = inFolder ? plist.folderName || "收藏夹" : "收藏";
+      count = rows.length > 0 ? `${rows.length} 个视频` : "";
+      searchPh = "搜索收藏";
+      foot = inFolder ? "B 站收藏夹 · 夹内视频" : `${label} · 账号同步`;
+      footRight = plist.items.length > 0 ? `已加载 ${plist.items.length} 条` : "";
+      body = (
+        <>
+          {inFolder
+            ? chanRow({ key: "__back__", name: "全部收藏夹", meta: "返回收藏夹列表", on: false, onClick: () => void actions.platBack(), icon: "arrowLeft" })
+            : null}
+          {plist.loading && rows.length === 0
+            ? skel(7)
+            : rows.length === 0
+              ? empty(
+                  inFolder ? "这个收藏夹是空的" : `还没有 ${label} 收藏`,
+                  inFolder ? "收藏夹里还没有可播放的视频" : "在收藏夹里收藏视频后，会同步到这里",
+                  { label: "回首页逛逛", onClick: () => actions.openHome() },
+                )
+              : rows.map(vidRow)}
+          {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
+        </>
+      );
+    } else {
+      /* 稍后看（B站 / 抖音 账号同步，带观看进度） */
+      title = platform === "bili" ? "稍后观看" : `${label} 稍后看`;
+      count = rows.length > 0 ? `${rows.length} 条` : "";
+      searchPh = "搜索稍后看";
+      foot = `${label} · 账号同步`;
+      footRight = plist.items.length > 0 ? `已加载 ${plist.items.length} 条` : "";
+      body =
+        plist.loading && rows.length === 0 ? (
+          skel(6)
+        ) : rows.length === 0 ? (
+          empty("稍后看是空的", "在账号里加入稍后看后，会同步到这里，随时接着看", {
+            label: "回首页逛逛",
+            onClick: () => actions.openHome(),
+          })
+        ) : (
+          <>
+            {rows.map(vidRow)}
+            {moreRow(plist.loadingMore, plist.hasMore, () => void actions.platListMore())}
+          </>
+        );
+    }
   } else {
     /* history / favorites / watchlater（非 YouTube 未登录） */
     const baseRows = mode === "watchlater" && !yt ? stageRows.filter((r) => vidInPlatform(r.vid, platform)) : useLib ? libRows : stageRows;
@@ -572,7 +797,7 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
     }
   }
 
-  const showSearch = !(mode === "continue" && contRows.length === 0) && !(mode === "subs" && !yt);
+  const showSearch = !(mode === "continue" && contRows.length === 0) && !(mode === "subs" && !yt && !platLogged);
 
   return (
     <aside className="lcol" aria-label="第二栏清单">

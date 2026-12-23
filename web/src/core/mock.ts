@@ -2,7 +2,7 @@
 // NemoTube · core/mock.ts —— 非 Tauri 环境（浏览器 npm run dev 预览）的内存后端
 //
 // 仅在 `'__TAURI_INTERNALS__' in window === false` 时由 ipc.ts 调用；Tauri 里绝不启用。
-// 形状 / 命令名 / 事件载荷与 IPC.md v1.7 完全一致：61 条命令 + 7 个 yt-* 事件。
+// 形状 / 命令名 / 事件载荷与 IPC.md v1.8 完全一致：81 条命令 + 7 个 yt-* 事件。
 // 状态只存在内存里（刷新页面即重置），便于稳定验收。
 // 演示钩子：URL 带 `&fail=bot|unavailable|network|noframe|proxy|unknown` 可触发对应错误码；
 //           vid 以 `nocmt` 开头时评论返回 NETWORK；搜索词含 `slow` 时 4.2s 才回（验证 3s「搜索中…」）。
@@ -13,18 +13,31 @@ import type {
   AccountBrief,
   AuthStatus,
   BiliFeedResult,
+  BiliFavFoldersResult,
+  BiliFollowingsResult,
+  BiliHistoryItem,
+  BiliHistoryResult,
   BiliPageResult,
+  BiliQrPollResult,
+  BiliQrResult,
   BiliRankingResult,
+  BiliVideoPageResult,
+  BiliWatchLaterResult,
   CaptionsResult,
   ChannelPageResult,
   Comment,
   CommentSort,
   CommentsListResult,
   CommentsRepliesResult,
+  DyFeedPageResult,
   DyFeedResult,
+  DyFollowingResult,
   DyHotItem,
   DyHotResult,
+  DyLoginPollResult,
   DyRelatedResult,
+  DyWatchLaterResult,
+  DyWebLoginStartResult,
   EnhanceResult,
   FeedVideo,
   EnhanceSettings,
@@ -36,6 +49,9 @@ import type {
   LibraryKind,
   MediaInfo,
   ParsedUrl,
+  PlatAccount,
+  PlatAuthStatus,
+  PlatLoginResult,
   PlayStateEvent,
   ProbeResult,
   Result,
@@ -967,6 +983,168 @@ function dyHotMock(): DyHotResult {
   return { items };
 }
 
+/* ══════════════════════════ 平台账号 mock（B 站 / 抖音 · v1.8 · P4） ══════════════════════════ */
+
+const MOCK_BILI_ACC: PlatAccount = {
+  id: "3546612345678901",
+  name: "小丑鱼不吃鱼",
+  face: "",
+  level: 5,
+  vip_label: "年度大会员",
+  vip_status: 1,
+  vip_type: 2,
+};
+const MOCK_DY_ACC: PlatAccount = {
+  id: "MS4wLjABAAAAmock0secuid0000000000000000",
+  name: "江城的阿哲",
+  face: "",
+  sign: "记录生活里的小确幸",
+  handle: "azhe_daily",
+  fans: 12680,
+  following: 213,
+  works: 87,
+};
+let biliAcc: PlatAccount | null = null;
+let dyAcc: PlatAccount | null = null;
+let biliQr: { key: string; url: string; cells: string[]; polls: number } | null = null;
+let dyWin: { polls: number } | null = null;
+
+/** 生成一张「长得像二维码」的 25×25 占位矩阵（三个定位角 + 伪随机数据块），仅供浏览器预览。 */
+function mockQrCells(seed: string): string[] {
+  const n = 25;
+  const grid: string[][] = Array.from({ length: n }, () => Array.from({ length: n }, () => "0"));
+  const finder = (r0: number, c0: number): void => {
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        const edge = r === 0 || r === 6 || c === 0 || c === 6;
+        const core = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        grid[r0 + r]![c0 + c] = edge || core ? "1" : "0";
+      }
+    }
+  };
+  finder(0, 0);
+  finder(0, n - 7);
+  finder(n - 7, 0);
+  let h = hash32(seed);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const inFinder = (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8);
+      if (inFinder) continue;
+      h = (Math.imul(h, 1664525) + 1013904223) >>> 0;
+      grid[r]![c] = (h >>> 31) & 1 ? "1" : "0";
+    }
+  }
+  return grid.map((row) => row.join(""));
+}
+
+const BILI_FOLLOW_NAMES = [
+  ...BILI_AUTHORS,
+  ...BILI_AUTHORS.slice(0, 5),
+  "纪录片研究所",
+  "桌游小分队",
+  "夜跑俱乐部",
+  "阳台种菜指南",
+  "复古数码收藏",
+];
+
+function biliFollowingsMock(page: number): BiliFollowingsResult {
+  const items = BILI_FOLLOW_NAMES.map((name, i) => ({
+    id: String(472100000 + i * 137),
+    name,
+    face: "",
+    sign: i % 3 === 0 ? "B 站 UP 主 · 每周更新" : "这个人很懒，什么都没写",
+  }));
+  return { items, total: items.length, has_more: false, page };
+}
+
+function biliFavFoldersMock(): BiliFavFoldersResult {
+  return {
+    items: [
+      { id: "1402300111", name: "默认收藏夹", count: 12 },
+      { id: "1402300222", name: "学习资料", count: 27 },
+      { id: "1402300333", name: "音乐现场", count: 8 },
+      { id: "1402300444", name: "装机与数码", count: 3 },
+    ],
+  };
+}
+
+function biliFavVideosMock(mediaId: number, page: number): BiliVideoPageResult {
+  return {
+    items: Array.from({ length: 20 }, (_, i) => biliItem(`fav:${mediaId}:${page}:${i}`)),
+    has_more: page < 2,
+    page,
+  };
+}
+
+function biliWatchLaterMock(): BiliWatchLaterResult {
+  return {
+    items: Array.from({ length: 8 }, (_, i) => {
+      const it = biliItem(`bili-wl:${i}`);
+      return i % 3 === 1 ? { ...it, progress: 15 + i * 7 } : it;
+    }),
+  };
+}
+
+function biliHistoryMock(max: number, viewAt: number): BiliHistoryResult {
+  const page = max > 0 && viewAt > 0 ? 2 : 1;
+  const items: BiliHistoryItem[] = Array.from({ length: 20 }, (_, i) => ({
+    ...biliItem(`bili-his:${page}:${i}`),
+    progress: ((i * 37) % 90) + 5,
+    watched_at: nowSec() - ((page - 1) * 20 + i) * 3600,
+  }));
+  const hasMore = page < 2;
+  return {
+    items,
+    has_more: hasMore,
+    cursor: hasMore ? { max: 1000, view_at: nowSec() - 72000 } : { max: 0, view_at: 0 },
+  };
+}
+
+function biliUserVideosMock(mid: number, page: number): BiliVideoPageResult {
+  const name = BILI_FOLLOW_NAMES[Math.abs(mid) % BILI_FOLLOW_NAMES.length] ?? "UP 主";
+  const items = Array.from({ length: 15 }, (_, i) => ({
+    ...biliItem(`space:${mid}:${page}:${i}`),
+    channel: name,
+    channel_id: String(mid),
+  }));
+  return { items, has_more: page < 2, page };
+}
+
+function dyFollowingMock(offset: number): DyFollowingResult {
+  const items = DY_AUTHORS.map((name, i) => ({
+    id: `MS4wLjABAAAAmock${i}secuid`,
+    name,
+    face: "",
+    sign: i % 2 === 0 ? "分享日常生活" : "记录每一天",
+    handle: `dy_${(hash32(name) % 900000) + 100000}`,
+    fans: 1200 + (hash32(`f:${name}`) % 80000),
+  }));
+  return { items, has_more: false, offset: offset + items.length };
+}
+
+function dyCollectionsMock(cursor: number): DyFeedPageResult {
+  const page = cursor > 0 ? 2 : 1;
+  return {
+    items: Array.from({ length: 10 }, (_, i) => dyItem(`dycol:${page}:${i}`)),
+    has_more: page < 2,
+    cursor: page < 2 ? 10 : 0,
+  };
+}
+
+function dyWatchLaterMock(offset: number): DyWatchLaterResult {
+  const items = Array.from({ length: 6 }, (_, i) => dyItem(`dywl:${i}`));
+  return { items, has_more: false, offset: offset + items.length };
+}
+
+function dyHistoryMock(cursor: number): DyFeedPageResult {
+  const page = cursor > 0 ? 2 : 1;
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    ...dyItem(`dyhis:${page}:${i}`),
+    progress: ((i * 29) % 85) + 8,
+  }));
+  return { items, has_more: page < 2, cursor: page < 2 ? 20 : 0 };
+}
+
 /** 模拟 yt_resolve_link：只认分享文案 / 链接 / BV / av；失败回 null。 */
 function mockResolveLink(text: string): { kind: string; id: string | null; url: string | null } | null {
   const t = text.trim();
@@ -1779,6 +1957,141 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       if (!kw) return ok({ items: [] });
       const tails = ["视频", "现场", "教程", "合集", "反应", "解说", "完整版", "花絮"];
       return ok({ items: tails.map((t) => `${kw} ${t}`) });
+    }
+
+    /* ── L · B 站 / 抖音账号（20 · v1.8 · P4） ── */
+    case "yt_bili_auth_status":
+      return ok({ logged_in: !!biliAcc, account: biliAcc ? { ...biliAcc } : null } satisfies PlatAuthStatus);
+
+    case "yt_bili_qr_generate": {
+      await sleep(240);
+      const key = `mock${(hash32(String(Date.now())) % 1e9).toString(36)}qr`;
+      const cells = mockQrCells(key);
+      const url = `https://account.bilibili.com/h5/account-h5/auth/scan-web?qrcode_key=${key}&mock=1`;
+      biliQr = { key, url, cells, polls: 0 };
+      return ok({ qrcode_key: key, url, size: cells.length, cells } satisfies BiliQrResult);
+    }
+
+    case "yt_bili_qr_poll": {
+      const key = str(a, "qrcode_key").trim();
+      if (!key) return fail("URL_INVALID", "qrcode_key is empty");
+      if (!biliQr || biliQr.key !== key) return fail("URL_INVALID", "qrcode expired");
+      await sleep(180);
+      biliQr.polls += 1;
+      if (biliQr.polls <= 1) return ok({ state: "waiting", message: "请使用哔哩哔哩 App 扫码登录" } satisfies BiliQrPollResult);
+      if (biliQr.polls === 2) return ok({ state: "scanned", message: "已扫码，请在手机上点击确认" } satisfies BiliQrPollResult);
+      biliAcc = { ...MOCK_BILI_ACC };
+      biliQr = null;
+      return ok({ state: "confirmed", message: "登录成功", account: { ...biliAcc } } satisfies BiliQrPollResult);
+    }
+
+    case "yt_bili_cookie_login": {
+      const cookie = str(a, "cookie");
+      if (!/SESSDATA\s*=/.test(cookie) || !/bili_jct\s*=/.test(cookie)) {
+        return fail("URL_INVALID", "cookie must contain SESSDATA and bili_jct");
+      }
+      await sleep(320);
+      biliAcc = { ...MOCK_BILI_ACC };
+      return ok({ logged_in: true, account: { ...biliAcc } } satisfies PlatLoginResult);
+    }
+
+    case "yt_bili_logout":
+      biliAcc = null;
+      biliQr = null;
+      return ok({ logged_in: false, account: null } satisfies PlatAuthStatus);
+
+    case "yt_bili_followings": {
+      if (!biliAcc) return fail("AUTH_REQUIRED", "bilibili: not logged in");
+      await sleep(360);
+      return ok(biliFollowingsMock(Math.max(1, Math.floor(num(a, "pn", 1)))));
+    }
+
+    case "yt_bili_fav_folders": {
+      if (!biliAcc) return fail("AUTH_REQUIRED", "bilibili: not logged in");
+      await sleep(320);
+      return ok(biliFavFoldersMock());
+    }
+
+    case "yt_bili_fav_videos": {
+      if (!biliAcc) return fail("AUTH_REQUIRED", "bilibili: not logged in");
+      const mediaId = Math.floor(num(a, "media_id", 0));
+      if (mediaId <= 0) return fail("URL_INVALID", "media_id is required");
+      await sleep(380);
+      return ok(biliFavVideosMock(mediaId, Math.max(1, Math.floor(num(a, "page", 1)))));
+    }
+
+    case "yt_bili_watch_later": {
+      if (!biliAcc) return fail("AUTH_REQUIRED", "bilibili: not logged in");
+      await sleep(360);
+      return ok(biliWatchLaterMock());
+    }
+
+    case "yt_bili_history": {
+      if (!biliAcc) return fail("AUTH_REQUIRED", "bilibili: not logged in");
+      await sleep(380);
+      return ok(biliHistoryMock(Math.floor(num(a, "max", 0)), Math.floor(num(a, "view_at", 0))));
+    }
+
+    case "yt_bili_user_videos": {
+      const mid = Math.floor(num(a, "mid", 0));
+      if (mid <= 0) return fail("URL_INVALID", "mid is required");
+      await sleep(380);
+      return ok(biliUserVideosMock(mid, Math.max(1, Math.floor(num(a, "page", 1)))));
+    }
+
+    case "yt_dy_auth_status":
+      return ok({ logged_in: !!dyAcc, account: dyAcc ? { ...dyAcc } : null } satisfies PlatAuthStatus);
+
+    case "yt_dy_web_login_start":
+      await sleep(200);
+      dyWin = { polls: 0 };
+      return ok({ opened: true } satisfies DyWebLoginStartResult);
+
+    case "yt_dy_login_poll": {
+      if (!dyWin) return ok({ state: "closed", message: "登录窗口已关闭" } satisfies DyLoginPollResult);
+      await sleep(180);
+      dyWin.polls += 1;
+      if (dyWin.polls <= 2) return ok({ state: "waiting", message: "请在弹出的窗口中登录抖音" } satisfies DyLoginPollResult);
+      dyAcc = { ...MOCK_DY_ACC };
+      dyWin = null;
+      return ok({ state: "confirmed", message: "登录成功", account: { ...dyAcc } } satisfies DyLoginPollResult);
+    }
+
+    case "yt_dy_cookie_login": {
+      const cookie = str(a, "cookie");
+      if (!/sessionid(?:_ss)?\s*=/.test(cookie)) return fail("URL_INVALID", "cookie must contain sessionid");
+      await sleep(320);
+      dyAcc = { ...MOCK_DY_ACC };
+      return ok({ logged_in: true, account: { ...dyAcc } } satisfies PlatLoginResult);
+    }
+
+    case "yt_dy_logout":
+      dyAcc = null;
+      dyWin = null;
+      return ok({ logged_in: false, account: null } satisfies PlatAuthStatus);
+
+    case "yt_dy_following": {
+      if (!dyAcc) return fail("AUTH_REQUIRED", "douyin: not logged in");
+      await sleep(360);
+      return ok(dyFollowingMock(Math.max(0, Math.floor(num(a, "offset", 0)))));
+    }
+
+    case "yt_dy_collections": {
+      if (!dyAcc) return fail("AUTH_REQUIRED", "douyin: not logged in");
+      await sleep(400);
+      return ok(dyCollectionsMock(Math.max(0, Math.floor(num(a, "cursor", 0)))));
+    }
+
+    case "yt_dy_watchlater": {
+      if (!dyAcc) return fail("AUTH_REQUIRED", "douyin: not logged in");
+      await sleep(360);
+      return ok(dyWatchLaterMock(Math.max(0, Math.floor(num(a, "offset", 0)))));
+    }
+
+    case "yt_dy_history": {
+      if (!dyAcc) return fail("AUTH_REQUIRED", "douyin: not logged in");
+      await sleep(400);
+      return ok(dyHistoryMock(Math.max(0, Math.floor(num(a, "cursor", 0)))));
     }
 
     default:

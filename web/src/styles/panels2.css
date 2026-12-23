@@ -336,3 +336,14 @@ body.settings-view .settings-back{margin-left:0}
   .nowbar .ctl-label{display:none}
   .nowbar .now-main{max-width:34%}
 }
+
+/* 平台账号登录（B站扫码 / 抖音内置窗 / Cookie 备选 · P4） */
+.plat-qr{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:16px;border-radius:var(--radius-btn);background:var(--color-surface-2)}
+.plat-qr-svg{width:164px;height:164px;flex:0 0 auto;display:block;border-radius:var(--radius-btn)}
+.plat-qr-off{opacity:.35}
+.plat-qr-tx{flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px}
+.plat-qr-tx b{font-size:var(--text-body);font-weight:700;color:var(--color-ink)}
+.plat-qr-tx>span{font-size:var(--text-meta);color:var(--color-ink-2);line-height:1.55}
+.plat-qr-wait{display:flex;align-items:center;gap:6px;font-size:var(--text-meta);color:var(--color-ink-3)}
+.plat-cookie{display:flex;flex-direction:column;gap:8px}
+.plat-ta{height:auto;min-height:76px;padding:8px;resize:vertical;font-family:var(--font-mono);font-size:var(--text-meta);line-height:1.5}

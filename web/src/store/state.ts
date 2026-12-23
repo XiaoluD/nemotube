@@ -33,6 +33,7 @@ import type {
   DyHotItem,
   FeedVideo,
   LibraryKind,
+  PlatAccount,
   SubsChannel,
   WatchDetail,
 } from "../core/types";
@@ -227,6 +228,94 @@ export interface DySlice {
 
 export function emptyDy(): DySlice {
   return { tab: "feed", items: [], refreshIdx: 1, hot: [], hotLoaded: false, hotLoading: false, hotError: null, loading: false, loaded: false, error: null };
+}
+
+/* ══════════════ 平台账号（B 站 / 抖音 · v1.8 · P4 登录能力） ══════════════ */
+
+/** 单个平台的账号登录态（只存摘要，cookie 永远不进前端状态） */
+export interface PlatAuthState {
+  logged_in: boolean;
+  account: PlatAccount | null;
+}
+
+export function emptyPlatAuth(): PlatAuthState {
+  return { logged_in: false, account: null };
+}
+
+/** B 站 / 抖音 登录后的云列表键：同一时刻第二栏只展示一份 */
+export type PlatListKey =
+  | "bili_followings"
+  | "bili_fav_folders"
+  | "bili_fav_videos"
+  | "bili_watch_later"
+  | "bili_history"
+  | "bili_user_videos"
+  | "dy_following"
+  | "dy_collections"
+  | "dy_watch_later"
+  | "dy_history";
+
+/** 关注 / 空间条目（B 站 following 与抖音 following 归一成频道行） */
+export interface PlatChannel {
+  id: string;
+  name: string;
+  sign: string;
+  /** 抖音号（B 站恒空） */
+  handle?: string;
+  fans?: number;
+}
+
+/** B 站收藏夹（文件夹）条目 */
+export interface PlatFolder {
+  id: string;
+  name: string;
+  count: number;
+}
+
+/** 平台云列表切片：关注 / 收藏夹（文件夹 → 夹内视频）/ 稍后看 / 历史 / UP 空间投稿 */
+export interface PlatListSlice {
+  key: PlatListKey | "";
+  items: FeedVideo[];
+  channels: PlatChannel[];
+  folders: PlatFolder[];
+  /** 当前打开的收藏夹（返回上一级用） */
+  folderId: string;
+  folderName: string;
+  /** 当前打开的空间 UP（mid / 名称） */
+  mid: string;
+  midName: string;
+  /** 分页游标：B 站 fav_videos / user_videos = page；B 站 history = max + view_at；抖音 = offset / cursor */
+  page: number;
+  max: number;
+  viewAt: number;
+  cursor: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyPlatList(): PlatListSlice {
+  return {
+    key: "",
+    items: [],
+    channels: [],
+    folders: [],
+    folderId: "",
+    folderName: "",
+    mid: "",
+    midName: "",
+    page: 0,
+    max: 0,
+    viewAt: 0,
+    cursor: 0,
+    hasMore: false,
+    loading: false,
+    loadingMore: false,
+    loaded: false,
+    error: null,
+  };
 }
 
 export interface HomeSlice {
@@ -547,6 +636,10 @@ export interface AppState {
   lib: LibSlice;
   bili: BiliSlice;
   dy: DySlice;
+  /** B 站 / 抖音 账号登录态（各自独立用户体系；凭据在本机 0600 文件） */
+  platAuth: Record<"bili" | "dy", PlatAuthState>;
+  /** 平台云列表（仅登录后使用；同一时刻只展示一份） */
+  plist: PlatListSlice;
 }
 
 /** 只改某一个平台的搜索切片（其余平台原样保留）。 */
@@ -604,6 +697,8 @@ export function initialState(): AppState {
     lib: emptyLib(),
     bili: emptyBili(),
     dy: emptyDy(),
+    platAuth: { bili: emptyPlatAuth(), dy: emptyPlatAuth() },
+    plist: emptyPlatList(),
   };
 }
 
@@ -702,6 +797,30 @@ export type Msg =
   | { type: "lib/ok"; items: FeedVideo[]; cursor: string; append: boolean }
   | { type: "lib/err"; error: AppError; append: boolean }
   | { type: "lib/remove"; vid: string }
+  | { type: "plat/auth"; platform: "bili" | "dy"; status: PlatAuthState }
+  | {
+      type: "plist/start";
+      key: PlatListKey;
+      append: boolean;
+      folderId?: string;
+      folderName?: string;
+      mid?: string;
+      midName?: string;
+    }
+  | {
+      type: "plist/ok";
+      append: boolean;
+      items?: FeedVideo[];
+      channels?: PlatChannel[];
+      folders?: PlatFolder[];
+      page?: number;
+      max?: number;
+      viewAt?: number;
+      cursor?: number;
+      hasMore: boolean;
+    }
+  | { type: "plist/err"; error: AppError; append: boolean }
+  | { type: "plist/reset" }
   | { type: "feed/hide"; vid?: string; cid?: string; name?: string };
 
 /* ══════════════ 小工具 ══════════════ */
@@ -1343,6 +1462,66 @@ export function reducer(state: AppState, msg: Msg): AppState {
 
     case "lib/remove":
       return { ...state, lib: { ...state.lib, items: state.lib.items.filter((i) => i.vid !== msg.vid) } };
+
+    case "plat/auth": {
+      const next = { ...state, platAuth: { ...state.platAuth, [msg.platform]: msg.status } };
+      // 登出 → 该平台已加载的云列表作废（避免别处还展示旧账号的清单）
+      const pfx = msg.platform === "bili" ? "bili_" : "dy_";
+      if (!msg.status.logged_in && state.plist.key.startsWith(pfx)) return { ...next, plist: emptyPlatList() };
+      return next;
+    }
+
+    case "plist/start": {
+      const cur = state.plist;
+      const append = msg.append && cur.key === msg.key;
+      const base = append ? cur : emptyPlatList();
+      return {
+        ...state,
+        plist: {
+          ...base,
+          key: msg.key,
+          folderId: msg.folderId ?? (append ? cur.folderId : ""),
+          folderName: msg.folderName ?? (append ? cur.folderName : ""),
+          mid: msg.mid ?? (append ? cur.mid : ""),
+          midName: msg.midName ?? (append ? cur.midName : ""),
+          loading: !append,
+          loadingMore: append,
+          loaded: append ? base.loaded : false,
+          error: null,
+        },
+      };
+    }
+
+    case "plist/ok": {
+      const l = state.plist;
+      return {
+        ...state,
+        plist: {
+          ...l,
+          items: msg.append ? mergeFeed(l.items, msg.items ?? []) : (msg.items ?? l.items),
+          channels: msg.channels !== undefined ? msg.channels : msg.append ? l.channels : [],
+          folders: msg.folders !== undefined ? msg.folders : l.folders,
+          page: msg.page ?? l.page,
+          max: msg.max ?? l.max,
+          viewAt: msg.viewAt ?? l.viewAt,
+          cursor: msg.cursor ?? l.cursor,
+          hasMore: msg.hasMore,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: null,
+        },
+      };
+    }
+
+    case "plist/err":
+      return {
+        ...state,
+        plist: { ...state.plist, loading: false, loadingMore: false, loaded: !msg.append ? true : state.plist.loaded, error: msg.error },
+      };
+
+    case "plist/reset":
+      return { ...state, plist: emptyPlatList() };
 
     case "feed/hide": {
       const drop = (list: FeedVideo[]): FeedVideo[] =>
