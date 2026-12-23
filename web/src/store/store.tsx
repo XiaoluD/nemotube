@@ -180,7 +180,7 @@ export interface Actions {
   loadSubs(params?: string, channelId?: string): void;
   subsPick(params: string, channelId: string): void;
   subsMore(): Promise<void>;
-  /** 顶栏搜索框提交：11 位 ID / YouTube 链接 → 直接播；频道链接 → 频道页；其它 → 搜索页 */
+  /** 首页搜索框提交：11 位 ID / YouTube 链接 → 直接播；频道链接 → 频道页；其它 → 搜索页 */
   submitSearch(q: string): Promise<void>;
   runSearch(q: string, opts?: { sort?: string; upload?: string; kind?: string; platform?: Platform }): Promise<void>;
   searchMore(): Promise<void>;
@@ -1868,9 +1868,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     openSearch: () => {
+      // 需求 15：搜索框只挂在首页——⌘F 不再跳搜索页，而是回首页并聚焦首页搜索框（searchTick 信号）
       actions.leaveWatch();
       const cur = get();
-      dispatch({ type: "page", page: "search", back: cur.ui.page === "search" ? cur.ui.backPage : cur.ui.page });
+      if (cur.ui.page !== "home") dispatch({ type: "page", page: "home", back: null });
       dispatch({ type: "ui", patch: { searchTick: cur.ui.searchTick + 1 } });
     },
 

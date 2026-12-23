@@ -831,3 +831,12 @@ Sean 13 项需求（4 张截图）+ 本轮实现落定：
 - 重打包 `NemoTube.app`（70.05 MiB / 50 dylib / codesign valid）；重启 **PID 74809**。
 
 **仍待手测 / 已知边界**：B站 `toview/clear` 与抖音 `watchlater/remove` 真网清空未执行（只做 mock 链路）；抖音「喜欢」分页游标真网翻页未连续翻多页；YouTube 频道头像补抓依赖 `yt_channel_page` 的 avatar（真网首次进订阅会顺序补抓）；旧壳 `HeadBar.tsx` / `SideDock.tsx` 仍未引用；P5 深色未做。
+
+## §30 平台台标 + 搜索框移到首页（2026-12-23 18:xx）
+
+| # | 需求 | 落定 |
+|---|---|---|
+| 1 | 三个视频网站图标换成能一眼分辨的 | `Icon.tsx` `LOCAL_ICONS` 新增三枚台标：`yt`（实心圆角徽标 + evenodd 挖出播放三角）、`bili`（小电视圆角屏 + 双天线 + 双眼圆点）、`douyin`（音符：符头 + 符干 + 符尾弧）；`PLAT_ICON` 由 `{tube,monitor,live}` → `{yt,bili,douyin}`（`Rail4.tsx` / `Assistant.tsx` / `SideDock.tsx`）；登录设置按钮同换（B站 `bili` / 抖音 `douyin`）；24 网格实测包围盒 yt 2.6/5.4/18.8×13.2、bili 2.8/3.7/18.4×16.1、douyin 5.9/3.4/12.1×15.6 |
+| 2 | 上边栏搜索框拿掉，功能放到首页搜索框 | `Mhead4.tsx` 去搜索框（只留面包屑 + 账号胶囊；`.mh-left` 去掉 `max-width:44%` 撑满，`.mh-right` 贴右）；新增 `components/HomeSearch.tsx`：原样承接 `submitSearch`（11 位 ID / YouTube 链接直播、频道链接进频道页、B站/抖音链接 `yt_resolve_link`、其余按平台进搜索页）+ B站/抖音联想（220ms 防抖，8 条）+ Esc 先关联想/清空/失焦 + 清空键 + `⌘F` 提示；`HomePage` 包 `.home4`（搜索条固定在上，内容进 `.home4-body` 内滚）；`openSearch()` 改为「回首页 + `searchTick+1`」（⌘F 不再跳搜索页，HomeSearch 只消费一次 tick）；文案「顶栏/顶部搜索框」统一改「首页搜索框」 |
+
+**验证（2026-12-23）**：`bash scripts/verify.sh` 全绿（VERDICT: PASS；tokens 闸门新增样式 0 越档 / icons.lint 0 / contract.lint 5 条全 0；web 35 pass；Rust 164 passed / 8 ignored；契约 86 不变）。无头冒烟 `/tmp/nt_smoke7.py`：三平台台标 SVG 结构互不相同；`.mhead4 input` 0 个；首页 `.hsearch-input` 可见且 placeholder 随平台变（YouTube / B站 / 抖音）；搜索条 64px 高、滚动 260px 后位置不动；回车 → 面包屑「YouTube 搜索：cats」；⌘F 从搜索页 / 订阅列表页均回首页并聚焦 `.hsearch-input` 且带回上次关键词；Esc 先清空；B站联想 8 条下拉在搜索框下方、点第一条进搜索页；console 0 报错（过滤 ntimg 占位图协议错）。

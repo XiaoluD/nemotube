@@ -673,7 +673,7 @@ export interface UiState {
   ytChip: string;
   /** 返回栈（一层）：从首页进搜索 / 频道页时记下来处 */
   backPage: Page | null;
-  /** ⌘F / 打开搜索页：每次 +1 当信号用（顶栏搜索框 focus） */
+  /** ⌘F：每次 +1 当信号用（首页搜索框 focus，需求 15） */
   searchTick: number;
 }
 

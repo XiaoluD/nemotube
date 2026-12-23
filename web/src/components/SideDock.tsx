@@ -10,7 +10,7 @@ import { PLATFORMS, PLATFORM_LABEL, type Platform } from "../store/state";
 
 type NavKey = "home" | "subs" | "search" | "history" | "favorites" | "watchlater";
 
-const PLAT_ICON: Record<Platform, IconName> = { youtube: "tube", bili: "monitor", douyin: "live" };
+const PLAT_ICON: Record<Platform, IconName> = { youtube: "yt", bili: "bili", douyin: "douyin" };
 /** 切换卡上的短名（60px 宽按钮里 YouTube 用全名，其余用中文短名） */
 const PLAT_LABEL_SHORT: Record<Platform, string> = { youtube: "YouTube", bili: "B站", douyin: "抖音" };
 

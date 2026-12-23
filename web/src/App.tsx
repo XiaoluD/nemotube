@@ -3,7 +3,7 @@
 //   观看页只铺满中栏（§28：不遮盖第二栏）
 //   + 评论抽屉（真 InnerTube 评论）+ 错误面板 + 迷你播放条 + 各类弹层
 // 全局快捷键（展示表 = components/shortcuts.ts 的 SHORTCUT_GROUPS，两边必须一致）：
-//   ⌘K 搜索面板 · ⌘F 聚焦顶栏搜索框 · ⌘⇧V 粘贴播放 · ⌘, 设置(开关) · Esc 关闭/返回 · ? 快捷键浮层
+//   ⌘K 搜索面板 · ⌘F 回首页聚焦首页搜索框 · ⌘⇧V 粘贴播放 · ⌘, 设置(开关) · Esc 关闭/返回 · ? 快捷键浮层
 //   裸键（输入框/可编辑元素聚焦时不触发）：Space 播放暂停 · ←/→ ∓10s · F 全屏 · M 静音 · R 刷新当前页
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useStore } from "./store/store";
@@ -117,7 +117,7 @@ export function App() {
         void actions.playFromClipboard();
         return;
       }
-      // ⌘F / Ctrl+F：聚焦顶栏搜索框（压掉浏览器自带「页内查找」）
+      // ⌘F / Ctrl+F：回首页并聚焦首页搜索框（压掉浏览器自带「页内查找」）
       if (mod && !e.altKey && !e.shiftKey && key === "f") {
         e.preventDefault();
         if (!e.repeat) actions.openSearch();

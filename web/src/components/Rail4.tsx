@@ -11,7 +11,7 @@ import { PLATFORMS, PLATFORM_LABEL, type Platform } from "../store/state";
 
 type NavKey = "home" | "subs" | "history" | "favorites" | "watchlater" | "likes" | "downloads";
 
-const PLAT_ICON: Record<Platform, IconName> = { youtube: "tube", bili: "monitor", douyin: "live" };
+const PLAT_ICON: Record<Platform, IconName> = { youtube: "yt", bili: "bili", douyin: "douyin" };
 
 export function Rail4() {
   const { state, actions } = useStore();

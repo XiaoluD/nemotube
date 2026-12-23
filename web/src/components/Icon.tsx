@@ -23,6 +23,31 @@ const LOCAL_ICONS = {
       <path d="M10 9.3v5.4l4.4-2.7z" />
     </>
   ),
+  /* 三平台台标（需求 14：一轨三键要「不看文字就分得清」——实心播放徽标 / 带天线的小电视 / 音符） */
+  yt: (
+    <path
+      d="M6.8 5.4h10.4a4.2 4.2 0 0 1 4.2 4.2v4.8a4.2 4.2 0 0 1-4.2 4.2H6.8a4.2 4.2 0 0 1-4.2-4.2V9.6a4.2 4.2 0 0 1 4.2-4.2Zm3.4 3.8 5.1 2.8-5.1 2.8Z"
+      fill="currentColor"
+      fillRule="evenodd"
+      clipRule="evenodd"
+      stroke="none"
+    />
+  ),
+  bili: (
+    <>
+      <rect x="2.8" y="7.2" width="18.4" height="12.6" rx="3.6" />
+      <path d="M8.6 7.2 6.3 3.7M15.4 7.2l2.3-3.5" />
+      <circle cx="8.9" cy="13.2" r="1.25" fill="currentColor" stroke="none" />
+      <circle cx="15.1" cy="13.2" r="1.25" fill="currentColor" stroke="none" />
+    </>
+  ),
+  douyin: (
+    <>
+      <path d="M13 3.4v12.1" />
+      <path d="M13 3.4c.4 2.5 2.4 4.3 5 4.5" />
+      <circle cx="9.4" cy="15.5" r="3.5" />
+    </>
+  ),
   live: (
     <>
       <circle cx="12" cy="12" r="2.2" />

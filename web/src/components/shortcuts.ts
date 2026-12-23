@@ -39,7 +39,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     rows: [
       { keys: ["Esc"], label: "关闭浮层 / 返回上一层" },
       { keys: ["⌘", "K"], label: "搜索面板（搜 YouTube · 粘贴链接）" },
-      { keys: ["⌘", "F"], label: "聚焦搜索框" },
+      { keys: ["⌘", "F"], label: "聚焦首页搜索框" },
       { keys: ["⌘", "⇧", "V"], label: "粘贴链接直接播放" },
       { keys: ["⌘", ","], label: "打开 / 关闭设置" },
     ],
@@ -55,6 +55,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 export const EMPTY_KEYS: ShortcutRow[] = [
   { keys: ["?"], label: "快捷键" },
   { keys: ["⌘", "K"], label: "搜索面板" },
-  { keys: ["⌘", "F"], label: "聚焦搜索框" },
+  { keys: ["⌘", "F"], label: "聚焦首页搜索框" },
   { keys: ["空格"], label: "播放 / 暂停" },
 ];

@@ -617,7 +617,7 @@ body.fs-on .rstrip {
   flex: none;
 }
 
-/* ══════════════ 中栏头：面包屑 + 搜索框（搜索移入中栏，§24 拍板） ══════════════ */
+/* ══════════════ 中栏头：面包屑 + 账号胶囊（搜索框已移到首页 HomeSearch，需求 15） ══════════════ */
 .mhead4 {
   height: var(--mhead4-h);
   flex: 0 0 var(--mhead4-h);
@@ -635,8 +635,7 @@ body.fs-on .rstrip {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex: 0 1 auto;
-  max-width: 44%;
+  flex: 1 1 auto;
 }
 .mh-back {
   width: 32px;
@@ -676,63 +675,95 @@ body.fs-on .rstrip {
   display: inline-flex;
   flex: none;
 }
-.mh-search-wrap {
+/* ══════════════ 首页搜索框（需求 15：搜索框从中栏头移到首页顶部；中栏头只留面包屑 + 账号胶囊） ══════════════ */
+.home4 {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.home4-search {
+  flex: none;
+  padding: 14px 24px 4px;
+}
+.home4-body {
   position: relative;
   flex: 1;
-  min-width: 0;
-  max-width: 560px;
-  margin-left: auto;
-  margin-right: auto;
+  min-height: 0;
 }
-.mh-search {
-  height: 36px;
+.hsearch-wrap {
+  position: relative;
+  z-index: var(--z-sticky);
+  max-width: 1672px;
+  margin: 0 auto;
+}
+.hsearch {
+  height: 46px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 4px 0 12px;
-  border-radius: var(--radius-btn);
-  background: var(--color-bg);
-  border: 1px solid var(--color-line);
-  color: var(--color-ink-3);
-  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
-}
-.mh-search:focus-within {
-  border-color: var(--color-brand);
+  gap: 10px;
+  padding: 0 6px 0 14px;
+  border-radius: var(--radius-card);
   background: var(--color-surface);
+  border: 1px solid var(--color-line-strong);
+  color: var(--color-ink-3);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
-.mh-input {
+.hsearch:focus-within {
+  border-color: var(--color-brand);
+  box-shadow: var(--shadow-card), 0 0 0 3px var(--color-brand-soft);
+}
+.hsearch-input {
   flex: 1;
   min-width: 0;
   height: 100%;
   border: 0;
   outline: 0;
   background: transparent;
-  font-size: 13px;
+  font-size: var(--text-body);
   color: var(--color-ink);
 }
-.mh-input::placeholder {
+.hsearch-input::placeholder {
   color: var(--color-ink-3);
 }
-.mh-input::-webkit-search-cancel-button {
+.hsearch-input::-webkit-search-cancel-button {
   display: none;
 }
-.mh-go {
-  height: 28px;
-  padding: 0 12px;
+.hsearch-kbd {
+  flex: none;
+}
+.hsearch-clear {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  display: grid;
+  place-items: center;
+  color: var(--color-ink-3);
+  background: transparent;
+  flex: none;
+}
+.hsearch-clear:hover {
+  background: var(--color-surface-2);
+  color: var(--color-ink);
+}
+.hsearch-go {
+  height: 34px;
+  padding: 0 16px;
   border-radius: var(--radius-btn);
   background: var(--color-brand);
   color: var(--color-on-brand);
-  font-size: 12px;
+  font-size: var(--text-page);
   font-weight: 700;
   flex: none;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-.mh-go:hover {
+.hsearch-go:hover {
   opacity: 0.9;
 }
-.mh-sug {
+.hsearch-sug {
   position: absolute;
-  top: 42px;
+  top: 52px;
   left: 0;
   right: 0;
   background: var(--color-surface);
@@ -745,18 +776,18 @@ body.fs-on .rstrip {
   flex-direction: column;
   gap: 2px;
 }
-.mh-sug-item {
+.hsearch-sug-item {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-btn);
-  font-size: 13px;
+  font-size: var(--text-page);
   color: var(--color-ink);
   text-align: left;
   background: transparent;
 }
-.mh-sug-item:hover {
+.hsearch-sug-item:hover {
   background: var(--color-surface-2);
 }
 .mh-right {
@@ -764,6 +795,7 @@ body.fs-on .rstrip {
   align-items: center;
   gap: 6px;
   flex: none;
+  margin-left: auto;
 }
 
 /* ══════════════ 第四栏：右栏小助手（280 / 收起 44 竖条） ══════════════ */

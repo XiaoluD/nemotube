@@ -840,7 +840,7 @@ export function PlatformAccountTab({ platform }: { platform: "bili" | "douyin" }
           ) : (
             <div className="acct-login">
               <button type="button" className="btn ok" disabled={qrBusy} aria-busy={qrBusy} onClick={() => void startBiliQr()}>
-                {qrBusy ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="monitor" size={14} />}
+                {qrBusy ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="bili" size={14} />}
                 {qrBusy ? "正在生成二维码…" : "扫码登录 B 站"}
               </button>
               <span className="hint">推荐：用哔哩哔哩 App 扫码并在手机上确认，无需输入密码。</span>
@@ -850,7 +850,7 @@ export function PlatformAccountTab({ platform }: { platform: "bili" | "douyin" }
           <>
             <div className="acct-login">
               <button type="button" className="btn ok" disabled={webBusy} aria-busy={webBusy} onClick={() => void startDyWeb()}>
-                {webBusy ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="live" size={14} />}
+                {webBusy ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="douyin" size={14} />}
                 {webWaiting ? "重新聚焦登录窗口" : "打开抖音登录窗口"}
               </button>
               <span className="hint">在 NemoTube 内置窗口里扫码 / 手机号登录抖音；检测到登录后自动保存凭据并关闭窗口。</span>

@@ -14,7 +14,7 @@ import { PLATFORM_LABEL, PLATFORMS, vidInPlatform, type Platform } from "../stor
 import { fmtDur, fmtPos } from "../core/format";
 import type { FeedVideo } from "../core/types";
 
-const PLAT_ICON: Record<Platform, IconName> = { youtube: "tube", bili: "monitor", douyin: "live" };
+const PLAT_ICON: Record<Platform, IconName> = { youtube: "yt", bili: "bili", douyin: "douyin" };
 
 export interface AssistantProps {
   width: number;

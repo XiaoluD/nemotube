@@ -9,6 +9,7 @@ import { errorToastText } from "../core/errors";
 import { imgSrc, localAgo, localViews } from "../core/format";
 import { YT_CHIPS } from "../core/chips";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
+import { HomeSearch } from "./HomeSearch";
 import type { FeedVideo } from "../core/types";
 
 function toGrid(items: FeedVideo[]): GridItem[] {
@@ -31,9 +32,15 @@ function toGrid(items: FeedVideo[]): GridItem[] {
 
 export function HomePage() {
   const { state } = useStore();
-  if (state.ui.platform === "bili") return <BiliPage />;
-  if (state.ui.platform === "douyin") return <DouyinPage />;
-  return <YouTubeHome />;
+  /* 需求 15：搜索框只挂在首页（顶部通栏）——中栏头不再有搜索框；内容页各自带 .page-scroll，放进 .home4-body 里滚动 */
+  return (
+    <div className="home4">
+      <HomeSearch />
+      <div className="home4-body">
+        {state.ui.platform === "bili" ? <BiliPage /> : state.ui.platform === "douyin" ? <DouyinPage /> : <YouTubeHome />}
+      </div>
+    </div>
+  );
 }
 
 /* ══════════════ 首页 · 为你推荐（YouTube） ══════════════ */
@@ -103,7 +110,7 @@ function YouTubeFeed({ chip }: { chip: string }) {
           <PageEmpty
             icon="film"
             title="还没有推荐"
-            sub="点「换一批」重新拉取，或直接在顶栏搜索想看的视频"
+            sub="点「换一批」重新拉取，或在上方搜索框搜索想看的视频"
             action={{ label: "刷新推荐", onClick: () => void actions.loadHome() }}
           />
         ) : (
@@ -530,7 +537,7 @@ function BiliPage() {
           <PageEmpty
             icon="film"
             title="暂时没有内容"
-            sub="点「刷新」重试，或到顶部搜索 B 站视频"
+            sub="点「刷新」重试，或到首页搜索框搜 B 站视频"
             action={{ label: "刷新", onClick: () => void actions.loadBili("replace") }}
           />
         ) : (
@@ -900,7 +907,7 @@ export function SearchPage() {
           <PageEmpty
             icon="search"
             title="搜点什么"
-            sub={platform === "bili" ? "在顶部搜索框输入关键词，回车即可搜索 B 站" : "在顶部搜索框输入关键词，回车即可搜索 YouTube"}
+            sub={platform === "bili" ? "回首页，在上方搜索框输入关键词回车即可搜索 B 站" : "回首页，在上方搜索框输入关键词回车即可搜索 YouTube"}
           />
         ) : s.loading && s.items.length === 0 ? (
           <GridSkeleton n={platform === "bili" ? 15 : 10} />
