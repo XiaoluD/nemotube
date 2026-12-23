@@ -776,3 +776,27 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - **真网验证**：新增 `#[ignore]` 冒烟 `live_bili_qr_generate_then_poll_waiting`（`YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_bili_qr -- --ignored --nocapture`）→ **通过**：真实生成 `size=45`（v7）矩阵，首轮 poll 返回 `state="waiting"`；另用 macOS Vision `VNDetectBarcodesRequest` 解码自编码器渲染的 PNG，payload 与 B站 返回的扫码 URL **逐字符一致**（二维码本身可扫）。
 - **验证**：`verify.sh` 全绿（Rust 159 passed / 5 ignored、web 28 pass、tsc 0、契约 81/81）；重打包 70M 冒烟 `OK: mpv kernel ready`；重启 PID 29495。
 - **仍待手测**：手机 B站 App 实扫 → 手机确认 → 账号卡；抖音内置窗真网登录。
+
+### §28 账号胶囊 / 原生出画 / 第二栏遮挡 / 抖音云列表四修（2026-12-23 16:5x，commit 7df2abb）· 仍为 IPC v1.8（81 命令）
+
+Sean 实测四点反馈（登录后仍显示匿名；B站/抖音点开视频只有声音没图像或很慢；点开视频遮盖第二栏；抖音读不到收藏/稍后看、关注只有 20 条、B站关注只有 50 个）。
+
+| # | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | B站/抖音 登录后顶栏右上仍「XX 匿名」 | `Mhead4.tsx` 账号胶囊只认 YouTube（`ytOn && auth.logged_in`），未登分支写死「`${pLabel} 匿名`」；`platAuth` 根本没读 | 解构 `platAuth`，B站读 `platAuth.bili` / 抖音读 `platAuth.dy`；已登 → `Avatar` + `account.name`，`title/aria` =「`X 账号：名`」；未登 →「未登录」+「登录 X 账号」 |
+| 2 | B站/抖音 有声音没画面（截图视频区为纸色；日志 `loaded` + `首帧` + `geometry-ack` 全正常） | P1 四栏壳给根节点 `.app.shell4` 加了 `background: var(--color-bg)`；原生壳透明洞只把 `body` / `.watch` / `.watch-screen` 设透明，根节点的纸色底仍把垫在 webview 下的 mpv 视图整块盖住（截图像素亮度 242.7 = 纸色） | `shell.css`：`html.native body.po-on .app.shell4 { background: transparent; }`（与 `content.css` 的 `.watch/.watch-screen` 透明规则成链）；`player.rs::play_external` 日志增 `resolve_ms`（取流耗时，排查起播慢） |
+| 3 | 三平台点开视频都遮盖第二栏 | `shell.css` `.app.shell4.w-on .lcol, .rbar, .rstrip { display:none }` 把第二栏也藏了，`.watch` 铺满轨右全部宽度 | `.w-on` 只隐藏 `.rbar/.rstrip`；`.lcol` 保留；`.watch` 仍 `absolute inset:0` 于 `.stage-wrap`（只占中栏）；全屏 `body.fs-on` 仍隐藏壳层并铺满整窗 |
+| 4a | 抖音收藏/稍后看列表为空 | ① 收藏 `aweme/listcollection` 被 Argus 网关 403（`Blocked by ArgusSecurityPlugin Uifid Not Found`）；② 稍后看列表键是 `items` 而非 `aweme_list`，翻页游标是响应 `offset` 大数 | `douyin.rs::dy_get/dy_post`：cookie 有 `UIFID`/`UIFID_TEMP` 时加请求头 `x-tt-argus: 1` + `uifid`（`dy_ctx` 返回 4 元组）；`watch_later` 取 `items` 键、下一页取响应 `offset`；`collections` `count=20` + 响应 `cursor` 游标 |
+| 4b | 抖音关注只有 20 / B站只有 50 | ① 抖音 `following`/`watchlater`/`history` 的 `has_more` 是 JSON **Bool**，`as_i64_any` 不认 Bool → 恒 0 → `has_more=false`，无「加载更多」；② 前端 `state.ts::plist/ok` append 时 `channels` 整体替换（未合并）→ 加载更多第二页顶掉第一页，永远只有一页；③ 未回传 total | `as_i64_any` 认 Bool（`true→1`）+ 新 `more_flag`；`following` 回传 `total`、下一页 offset 按**原始数组长度**推进；`state.ts` append 时 channels 按 id 合并去重；`PlatListSlice.total` + `store.tsx` 透传 + `ListCol.tsx` 订阅头/页脚「已加载 N / 共 T 个关注」；`DyFollowingResult.total?` |
+
+**真网实测（2026-12-23，cookie 账号，代理 127.0.0.1:7890）**：
+- 抖音：`following(0)` p1=20、`following(20)` p2=20 不重复、`total=882`、`has_more=true`；`collections(0)` p1=20、`has_more=true`、`cursor=1797972638459236`；`watch_later(0)` p1=10、`has_more=true`、`offset=1797985998946538`；`history(0)` p1=20、`has_more=true`。
+- B站：`followings p1/p2` 各 50、`total=514`、`has_more=true`（后端分页本来正确，问题在前端合并）；`fav_folders` 5 个、`fav_videos` p1=17 / p2=19、`watch_later` 21、`history` p1=19。
+- 冒烟测试：`live_dy_logged_in_lists` 改为带断言（关注两页不重复 + total>一页 + 收藏/稍后看/历史非空且翻页不同）；`bili.rs` 新增 `#[ignore] live_bili_logged_in_lists`（关注 p1/p2、收藏夹/夹内视频、稍后看、历史、取流 qn/heights/host）。
+
+**验证（2026-12-23 16:5x，macOS arm64）**：
+- `bash scripts/verify.sh`：全绿 —— 契约闸门（81/81）· `cargo test --lib` 160 passed / 7 ignored（+1 单测 `more_flag_accepts_bool_and_number`）· `tsc --noEmit` 0 · web `npm test` 29 pass（+1 reducer channels 合并/total 单测；mock B站关注 18+12、抖音关注 8+4、均带 total/has_more 翻页）· vite build · tokens/icons/contract.lint 全 0。
+- 无头 UI 冒烟 `/tmp/nt_smoke5.py`（`http.server` 起 dist，Chrome 1440×900，mock + 手动加 `html.native` 验证透明洞 CSS 链）→ **`P5 SMOKE OK`**：B站未登「未登录」→ 扫码登录后 Mhead4「小丑鱼不吃鱼」/tip「B站 账号：小丑鱼不吃鱼」；关注第 1 页 18「18 / 共 30 个关注」→ 点加载更多 30、前 18 行不变、页脚「已加载 30 / 共 30」、more 消失；收藏/稍后看/历史回归；抖音登录后 Mhead4「江城的阿哲」；关注 8→12 同理；观看态 `lcol=(64,0 300x900)`、`watch=(364,52 1076x848)`、`screen=(364,52 696x392)`、右栏隐藏、`watch.x ≥ lcol.right`、`.watch` 与 `.main4` 等宽、`mhead4` 仍在；背景色链 `shell/main/stage/watch/watchMain/screen/body` 全 `rgba(0,0,0,0)`；`fs-on` 下观看页 1440×900 且隐藏第二栏；非 `ntimg://` 控制台错误 0。
+- 重打包：`NemoTube.app` **69.96 MiB** / 50 dylib / codesign valid；`open -n` 重启 **PID 39752**（08:50:57Z 启动日志 attach=true / kernel ready）。
+
+**仍待手测**：原生壳下 B站 / 抖音 实际出画（透明链已在 Chromium 用同 class 组合断言，真机看 mpv 画面是否如期露出）；`resolve_ms` 日志观察两站起播取流耗时。
