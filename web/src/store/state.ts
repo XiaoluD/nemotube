@@ -168,6 +168,24 @@ export function storePlatform(p: Platform): void {
   }
 }
 
+/** 右侧「小助手」栏收起态（§26 四栏壳：展开 280 / 收起 44 竖条）。localStorage `nemotube.assistant.v1`。 */
+const ASST_KEY = "nemotube.assistant.v1";
+export function loadStoredAssistant(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(ASST_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+export function storeAssistant(collapsed: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(ASST_KEY, collapsed ? "1" : "0");
+  } catch {
+    /* 隐私模式 / 配额满：忽略 */
+  }
+}
+
 /** B 站首页栏目：推荐（换一批）/ 热门（分页）/ 排行（分区 rid）。 */
 export type BiliTab = "feed" | "popular" | "ranking";
 /** 抖音首页栏目：推荐流（换一批）/ 热榜。 */
@@ -447,6 +465,8 @@ export interface UiState {
   page: Page;
   /** 当前平台（左侧切换卡）：首页 / 搜索 / 订阅 / 历史 / 收藏 / 稍后看 / 账号 全部按它分派 */
   platform: Platform;
+  /** 右栏「小助手」收起（§26 四栏壳：true = 44px 竖条，false = 280px 展开） */
+  asstCollapsed: boolean;
   /** 返回栈（一层）：从首页进搜索 / 频道页时记下来处 */
   backPage: Page | null;
   /** ⌘F / 打开搜索页：每次 +1 当信号用（顶栏搜索框 focus） */
@@ -566,6 +586,7 @@ export function initialState(): AppState {
       railCollapsed: false,
       page: "home",
       platform: loadStoredPlatform(),
+      asstCollapsed: loadStoredAssistant(),
       backPage: null,
       searchTick: 0,
     },

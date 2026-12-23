@@ -691,3 +691,31 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 **验证**（chrome headless，逐个 tab 切换后量测，`/tmp/check_list5.py`）：5 个 `.proto` 全部 1440×900；裁切溢出 0、越界 0、行内横向溢出 0、控制台错误 0；宽度对账 64+300+796+280=1440（01/02/04/05）与 64+300+1032+44=1440（03）；`free: .llist 82–110 / .mbody 54–236 / .rbody 148–180`；tab / `→` / `G` 总览（5 可见 → 返回单个）/ `#pN` hash / 刷新保持全部通过；结构计数：litem 10/9/8/10/7、lgrp 3/3/3/0/2、l-eq 1/1/1/1/1、l-live 1、l-prog 0/4/8/1/0、l-grip 7、wplayer 2、dm 4、act.b 4、chap 5、rstrip 1、dyplayer 1、dyact 4、acc-on 3×（除 03 无右栏）。修两处真实问题：L4 合集标题 → 「合集 · NAS 入门到入坑」并补相关推荐 3；`.rsec .q-row.on{margin:0;padding:5px 6px}` 消除在播队列行 −6px 负外边距造成的 6px 横向溢出。
 
 **仍未做**：等用户从 5 个里选组合 + 回答 `align-plan.md §7` 的 4 个小项（四栏默认 + 03 收起态？行配方？清单列宽固定/可拖？P3 操作清单？），再进 P1 四栏壳；登录能力仍未写代码（P4，按 §24/§25 口径全量接入）。
+
+---
+
+## §26 四轮拍板（4 小项）+ P1 四栏壳落地（2026-12-23 15:0x–16:xx）
+
+**用户拍板**（原话）：① 「默认用 01 标准四栏（右栏 280），03 只作『右栏收起』态——可以」；② 「行配方按上面三种（频道行 / 视频行 / 竖封行）统一，还是收藏也用频道式的『收藏夹行』——可以」；③ 「第二栏 300 固定，还是允许拖宽 260–340（小丑鱼是 220–460）？——和小丑鱼一致」；④ 「『播放全部 / 自动连播 / 随机 / 拖动排序』是否都进 P3——可以」。
+
+**定稿几何**：`64 左轨 + 清单列 220–460 可拖（默认 300）+ 主区 + 右栏小助手 280 / 收起 44 竖条`（1440 → 主区 796，3 列；右栏收起 → 主区 1032，4 列；1120 → 主区 476，2 列；1280 → 636，2 列，实测 0 横向溢出）。主区网格下限 `minmax(200px,1fr)`，gap `20px 12px`，`.page-in` padding `16px 20px 32px`。
+
+**P1 实现**（文件级）：
+
+| 文件 | 改动 |
+|---|---|
+| `web/src/store/state.ts` | `UiState.asstCollapsed`；`ASST_KEY = "nemotube.assistant.v1"`；`loadStoredAssistant()` / `storeAssistant()`（无 localStorage 环境不抛错）；`initialState()` 读取持久化 |
+| `web/src/store/store.tsx` | `Actions.toggleAssistant()`（写 localStorage + `ui` patch）；`refreshCounts()` 历史改 `{ limit: 100 }` 并回填 `historyItems`（喂「继续观看」清单） |
+| `web/src/styles/shell.css`（新） | 四栏壳全部样式：`:root{--lcol-w/--rail4-w/--rbar-w/--rstrip-w/--mhead4-h/--rail4-btn/--l-av-c}`；`.app.shell4` + `.main4`；`.w-on` / `body.fs-on` 隐藏规则；左轨 `.rail4`（44 键 / 选中左缘 3px 光条 / 状态点 `.rl-dot.ok` / 数字角标 `.rl-num` / `.rl-user`）；清单列 `.lcol`（头 52 / 搜索 36 / 分组 `.lgrp` 3px 品牌条 / 频道行 `.l-av 40 + .l-live 贴角 + .l-cnt 胶囊` / 视频行 `.l-th 64×36` + `.l-eq` 声波 + `.l-prog` 2px / 页脚 36 / 拖动柄 `.lcol-resize` 8px 热区 + hover 2px 品牌线）；中栏头 `.mhead4`（`.mh-crumb` / `.mh-search` / `.mh-sug`）；右栏 `.rbar`（`.rhead` / `.rsec` / `.mpc` 迷你播放器 / `.q-row` 队列 / `.acc-row` 账号卡 / `.acc-note`）；竖条 `.rstrip`（`.rs-btn` / `.rs-eq` / `.rs-badge`）；`body.col-resizing`。已加入 `tools/design/design-gates/tokens.lint.js` FILES；tokens 闸门全 0 违规（只有 `--radius-xs` 既有 1 条基线） |
+| `web/src/components/Rail4.tsx`（新） | 第一栏 64：品牌徽 + 平台 tab ×3（`role=tab` / `aria-selected` / `切换到 X` / 绿点=已登录）+ 导航 ×5（`aria-current="page"`，订阅带未读数）+ 设置（`aria-pressed`）+ 账号（`aria-label` 跟平台） |
+| `web/src/components/ListCol.tsx`（新） | 第二栏清单：`mode ∈ continue / subs / history / favorites / watchlater / channel`；`continue` 取 `historyItems` 过滤本平台 + 进度 1–95%，`useEffect` 进模式即 `refreshCounts()`；`subs`：YouTube 已登 → 账号订阅频道（全部订阅 + 频道行，点击 `subsPick`），YouTube 未登 → `rail.sources` 订阅源 + 播放列表（点击 `selectView`），B站 / 抖音 → 匿名空态（「订阅待登录接入」+ 去账号）；历史按天分组（今天 / 昨天 / 更早）；收藏 / 稍后看走 `lib` 或 `stage`；频道页 → 该频道视频清单；本地筛选 `q`（Esc 清空 → 模糊）；页脚左提示 + 右口径；拖动柄 `role="separator"` + `aria-valuenow/min/max` + `onPointerDown` / `onDoubleClick` / 键盘 ←/→ ±10 |
+| `web/src/components/Mhead4.tsx`（新） | 中栏头：返回键 + 面包屑（平台 › 当前页：首页 / 搜索：q / 频道 › 名 / 观看历史 / 收藏 / 稍后观看 / 订阅 › 源名 / 在播标题）+ 居中搜索（迁移 `HeadBar` 的 `submitSearch` / `ui.searchTick` 聚焦 / Esc 三级 / B站·抖音联想 220ms 防抖 / 点外收起）+ `.mh-right` 账号胶囊（复用 `.tb2-user`） |
+| `web/src/components/Assistant.tsx`（新） | 右栏「小助手」：展开 `.rbar` 280 = `.rhead`（小助手 + 平台 + 折叠键 `chevronRight`）+ `.rbody` 三段（① 正在播放：`.mpc` 封面 / 标题 / 频道 · 时长 / 进度条 / `pos / dur` / 播放暂停 `togglePause` / 观看 `focusPlayer`；无在播 → `.mpc-empty` ② 接下来播放：`watch.detail.related` 优先，缺省回落当前平台列表流（`home.items` / `bili.items` / `dy.items`），剔除在播，最多 8 条，点击 `playVideo` ③ 账号：三平台 `.acc-row`（YouTube 真实登录态 / B站 抖音 匿名，点开设置账号页）+ `.acc-note` Cookie 说明）；收起 `.rstrip` 44 = 展开（`arrowLeft`）/ 在播声波 `.rs-eq` / 队列 `.rs-badge` 数 / 账号 / 留白 / 设置 |
+| `web/src/App.tsx` | 壳层改 `app shell4` + `Rail4` + `ListCol` + `main4(Mhead4 + stage-wrap)` + `Assistant`；`showOverlay` → 加 `w-on`；列宽状态 `lcolW`（`LCOL_MIN 220 / LCOL_MAX 460 / LCOL_DEF 300`，`clampLcol`）、`--lcol-w` 行内 CSS 变量、window `pointermove/up/cancel` 驱动、`body.col-resizing`、双击复位、键盘 ±10；旧 `SideDock` / `HeadBar` 不再渲染（文件保留） |
+| `web/src/main.tsx` | 加 `import "./styles/shell.css"` |
+| `tools/design/design-gates/tokens.lint.js` | `FILES` 加 `shell` |
+| `web/test/platform.test.mjs` | 新增单测「右栏小助手收起态：localStorage 持久化读写 + ui patch（§26 四栏壳）」（内存 localStorage 模拟 / 无 localStorage 环境不抛错 / `initialState` 读持久化 / `reducer ui patch`）；测试 23 → 24 条全过 |
+
+**验证**：`npx tsc --noEmit` 0 错；`npm run build` 通过；`bash scripts/verify.sh` 全绿（含 tokens.lint / contract.lint / 24 tests）；无头冒烟 `/tmp/nt_smoke3.py`（Chrome 1440×900，mock 数据，所有断言通过）：几何 `64 + 300 + 796 + 280 = 1440`、`mhead4 = 52`；三平台 tab 标签 + 导航 5 键随平台切换口径；清单 继续观看（4 条）→ 订阅（7 个源，8 条）→ 历史（5）→ 收藏（5）→ 稍后看（空态）；抖音订阅匿名空态；列宽拖动 +80 → 380、极限 clamp 460、双击 300、键盘 → 310；右栏折叠 → 44 竖条 → 刷新仍收起（localStorage 持久化）→ 展开；中栏搜索提交 → 面包屑「YouTube › 搜索：测试关键词」、切 B站 输入框清空且面包屑「B站 › 搜索」；多视口（1440 / 1280 / 1120）布局审计 0 横向溢出、0 行内溢出、网格 3 / 2 / 2 列，收起右栏 4 / 3 / 3 列。冒烟里 `ERR_UNKNOWN_URL_SCHEME` 是浏览器预览下 mock 封面 `ntimg://` 的既有噪声（非本次引入）。
+
+**已知边界**：窗口 <1280 不自动收起右栏（用户未拍板）；`HeadBar.tsx` / `SideDock.tsx` 暂留未引用；P2 清单 → 内容（频道页 / 窗口式观看页联动）、P3 首页与操作（播放全部 / 自动连播 / 随机 / 拖动排序 / 换一批 / 视图切换 / 抖音竖封行）、P4 登录能力全量接入（B站 扫码 + Cookie；抖音 扫码 + 内置网页）、P5 深色 均未开始。

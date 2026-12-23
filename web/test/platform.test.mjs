@@ -2,7 +2,14 @@
 // 依赖 test/run.mjs 先用 esbuild 把 src/store/state.ts · src/core/vidmeta.ts · src/core/mock.ts 打到 node_modules/.cache/nt-test/*.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initialState, platformOfVid, reducer, vidInPlatform } from "../node_modules/.cache/nt-test/store/state.mjs";
+import {
+  initialState,
+  loadStoredAssistant,
+  platformOfVid,
+  reducer,
+  storeAssistant,
+  vidInPlatform,
+} from "../node_modules/.cache/nt-test/store/state.mjs";
 import { isExternalVid, lookupVid, rememberFeed, rememberVid } from "../node_modules/.cache/nt-test/core/vidmeta.mjs";
 import { resetLocalLib, wlAdd, wlHas, wlList, wlRemove } from "../node_modules/.cache/nt-test/core/locallib.mjs";
 import { mockInvoke } from "../node_modules/.cache/nt-test/core/mock.mjs";
@@ -29,6 +36,32 @@ test("ui.platform：初始 youtube；platform 消息切换来源", () => {
   assert.equal(s.ui.platform, "bili");
   s = reducer(s, { type: "platform", platform: "douyin" });
   assert.equal(s.ui.platform, "douyin");
+});
+
+test("右栏小助手收起态：localStorage 持久化读写 + ui patch（§26 四栏壳）", () => {
+  const store = new Map([["nemotube.assistant.v1", "1"]]);
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  try {
+    assert.equal(loadStoredAssistant(), true);
+    storeAssistant(false);
+    assert.equal(store.get("nemotube.assistant.v1"), "0");
+    assert.equal(loadStoredAssistant(), false);
+    storeAssistant(true);
+    assert.equal(loadStoredAssistant(), true);
+    // initialState 读持久化值；reducer 的 ui patch 切 asstCollapsed
+    let s = initialState();
+    assert.equal(s.ui.asstCollapsed, true);
+    s = reducer(s, { type: "ui", patch: { asstCollapsed: false } });
+    assert.equal(s.ui.asstCollapsed, false);
+  } finally {
+    delete globalThis.localStorage;
+  }
+  // 无 localStorage 环境（node / 隐私模式）：读回默认 false，写不抛错
+  assert.equal(loadStoredAssistant(), false);
+  storeAssistant(true);
 });
 
 test("B 站切片：tab / rid / 换一批 freshIdx / 追加分页", () => {

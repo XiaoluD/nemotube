@@ -1,12 +1,15 @@
-// App：MyDouyin 式内容客户端壳 —— 左浮动 Dock + 顶栏（返回 / 标题 / 居中大搜索 / 账号）+ 内容页
-//   + 观看页（play.overlay 覆盖）+ 评论抽屉（真 InnerTube 评论）+ 错误面板 + 迷你播放条 + 各类弹层
+// App：四栏壳（§26）—— 左轨 64（Rail4）+ 第二栏清单 220–460 可拖（ListCol）+ 中栏（Mhead4 + 内容页 / 观看页）
+//   + 右栏小助手 280 / 收起 44（Assistant）；观看覆盖态（play.overlay）隐藏第二栏与右栏、保留左轨，观看页保持窗口式
+//   + 评论抽屉（真 InnerTube 评论）+ 错误面板 + 迷你播放条 + 各类弹层
 // 全局快捷键（展示表 = components/shortcuts.ts 的 SHORTCUT_GROUPS，两边必须一致）：
 //   ⌘K 搜索面板 · ⌘F 聚焦顶栏搜索框 · ⌘⇧V 粘贴播放 · ⌘, 设置(开关) · Esc 关闭/返回 · ? 快捷键浮层
 //   裸键（输入框/可编辑元素聚焦时不触发）：Space 播放暂停 · ←/→ ∓10s · F 全屏 · M 静音 · R 刷新当前页
-import { useEffect } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useStore } from "./store/store";
-import { SideDock } from "./components/SideDock";
-import { HeadBar } from "./components/HeadBar";
+import { Rail4 } from "./components/Rail4";
+import { ListCol } from "./components/ListCol";
+import { Mhead4 } from "./components/Mhead4";
+import { Assistant } from "./components/Assistant";
 import { HomePage, SearchPage, ChannelPage } from "./components/ContentPages";
 import { ListPage } from "./components/ListPage";
 import { WatchPage } from "./components/WatchPage";
@@ -19,6 +22,12 @@ import { AddSourceDialog } from "./components/AddSourceDialog";
 import { ShortcutsOverlay } from "./components/ShortcutsOverlay";
 import { OverlayHost } from "./components/Dialogs";
 import { ToastLayer } from "./components/Toast";
+
+/* 第二栏清单列宽（§26 拍板：与小丑鱼同口径 220–460，默认 300；双击复位 300，拖动柄上 ←/→ ±10） */
+const LCOL_MIN = 220;
+const LCOL_MAX = 460;
+const LCOL_DEF = 300;
+const clampLcol = (w: number): number => Math.max(LCOL_MIN, Math.min(LCOL_MAX, Math.round(w)));
 
 function isTypingTarget(t: EventTarget | null): boolean {
   if (!(t instanceof HTMLElement)) return false;
@@ -34,6 +43,38 @@ function isInteractiveTarget(t: EventTarget | null): boolean {
 export function App() {
   const { state, actions } = useStore();
   const { play, ui } = state;
+
+  /* 第二栏列宽：指针拖动（pointer capture + window move/up）/ 双击复位 / 键盘 ±10 */
+  const [lcolW, setLcolW] = useState(LCOL_DEF);
+  const dragRef = useRef<{ x: number; w: number } | null>(null);
+  const onResizeStart = (e: ReactPointerEvent<HTMLElement>): void => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    dragRef.current = { x: e.clientX, w: lcolW };
+    document.body.classList.add("col-resizing");
+  };
+  useEffect(() => {
+    const onMove = (e: PointerEvent): void => {
+      if (!dragRef.current) return;
+      setLcolW(clampLcol(dragRef.current.w + (e.clientX - dragRef.current.x)));
+    };
+    const onUp = (): void => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      document.body.classList.remove("col-resizing");
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("col-resizing");
+    };
+  }, []);
+  const onLcolReset = (): void => setLcolW(LCOL_DEF);
+  const onLcolBy = (d: number): void => setLcolW((w) => clampLcol(w + d));
   const hasDialog = !!state.dialog;
   const hasMenu = !!state.menu;
   const settingsOpen = ui.settingsTab !== null;
@@ -158,10 +199,21 @@ export function App() {
   }, [showOverlay, ui.fullscreen]);
 
   return (
-    <div className="app">
-      <SideDock />
-      <div className="main">
-        <HeadBar />
+    <div
+      className={"app shell4" + (showOverlay ? " w-on" : "")}
+      style={{ "--lcol-w": `${lcolW}px` } as CSSProperties}
+    >
+      <Rail4 />
+      <ListCol
+        width={lcolW}
+        min={LCOL_MIN}
+        max={LCOL_MAX}
+        onResizeStart={onResizeStart}
+        onReset={onLcolReset}
+        onResizeBy={onLcolBy}
+      />
+      <div className="main4">
+        <Mhead4 />
         <div className="stage-wrap">
           {/* 内容页常驻挂载：观看页只盖在它上面 → 返回时滚动位置保留 */}
           <div className="page" hidden={showError}>
@@ -182,6 +234,7 @@ export function App() {
           {!showOverlay && <MiniBar />}
         </div>
       </div>
+      <Assistant />
 
       {/* 契约 §4：搜索面板 / 添加源 / 设置 三壳常驻挂载（组件内部读 state 并 hidden={!open}），不按 open 条件挂载 */}
       <SearchPalette />

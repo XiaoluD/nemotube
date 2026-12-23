@@ -6,6 +6,7 @@ import "./styles/app.css";
 import "./styles/content.css"; /* MyDouyin 式内容客户端（Dock / 顶栏 / 网格 / 观看页 / HUD） */
 import "./styles/panels.css";
 import "./styles/panels2.css";
+import "./styles/shell.css"; // 四栏壳（§26：左轨 64 / 清单列 220–460 / 中栏头 / 右栏小助手）
 import { StoreProvider } from "./store/store";
 import { App } from "./App";
 import { IS_TAURI } from "./core/ipc";

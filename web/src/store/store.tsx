@@ -44,6 +44,7 @@ import {
   reducer,
   SKIN_LABEL,
   storePlatform,
+  storeAssistant,
   vidInPlatform,
   SKINS,
   synthVideo,
@@ -220,6 +221,8 @@ export interface Actions {
   /** `?` 快捷键浮层（ShortcutsOverlay） */
   openShortcuts(): void;
   closeShortcuts(): void;
+  /** 右栏「小助手」收起 / 展开（§26 四栏壳；持久化到 localStorage） */
+  toggleAssistant(): void;
   /** 侧栏 inline 过滤框（#q） */
   setRailQuery(q: string): void;
   /** ⌘F：请求聚焦侧栏过滤框（railFocusTick+1；侧栏收起时先展开） */
@@ -430,9 +433,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
 
   const refreshCounts = async (): Promise<void> => {
     const seq = ++countSeq;
-    const [h, f] = await Promise.all([api.ytHistoryList({ limit: 1 }), api.ytFavList({ limit: 200 })]);
+    // 历史顺手取前 100 条：既拿 total 也给「继续观看」清单（§26 第二栏）还原条目
+    const [h, f] = await Promise.all([api.ytHistoryList({ limit: 100 }), api.ytFavList({ limit: 200 })]);
     if (seq !== countSeq) return;
-    if (h.ok) dispatch({ type: "history", total: h.value.total });
+    if (h.ok) dispatch({ type: "history", items: h.value.items, total: h.value.total });
     if (f.ok) dispatch({ type: "favorites", items: f.value.items, total: f.value.total, ids: f.value.items.map((i) => i.vid) });
   };
 
@@ -1983,6 +1987,12 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       dispatch({ type: "ui", patch: { ...closedShellViews(), shortcutsOpen: true } });
     },
     closeShortcuts: () => dispatch({ type: "ui", patch: { shortcutsOpen: false } }),
+
+    toggleAssistant: () => {
+      const next = !get().ui.asstCollapsed;
+      storeAssistant(next);
+      dispatch({ type: "ui", patch: { asstCollapsed: next } });
+    },
 
     setRailQuery: (q) => dispatch({ type: "ui", patch: { railQuery: q } }),
 

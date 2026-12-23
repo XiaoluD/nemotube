@@ -29,6 +29,7 @@ const FILES = [
   { rel: 'web/src/styles/content.css', label: 'content' },
   { rel: 'web/src/styles/panels.css', label: 'panels' },
   { rel: 'web/src/styles/panels2.css', label: 'panels2' },
+  { rel: 'web/src/styles/shell.css', label: 'shell' },
 ];
 const SOURCES = FILES.map((f) => ({ ...f, css: fs.readFileSync(path.join(ROOT, f.rel), 'utf8') }));
 
