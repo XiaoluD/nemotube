@@ -2,8 +2,9 @@
 // 依赖 test/run.mjs 先用 esbuild 把 src/store/state.ts · src/core/vidmeta.ts · src/core/mock.ts 打到 node_modules/.cache/nt-test/*.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initialState, reducer } from "../node_modules/.cache/nt-test/store/state.mjs";
+import { initialState, platformOfVid, reducer, vidInPlatform } from "../node_modules/.cache/nt-test/store/state.mjs";
 import { isExternalVid, lookupVid, rememberFeed, rememberVid } from "../node_modules/.cache/nt-test/core/vidmeta.mjs";
+import { resetLocalLib, wlAdd, wlHas, wlList, wlRemove } from "../node_modules/.cache/nt-test/core/locallib.mjs";
 import { mockInvoke } from "../node_modules/.cache/nt-test/core/mock.mjs";
 
 const fv = (vid, extra = {}) => ({
@@ -99,37 +100,52 @@ test("抖音切片：推荐流 refreshIdx 回填 / 热榜 / 错误互不污染",
   assert.equal(s.dy.hot.length, 1); // 错误不清空已有热榜
 });
 
-test("搜索来源：search/platform 重置切片；search/start 带 platform；迟到的旧关键词建议被丢弃", () => {
+test("搜索分平台独立：三份切片互不串；迟到的旧关键词建议被丢弃；B 站分页回填", () => {
   let s = initialState();
+  assert.deepEqual(Object.keys(s.searches).sort(), ["bili", "douyin", "youtube"]);
+
+  // YouTube 搜索
   s = reducer(s, { type: "search/start", q: "猫", sort: "", upload: "", kind: "", platform: "youtube" });
-  s = reducer(s, { type: "search/ok", items: [fv("dQw4w9WgXcQ")], cursor: "next" });
-  assert.equal(s.search.items.length, 1);
+  s = reducer(s, { type: "search/ok", items: [fv("dQw4w9WgXcQ")], cursor: "next", platform: "youtube" });
+  assert.equal(s.searches.youtube.items.length, 1);
+  assert.equal(s.searches.youtube.q, "猫");
 
+  // 抖音联想（切到抖音不改 YouTube 切片）
   s = reducer(s, { type: "search/platform", platform: "douyin", q: "猫猫", searched: true });
-  assert.equal(s.search.platform, "douyin");
-  assert.equal(s.search.q, "猫猫");
-  assert.equal(s.search.items.length, 0);
-  assert.equal(s.search.cursor, null);
-  assert.equal(s.search.searched, true);
+  assert.equal(s.searches.douyin.q, "猫猫");
+  assert.equal(s.searches.douyin.searched, true);
+  assert.equal(s.searches.douyin.items.length, 0);
+  assert.equal(s.searches.youtube.q, "猫"); // 独立保留
+  assert.equal(s.searches.youtube.items.length, 1);
 
-  s = reducer(s, { type: "search/suggest/start", q: "猫猫" });
-  assert.equal(s.search.suggestLoading, true);
-  const stale = reducer(s, { type: "search/suggest/ok", q: "狗", items: ["狗视频"] });
+  s = reducer(s, { type: "search/suggest/start", q: "猫猫", platform: "douyin" });
+  assert.equal(s.searches.douyin.suggestLoading, true);
+  const stale = reducer(s, { type: "search/suggest/ok", q: "狗", items: ["狗视频"], platform: "douyin" });
   assert.equal(stale, s); // 旧关键词响应 → 原 state 引用
-  s = reducer(s, { type: "search/suggest/ok", q: "猫猫", items: ["猫猫视频", "猫猫现场"] });
-  assert.deepEqual(s.search.suggest, ["猫猫视频", "猫猫现场"]);
-  assert.equal(s.search.suggestLoading, false);
+  s = reducer(s, { type: "search/suggest/ok", q: "猫猫", items: ["猫猫视频", "猫猫现场"], platform: "douyin" });
+  assert.deepEqual(s.searches.douyin.suggest, ["猫猫视频", "猫猫现场"]);
+  assert.equal(s.searches.douyin.suggestLoading, false);
 
-  // B 站搜索：page/hasMore 回填 + 追加合并
+  // B 站搜索：page/hasMore 回填 + 追加合并（不带 platform 时落到当前 ui.platform）
   s = reducer(s, { type: "search/start", q: "编程", sort: "click", upload: "", kind: "", platform: "bili" });
-  assert.equal(s.search.platform, "bili");
-  s = reducer(s, { type: "search/ok", items: [fv("bili:BV0000000020")], cursor: null, page: 1, hasMore: true });
-  assert.equal(s.search.page, 1);
-  assert.equal(s.search.hasMore, true);
-  s = reducer(s, { type: "search/ok", items: [fv("bili:BV0000000021")], cursor: null, append: true, page: 2, hasMore: false });
-  assert.equal(s.search.items.length, 2);
-  assert.equal(s.search.page, 2);
-  assert.equal(s.search.hasMore, false);
+  assert.equal(s.searches.bili.q, "编程");
+  s = reducer(s, { type: "search/ok", items: [fv("bili:BV0000000020")], cursor: null, page: 1, hasMore: true, platform: "bili" });
+  assert.equal(s.searches.bili.page, 1);
+  assert.equal(s.searches.bili.hasMore, true);
+  s = reducer(s, { type: "search/ok", items: [fv("bili:BV0000000021")], cursor: null, append: true, page: 2, hasMore: false, platform: "bili" });
+  assert.equal(s.searches.bili.items.length, 2);
+  assert.equal(s.searches.bili.page, 2);
+  assert.equal(s.searches.bili.hasMore, false);
+
+  // 切平台不改任何搜索切片，也不改其它平台的关键词
+  s = reducer(s, { type: "platform", platform: "douyin" });
+  assert.equal(s.searches.bili.items.length, 2);
+  assert.equal(s.searches.youtube.q, "猫");
+
+  // 缺省 platform：跟随当前 ui.platform（douyin）
+  s = reducer(s, { type: "search/platform", q: "新词", searched: true });
+  assert.equal(s.searches.douyin.q, "新词");
+  assert.equal(s.searches.bili.q, "编程");
 });
 
 test("watch/related：只合并进当前视频的 detail，紧接着的旧 vid 相关推荐被丢弃", () => {
@@ -203,6 +219,55 @@ test("vidmeta：只记外部 vid；合并保留旧封面；YouTube 11 位不落�
   const c = lookupVid("dy:7300000000000000002");
   assert.equal(c.title, "抖音标题");
   assert.equal(c.thumb, "https://p3.douyinpic.com/b.jpg");
+});
+
+/* ══════════════════════════ 分平台本机数据（locallib / 历史收藏隔离） ══════════════════════════ */
+
+test("locallib：本机稍后看按平台独立；wlHas 认前缀；YouTube vid 不入库", () => {
+  resetLocalLib();
+  const b1 = "bili:BV1xx411c7mD";
+  const d1 = "dy:7300000000000000001";
+  wlAdd("bili", b1, 100);
+  wlAdd("douyin", d1, 200);
+  assert.deepEqual(wlList("bili").map((e) => e.vid), [b1]);
+  assert.deepEqual(wlList("douyin").map((e) => e.vid), [d1]);
+  assert.equal(wlHas(b1), true);
+  assert.equal(wlHas(d1), true);
+  assert.equal(wlHas("dQw4w9WgXcQ"), false);
+  // 幂等 + 去重置顶
+  wlAdd("bili", b1, 300);
+  assert.equal(wlList("bili").length, 1);
+  assert.equal(wlList("bili")[0].at, 300);
+  // 移除只影响自己平台
+  wlRemove(b1);
+  assert.equal(wlHas(b1), false);
+  assert.equal(wlHas(d1), true);
+  resetLocalLib();
+  assert.equal(wlList("douyin").length, 0);
+});
+
+test("分平台状态：platformOfVid / vidInPlatform 判前缀；watch/ok 外部 vid 的 addedWL 读本机稍后看", () => {
+  assert.equal(platformOfVid("dQw4w9WgXcQ"), "youtube");
+  assert.equal(platformOfVid("bili:BV1xx411c7mD"), "bili");
+  assert.equal(platformOfVid("dy:7300000000000000001"), "douyin");
+  assert.equal(vidInPlatform("bili:BV1xx411c7mD", "bili"), true);
+  assert.equal(vidInPlatform("bili:BV1xx411c7mD", "youtube"), false);
+  assert.equal(vidInPlatform("dy:7300000000000000001", "douyin"), true);
+  assert.equal(vidInPlatform("dQw4w9WgXcQ", "youtube"), true);
+  assert.equal(vidInPlatform("dQw4w9WgXcQ", "bili"), false);
+  let s = initialState();
+  s = reducer(s, { type: "watch/start", vid: "bili:BV1xx411c7mD" });
+  s = reducer(s, { type: "watch/ok", detail: { vid: "bili:BV1xx411c7mD", source: "bili", title: "t", channel: "c", channel_id: "", handle: "", subs_text: "", avatar: "", views_text: "", published_text: "", description: "", likes: null, likes_text: "", duration: 60, heights: [], captions: [], related: [], subscribed: false, liked: false } });
+  assert.equal(s.watch.addedWL, false);
+  resetLocalLib();
+  wlAdd("bili", "bili:BV1xx411c7mD", 1);
+  // 换到另一平台 vid → 不串
+  s = reducer(s, { type: "watch/start", vid: "dy:7300000000000000001" });
+  assert.equal(s.watch.addedWL, false);
+  // 回到 B 站 vid → 读本机稍后看（已加入）
+  s = reducer(s, { type: "watch/start", vid: "bili:BV1xx411c7mD" });
+  assert.equal(s.watch.addedWL, true);
+  resetLocalLib();
 });
 
 /* ══════════════════════════ mock（浏览器预览后端） ══════════════════════════ */
@@ -433,4 +498,27 @@ test("mock · 媒体库 / 订阅管理 / 屏蔽清单（v1.6 域 J）", async ()
   assert.equal(hcBad.ok, false);
 
   await call("yt_auth_logout");
+});
+
+test("mock · yt_history_clear 按平台 scope 清历史（只清指定平台，缺省清全部）", async () => {
+  const b = "bili:BV1xx411c7mD";
+  const d = "dy:7300000000000000001";
+  await call("yt_history_add", { vid: b, watched_s: 5, dur: 60 });
+  await call("yt_history_add", { vid: d, watched_s: 5, dur: 60 });
+  await call("yt_history_add", { vid: "dQw4w9WgXcQ", watched_s: 5, dur: 60 });
+
+  const cleared = await call("yt_history_clear", { scope: "bili" });
+  assert.equal(cleared.ok, true);
+  let vids = (await call("yt_history_list", { limit: 100 })).value.items.map((x) => x.vid);
+  assert.ok(!vids.includes(b));
+  assert.ok(vids.includes(d));
+  assert.ok(vids.includes("dQw4w9WgXcQ"));
+
+  await call("yt_history_clear", { scope: "douyin" });
+  vids = (await call("yt_history_list", { limit: 100 })).value.items.map((x) => x.vid);
+  assert.ok(!vids.includes(d));
+  assert.ok(vids.includes("dQw4w9WgXcQ"));
+
+  await call("yt_history_clear", {});
+  assert.equal((await call("yt_history_list", { limit: 100 })).value.total, 0);
 });

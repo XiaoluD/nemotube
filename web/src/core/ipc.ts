@@ -234,9 +234,9 @@ export function ytHistoryList(args?: { offset?: number; limit?: number }): Promi
   return call<HistoryListResult>("yt_history_list", { ...(args ?? {}) });
 }
 
-/** #22 yt_history_clear {} → {} */
-export function ytHistoryClear(): Promise<Result<Empty>> {
-  return call<Empty>("yt_history_clear");
+/** #22 yt_history_clear {scope?} → {}；scope = "youtube"|"bili"|"douyin" 只清该平台，"" / 缺省清全部 */
+export function ytHistoryClear(scope?: string): Promise<Result<Empty>> {
+  return call<Empty>("yt_history_clear", { scope: scope ?? "" });
 }
 
 /** #23 yt_fav_add { vid } → { added: true }（幂等） */

@@ -7,7 +7,7 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Icon, type IconName } from "./Icon";
 import { useStore } from "../store/store";
-import { AccountTab, AboutTab, NetworkTab } from "./SettingsAdvanced";
+import { AccountTab, AboutTab, NetworkTab, PlatformAccountTab } from "./SettingsAdvanced";
 import { SHORTCUT_GROUPS } from "./shortcuts";
 import { APP_ICON_LABEL, APP_ICONS, SKIN_LABEL, SKINS, THEME_LABEL, THEMES, type SettingsTab } from "../store/state";
 import type { Skin, Theme } from "../core/types";
@@ -128,7 +128,8 @@ export function SettingsSheet() {
               {tab === "playback" && <PlaybackTab />}
               {tab === "shortcuts" && <ShortcutsTab />}
               {tab === "network" && <NetworkTab />}
-              {tab === "account" && <AccountTab />}
+              {tab === "account" &&
+                (state.ui.platform === "youtube" ? <AccountTab /> : <PlatformAccountTab platform={state.ui.platform} />)}
               {tab === "about" && <AboutTab />}
             </div>
           </div>

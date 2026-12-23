@@ -121,12 +121,12 @@ export function App() {
         if (!e.repeat) actions.toggleMute();
         return;
       }
-      // R：刷新当前页（首页 → 当前来源重载：YouTube 推荐 / B站 / 抖音；列表 → 订阅源/历史收藏；搜索 → 重搜）
+      // R：刷新当前页（首页 → 当前平台首页重载；列表 → 订阅源/历史收藏/稍后看；搜索 → 按当前平台关键词重搜）
       if (key === "r") {
         e.preventDefault();
         if (e.repeat) return;
         if (ui.page === "home") actions.refreshHome();
-        else if (ui.page === "search" && state.search.q) void actions.runSearch(state.search.q);
+        else if (ui.page === "search" && state.searches[ui.platform].q) void actions.runSearch(state.searches[ui.platform].q);
         else if (ui.page === "ytchannel" && state.ytchannel.cid) actions.openChannel(state.ytchannel.cid);
         else void actions.refreshCurrent();
         return;
@@ -134,7 +134,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actions, hasDialog, hasMenu, settingsOpen, ui.paletteOpen, ui.addOpen, ui.shortcutsOpen, ui.page, state.search.q, state.ytchannel.cid]);
+  }, [actions, hasDialog, hasMenu, settingsOpen, ui.paletteOpen, ui.addOpen, ui.shortcutsOpen, ui.page, ui.platform, state.searches, state.ytchannel.cid]);
 
   const hasPlay = !!play.vid && play.phase !== "idle" && play.phase !== "error";
   const showOverlay = hasPlay && play.overlay;

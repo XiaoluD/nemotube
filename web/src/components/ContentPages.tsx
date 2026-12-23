@@ -4,7 +4,7 @@
 import { useEffect, useState, type UIEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
-import { PLATFORM_LABEL, PLATFORMS, type BiliTab, type DyTab } from "../store/state";
+import { PLATFORM_LABEL, type BiliTab, type DyTab } from "../store/state";
 import { errorToastText } from "../core/errors";
 import { imgSrc, localAgo, localViews } from "../core/format";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
@@ -483,8 +483,9 @@ const BILI_ORDERS: { v: string; l: string }[] = [
 
 export function SearchPage() {
   const { state, actions } = useStore();
-  const s = state.search;
-  const platform = s.platform;
+  // 搜索按平台各自独立：当前平台读自己那份切片（关键词 / 结果 / 排序 / 联想互不影响）
+  const platform = state.ui.platform;
+  const s = state.searches[platform];
 
   const play = (it: GridItem): void => {
     void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
@@ -492,16 +493,16 @@ export function SearchPage() {
 
   const sub = (() => {
     if (platform === "douyin") {
-      if (!s.q) return "输入关键词获取抖音搜索联想（匿名不开放视频搜索）";
+      if (!s.q) return "抖音 · 输入关键词获取搜索联想（匿名不开放视频搜索）";
       if (s.suggestLoading) return "正在获取搜索联想…";
       if (s.suggestErr) return "搜索联想加载失败";
       return s.suggest.length > 0
-        ? `“${s.q}” 的相关搜索词 · 抖音视频搜索需登录，可先去「抖音」页刷推荐`
+        ? `抖音 · “${s.q}” 的相关搜索词 · 抖音视频搜索需登录，可先去首页刷推荐`
         : "没有找到相关搜索词";
     }
-    if (s.searched && !s.loading) return s.items.length > 0 ? `找到 ${s.items.length} 条结果` : "没有找到结果";
-    if (platform === "bili") return "搜索 B 站视频（匿名公开接口），或粘贴 B 站链接 / 分享文案直接播放";
-    return "在顶栏搜索 YouTube 视频、频道，或粘贴链接 / ID 直接播放";
+    if (s.searched && !s.loading) return `${PLATFORM_LABEL[platform]} · ${s.items.length > 0 ? `找到 ${s.items.length} 条结果` : "没有找到结果"}`;
+    if (platform === "bili") return "B 站 · 搜索视频（匿名公开接口），或粘贴 B 站链接 / 分享文案直接播放";
+    return "YouTube · 搜索视频、频道，或粘贴链接 / ID 直接播放";
   })();
 
   return (
@@ -514,21 +515,7 @@ export function SearchPage() {
           </div>
         </div>
 
-        <div className="filters" role="group" aria-label="搜索来源与筛选">
-          <div className="filter-row">
-            <span className="filter-lbl">来源</span>
-            {PLATFORMS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`pill${platform === p ? " on" : ""}`}
-                aria-pressed={platform === p}
-                onClick={() => actions.setPlatform(p)}
-              >
-                {PLATFORM_LABEL[p]}
-              </button>
-            ))}
-          </div>
+        <div className="filters" role="group" aria-label={`${PLATFORM_LABEL[platform]} 搜索筛选`}>
           {platform === "youtube" ? (
             <>
               <div className="filter-row">
@@ -597,7 +584,7 @@ export function SearchPage() {
             <PageEmpty
               icon="search"
               title="搜点什么"
-              sub="输入关键词获取抖音搜索联想；抖音匿名接口不开放关键词搜索，可直接在「抖音」页刷推荐流"
+              sub="输入关键词获取抖音搜索联想；抖音匿名接口不开放关键词搜索，可直接在抖音首页刷推荐流"
             />
           ) : s.suggestErr ? (
             <PageError text={errorToastText(s.suggestErr)} onRetry={() => void actions.runSearch(s.q, { platform: "douyin" })} />

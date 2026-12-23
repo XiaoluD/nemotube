@@ -9,7 +9,7 @@ D-19 的全套能力（账号域 TV OAuth / InnerTube、直连取流 SABR、评�
 > 打包：`npm run build:app` → `NemoTube.app` 68.92 MiB / `Contents/Frameworks` 50 dylib / ad-hoc 已封印 / 冒烟 `[mpv] kernel ready` + `probe mpv=true`；`logs/app.log` 在终端与 `open -n -a` 下都落盘（`DECISIONS.md` §13.1–13.3）。
 > 评审原文：`docs/reviews/{qa-m1,qa-m1-regression,devops-m1,design-m1,architect-m1,pm-m15}.md`；`docs/ADR-001-m1-contract-notes.md`；`docs/DESIGN.md`。
 > **M1 未做 / 待拍板**：mpv 嵌入 Stage（M1.5，先过 R3 0.5d spike、W1 点击联调=0 号任务）· 缩略图/图标/账号/评论（M1.5/M2.5/M3.5/M3.6）· GPL 许可（发 alpha 前必须定）· dmg 未验 · 真点播无人手联调（QA 自动化真机链 11/11 通过）· 见 `DECISIONS.md` §13.4。
-> **当前版本（2026-12-23）**：IPC **v1.7（61 命令）**，在 YouTube 全功能之外接入**哔哩哔哩 / 抖音匿名内容**（域 K：`DECISIONS.md` §21 · `docs/IPC.md` §2 K）：Dock 增 B站 / 抖音入口（推荐 / 热门 / 排行分区 / 热榜）、搜索页三来源切换、顶栏搜索联想、观看页与评论/收藏/历史按 `bili:BV…` / `dy:…` 前缀贯通；契约与现状以 `docs/IPC.md`、`DECISIONS.md` §21 为准（下文 M1 段落保留为历史记录）。
+> **当前版本（2026-12-23）**：IPC **v1.7（61 命令）**，在 YouTube 全功能之外接入**哔哩哔哩 / 抖音匿名内容**（域 K：`DECISIONS.md` §21 · `docs/IPC.md` §2 K）。**平台是顶层维度**（`DECISIONS.md` §22）：左侧 Dock 顶部有 **YouTube / B站 / 抖音 切换卡**（`role=tab`，记在 `localStorage`），三平台各自独立用户体系——首页 / 搜索（三份独立搜索切片）/ 订阅 / 历史 / 收藏 / 稍后看 / 账号面板 全部按当前平台分派、互不串数据；YouTube 走账号体系，B站 / 抖音 匿名（订阅为独立提示页、稍后看由本机 `core/locallib.ts` 按平台存、历史 / 收藏按 `bili:` / `dy:` 前缀隔离，`yt_history_clear{scope}` 按平台清）。契约与现状以 `docs/IPC.md`、`DECISIONS.md` §21–§22 为准（下文 M1 段落保留为历史记录）。
 
 ## 快速运行（开发形态）
 

@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { clamp, nowSec } from "../core/format";
+import { wlHas } from "../core/locallib";
 import type {
   AccountSettings,
   AiSettings,
@@ -131,10 +132,41 @@ export type ViewKind = "inbox" | "history" | "favorites" | "watchlater" | "chann
  *  观看页不在这里：它由 play.overlay 驱动（覆盖在内容页之上，返回即可回到原页面与滚动位置）。 */
 export type Page = "home" | "list" | "search" | "ytchannel";
 
-/** 内容来源（v1.7）：首页 / 搜索按来源分派；Dock「首页 / B站 / 抖音」三键各对一个来源。 */
+/** 平台（v1.7 顶层模型）：YouTube / B站 / 抖音 同级、各带独立用户体系（订阅 · 搜索 · 历史 · 收藏 · 稍后看）。
+ *  左侧「切换卡」改 ui.platform；首页 / 搜索 / 列表（历史收藏稍后看订阅）/ 账号都按当前平台分派。 */
 export type Platform = "youtube" | "bili" | "douyin";
 export const PLATFORMS: Platform[] = ["youtube", "bili", "douyin"];
 export const PLATFORM_LABEL: Record<Platform, string> = { youtube: "YouTube", bili: "B站", douyin: "抖音" };
+
+/** vid → 所属平台：`bili:BV…` → bili；`dy:…` → douyin；其余 11 位 → youtube。 */
+export function platformOfVid(vid: string): Platform {
+  if (vid.startsWith("bili:")) return "bili";
+  if (vid.startsWith("dy:")) return "douyin";
+  return "youtube";
+}
+/** 该 vid 是否属于某平台（历史 / 收藏 / 稍后看 按平台隔离的判据）。 */
+export function vidInPlatform(vid: string, p: Platform): boolean {
+  return platformOfVid(vid) === p;
+}
+
+/** 记住上次停留的平台（localStorage `nemotube.platform.v1`；读写异常静默回退 youtube）。 */
+const PLATFORM_KEY = "nemotube.platform.v1";
+export function loadStoredPlatform(): Platform {
+  try {
+    if (typeof localStorage === "undefined") return "youtube";
+    const v = localStorage.getItem(PLATFORM_KEY);
+    return v === "bili" || v === "douyin" || v === "youtube" ? v : "youtube";
+  } catch {
+    return "youtube";
+  }
+}
+export function storePlatform(p: Platform): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(PLATFORM_KEY, p);
+  } catch {
+    /* 隐私模式 / 配额满：忽略 */
+  }
+}
 
 /** B 站首页栏目：推荐（换一批）/ 热门（分页）/ 排行（分区 rid）。 */
 export type BiliTab = "feed" | "popular" | "ranking";
@@ -229,8 +261,7 @@ export function emptyLib(kind: LibraryKind | "" = ""): LibSlice {
 }
 
 export interface SearchSlice {
-  /** 当前搜索来源（SearchPage 顶部分段切换；YouTube = 原逻辑） */
-  platform: Platform;
+  /** 来源固定 = 所在平台键（state.searches[youtube|bili|douyin]）；各平台关键词 / 结果 / 排序互相独立 */
   q: string;
   /** YouTube：relevance/views/date/rating；B 站：order（""/click/pubdate/dm/stow/totalrank/scores） */
   sort: string;
@@ -253,9 +284,8 @@ export interface SearchSlice {
   searched: boolean;
 }
 
-export function emptySearch(platform: Platform = "youtube"): SearchSlice {
+export function emptySearch(): SearchSlice {
   return {
-    platform,
     q: "",
     sort: "",
     upload: "",
@@ -415,7 +445,7 @@ export interface UiState {
   railCollapsed: boolean;
   /** 当前内容页（首页 / 列表 / 搜索 / 频道） */
   page: Page;
-  /** 当前内容来源（首页 / 搜索共用）：Dock 首页 = youtube / B站 / 抖音 */
+  /** 当前平台（左侧切换卡）：首页 / 搜索 / 订阅 / 历史 / 收藏 / 稍后看 / 账号 全部按它分派 */
   platform: Platform;
   /** 返回栈（一层）：从首页进搜索 / 频道页时记下来处 */
   backPage: Page | null;
@@ -490,12 +520,18 @@ export interface AppState {
   nowTick: number;
   home: HomeSlice;
   subs: SubsSlice;
-  search: SearchSlice;
+  /** 三平台各自独立的搜索切片（切平台不丢结果、不串关键词） */
+  searches: Record<Platform, SearchSlice>;
   ytchannel: ChannelSlice;
   watch: WatchSlice;
   lib: LibSlice;
   bili: BiliSlice;
   dy: DySlice;
+}
+
+/** 只改某一个平台的搜索切片（其余平台原样保留）。 */
+function setSearch(state: AppState, p: Platform, fn: (s: SearchSlice) => SearchSlice): AppState {
+  return { ...state, searches: { ...state.searches, [p]: fn(state.searches[p]) } };
 }
 
 export function initialState(): AppState {
@@ -529,7 +565,7 @@ export function initialState(): AppState {
       railFocusTick: 0,
       railCollapsed: false,
       page: "home",
-      platform: "youtube",
+      platform: loadStoredPlatform(),
       backPage: null,
       searchTick: 0,
     },
@@ -541,7 +577,7 @@ export function initialState(): AppState {
     nowTick: nowSec(),
     home: emptyHome(),
     subs: emptySubs(),
-    search: emptySearch(),
+    searches: { youtube: emptySearch(), bili: emptySearch(), douyin: emptySearch() },
     ytchannel: { cid: "", data: null, items: [], cursor: null, loading: false, loadingMore: false, error: null, subscribed: false },
     watch: { vid: null, detail: null, loading: false, error: null, descOpen: false, speed: 1, quality: 0, liked: false, subscribed: false, addedWL: false },
     lib: emptyLib(),
@@ -612,14 +648,15 @@ export type Msg =
   | { type: "subs/err"; error: AppError; append: boolean }
   | { type: "platform"; platform: Platform }
   | { type: "search/start"; q: string; sort: string; upload: string; kind: string; platform?: Platform }
-  | { type: "search/platform"; platform: Platform; q?: string; searched?: boolean }
-  | { type: "search/more" }
-  | { type: "search/ok"; items: FeedVideo[]; cursor: string | null; append: boolean; page?: number; hasMore?: boolean }
-  | { type: "search/err"; error: AppError; append: boolean }
-  | { type: "search/ui"; patch: Partial<Pick<SearchSlice, "sort" | "upload" | "kind">> }
-  | { type: "search/suggest/start"; q: string }
-  | { type: "search/suggest/ok"; q: string; items: string[] }
-  | { type: "search/suggest/err"; q: string; error: AppError }
+  /** 重置某个平台的搜索切片（清空结果 / 建议，保留或显式传入关键词）；platform 缺省 = 当前平台 */
+  | { type: "search/platform"; platform?: Platform; q?: string; searched?: boolean }
+  | { type: "search/more"; platform?: Platform }
+  | { type: "search/ok"; items: FeedVideo[]; cursor: string | null; append: boolean; page?: number; hasMore?: boolean; platform?: Platform }
+  | { type: "search/err"; error: AppError; append: boolean; platform?: Platform }
+  | { type: "search/ui"; patch: Partial<Pick<SearchSlice, "sort" | "upload" | "kind">>; platform?: Platform }
+  | { type: "search/suggest/start"; q: string; platform?: Platform }
+  | { type: "search/suggest/ok"; q: string; items: string[]; platform?: Platform }
+  | { type: "search/suggest/err"; q: string; error: AppError; platform?: Platform }
   | { type: "bili/tab"; tab: BiliTab; rid?: number }
   | { type: "bili/start"; append: boolean }
   | { type: "bili/ok"; items: FeedVideo[]; append: boolean; freshIdx?: number; page?: number; hasMore?: boolean }
@@ -860,7 +897,7 @@ export function reducer(state: AppState, msg: Msg): AppState {
         descOpen: sameVid ? state.watch.descOpen : false,
         liked: false,
         subscribed: sameVid ? state.watch.subscribed : false,
-        addedWL: sameVid ? state.watch.addedWL : false,
+        addedWL: sameVid ? state.watch.addedWL : wlHas(msg.vid),
       };
       return { ...state, play, watch, ui: { ...state.ui, commentOpen: false } };
     }
@@ -1012,75 +1049,83 @@ export function reducer(state: AppState, msg: Msg): AppState {
     case "platform":
       return { ...state, ui: { ...state.ui, platform: msg.platform } };
 
-    case "search/start":
-      return {
-        ...state,
-        search: {
-          ...state.search,
-          platform: msg.platform ?? state.search.platform,
-          q: msg.q,
-          sort: msg.sort,
-          upload: msg.upload,
-          kind: msg.kind,
-          items: [],
-          cursor: null,
-          page: 0,
-          hasMore: false,
-          suggest: [],
-          suggestLoading: false,
-          suggestErr: null,
-          loading: true,
-          loadingMore: false,
-          error: null,
-          searched: true,
-        },
-      };
+    case "search/start": {
+      const p = msg.platform ?? state.ui.platform;
+      const s = state.searches[p];
+      return setSearch(state, p, () => ({
+        ...s,
+        q: msg.q,
+        sort: msg.sort,
+        upload: msg.upload,
+        kind: msg.kind,
+        items: [],
+        cursor: null,
+        page: 0,
+        hasMore: false,
+        suggest: [],
+        suggestLoading: false,
+        suggestErr: null,
+        loading: true,
+        loadingMore: false,
+        error: null,
+        searched: true,
+      }));
+    }
 
     case "search/platform": {
-      // 切来源：清空结果 / 建议，只保留（或显式传入的）关键词
-      const next = emptySearch(msg.platform);
+      // 重置该平台切片：清空结果 / 建议，只保留（或显式传入的）关键词
+      const p = msg.platform ?? state.ui.platform;
+      const next = emptySearch();
       next.q = msg.q ?? "";
       next.searched = !!msg.searched;
-      return { ...state, search: next };
+      return { ...state, searches: { ...state.searches, [p]: next } };
     }
 
-    case "search/more":
-      return { ...state, search: { ...state.search, loadingMore: true, error: null } };
+    case "search/more": {
+      const p = msg.platform ?? state.ui.platform;
+      return setSearch(state, p, (s) => ({ ...s, loadingMore: true, error: null }));
+    }
 
     case "search/ok": {
-      const s = state.search;
-      const items = msg.append ? mergeFeed(s.items, msg.items) : msg.items;
-      return {
-        ...state,
-        search: {
-          ...s,
-          items,
-          cursor: msg.cursor,
-          page: msg.page ?? s.page,
-          hasMore: msg.hasMore ?? s.hasMore,
-          loading: false,
-          loadingMore: false,
-          error: null,
-        },
-      };
+      const p = msg.platform ?? state.ui.platform;
+      return setSearch(state, p, (s) => ({
+        ...s,
+        items: msg.append ? mergeFeed(s.items, msg.items) : msg.items,
+        cursor: msg.cursor,
+        page: msg.page ?? s.page,
+        hasMore: msg.hasMore ?? s.hasMore,
+        loading: false,
+        loadingMore: false,
+        error: null,
+      }));
     }
 
-    case "search/err":
-      return { ...state, search: { ...state.search, loading: false, loadingMore: false, error: msg.error } };
+    case "search/err": {
+      const p = msg.platform ?? state.ui.platform;
+      return setSearch(state, p, (s) => ({ ...s, loading: false, loadingMore: false, error: msg.error }));
+    }
 
-    case "search/ui":
-      return { ...state, search: { ...state.search, ...msg.patch } };
+    case "search/ui": {
+      const p = msg.platform ?? state.ui.platform;
+      return setSearch(state, p, (s) => ({ ...s, ...msg.patch }));
+    }
 
-    case "search/suggest/start":
-      return { ...state, search: { ...state.search, suggestLoading: true, suggestErr: null } };
+    case "search/suggest/start": {
+      const p = msg.platform ?? state.ui.platform;
+      return setSearch(state, p, (s) => ({ ...s, suggestLoading: true, suggestErr: null }));
+    }
 
-    case "search/suggest/ok":
-      if (msg.q !== state.search.q) return state; // 旧关键词的迟到响应
-      return { ...state, search: { ...state.search, suggest: msg.items, suggestLoading: false, suggestErr: null } };
+    case "search/suggest/ok": {
+      const p = msg.platform ?? state.ui.platform;
+      if (msg.q !== state.searches[p].q) return state; // 旧关键词的迟到响应
+      return setSearch(state, p, (s) => ({ ...s, suggest: msg.items, suggestLoading: false, suggestErr: null }));
+    }
 
-    case "search/suggest/err":
-      if (msg.q !== state.search.q) return state;
-      return { ...state, search: { ...state.search, suggest: [], suggestLoading: false, suggestErr: msg.error } };
+    case "search/suggest/err": {
+      const p = msg.platform ?? state.ui.platform;
+      if (msg.q !== state.searches[p].q) return state;
+      return setSearch(state, p, (s) => ({ ...s, suggest: [], suggestLoading: false, suggestErr: msg.error }));
+    }
 
     case "bili/tab": {
       const b = state.bili;
@@ -1202,7 +1247,7 @@ export function reducer(state: AppState, msg: Msg): AppState {
           descOpen: sameVid ? w.descOpen : false,
           liked: false,
           subscribed: sameVid ? w.subscribed : false,
-          addedWL: sameVid ? w.addedWL : false,
+          addedWL: sameVid ? w.addedWL : wlHas(msg.vid),
         },
       };
     }
@@ -1292,7 +1337,11 @@ export function reducer(state: AppState, msg: Msg): AppState {
         ...state,
         home: { ...state.home, items: drop(state.home.items) },
         subs: { ...state.subs, items: drop(state.subs.items) },
-        search: { ...state.search, items: drop(state.search.items) },
+        searches: {
+          youtube: { ...state.searches.youtube, items: drop(state.searches.youtube.items) },
+          bili: { ...state.searches.bili, items: drop(state.searches.bili.items) },
+          douyin: { ...state.searches.douyin, items: drop(state.searches.douyin.items) },
+        },
       };
     }
 

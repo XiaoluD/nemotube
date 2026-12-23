@@ -98,7 +98,7 @@
 |---|---|---|---|---|---|
 | 20 | `yt_history_add` | `{ vid: string, watched_s: number, dur?: number }` | `{}` | 起播即写 + 每 5s + 停播/切行 | 同 `vid` 覆盖（`at` = 当前 UTC 秒）；LRU 1000；`dur` 缺省取 `kernel:loaded.duration` |
 | 21 | `yt_history_list` | `{ offset?: number=0, limit?: number=50 }` | `{ total: number, items: HistoryItem[] }` | #6 | 按 `at` desc；`HistoryItem = { vid, watched_s, dur, at, video?: Video }`（`video` 从 library 关联，gone 也返回；`library` 没有该 vid 时 `video` 缺省，用 `dur` 显示「共 mm:ss」） |
-| 22 | `yt_history_clear` | `{}` | `{}` | 历史视图「清空」 | 前端先图确认；清空后 `total=0` |
+| 22 | `yt_history_clear` | `{scope?}` | `{}` | 历史视图「清空」（按平台） | `scope` = `"youtube"` / `"bili"` / `"douyin"` 只清该平台的本机历史（按 vid 前缀）；`""` 或缺省 = 清全部；前端先图确认；清空后 `total=0` |
 | 23 | `yt_fav_add` | `{ vid: string }` | `{ added: true }` | #22 | 幂等（已存在直接 ok）；LRU 2000；写失败前端回滚星标 |
 | 24 | `yt_fav_remove` | `{ vid: string }` | `{ removed: boolean }` | #22 | 幂等（不存在回 `removed:false`，不报错） |
 | 25 | `yt_fav_list` | `{ offset?: number=0, limit?: number=50 }` | `{ total: number, items: FavItem[] }` | #7 | 按 `added_at` desc；`FavItem = { vid, added_at, video?: Video }` |

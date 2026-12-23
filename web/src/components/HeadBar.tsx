@@ -8,13 +8,16 @@ import { Icon } from "./Icon";
 import { useStore } from "../store/store";
 import { Avatar } from "./FeedGrid";
 import { selectRail } from "../store/selectors";
+import { PLATFORM_LABEL } from "../store/state";
 import * as api from "../core/ipc";
 
 const SUG_DEBOUNCE_MS = 220;
 
 export function HeadBar() {
   const { state, actions } = useStore();
-  const { ui, play, view, auth, ytchannel, search, knownSources, catalog, playlistTotals } = state;
+  const { ui, play, view, auth, ytchannel, searches, knownSources, catalog, playlistTotals } = state;
+  // 搜索状态按平台各自独立（state.searches[youtube|bili|douyin]），顶栏只读当前平台那一份
+  const search = searches[ui.platform];
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const sugSeq = useRef(0);
@@ -31,9 +34,10 @@ export function HeadBar() {
     }
   }, [ui.searchTick]);
 
+  // 搜索页：输入框跟随当前平台自己的关键词（切平台 → 换成该平台的关键词，没有就清空）
   useEffect(() => {
-    if (ui.page === "search" && search.q) setQ(search.q);
-  }, [ui.page, search.q]);
+    if (ui.page === "search") setQ(search.q);
+  }, [ui.page, ui.platform, search.q]);
 
   // 搜索建议：仅 B 站 / 抖音（按当前来源决定走哪条命令）；点外部 / 切来源 / 清空都收起
   useEffect(() => {
@@ -109,8 +113,8 @@ export function HeadBar() {
       ? homeTitle
       : ui.page === "search"
         ? search.q
-          ? `搜索：${search.q}`
-          : "搜索"
+          ? `${PLATFORM_LABEL[ui.platform]} 搜索：${search.q}`
+          : `${PLATFORM_LABEL[ui.platform]} 搜索`
         : onChannelPage
           ? ytchannel.data?.name ?? "频道"
           : sourceName || "订阅";
@@ -208,27 +212,33 @@ export function HeadBar() {
       </div>
 
       <div className="tb2-right">
-        <button
-          type="button"
-          className="tb2-user"
-          onClick={() => actions.openSettings("account")}
-          title={auth.logged_in && auth.account ? `账号：${auth.account.name}` : "登录 YouTube 账号"}
-          aria-label={auth.logged_in && auth.account ? `账号：${auth.account.name}` : "登录 YouTube 账号"}
-        >
-          {auth.logged_in && auth.account ? (
-            <>
-              <Avatar name={auth.account.name} size="xs" />
-              <span className="tb2-uname">{auth.account.name}</span>
-            </>
-          ) : (
-            <>
-              <span className="av av-xs a1" aria-hidden="true">
-                <Icon name="user" size={14} />
-              </span>
-              <span className="tb2-uname">未登录</span>
-            </>
-          )}
-        </button>
+        {(() => {
+          // 账号胶囊按当前平台的用户体系显示：YouTube = 真实登录态；B站 / 抖音 = 匿名（无账号体系）
+          const ytOn = ui.platform === "youtube";
+          const logged = ytOn && auth.logged_in && !!auth.account;
+          const tip = ytOn
+            ? logged && auth.account
+              ? `YouTube 账号：${auth.account.name}`
+              : "登录 YouTube 账号"
+            : `${PLATFORM_LABEL[ui.platform]} · 匿名浏览（无需登录）`;
+          return (
+            <button type="button" className="tb2-user" onClick={() => actions.openSettings("account")} title={tip} aria-label={tip}>
+              {logged && auth.account ? (
+                <>
+                  <Avatar name={auth.account.name} size="xs" />
+                  <span className="tb2-uname">{auth.account.name}</span>
+                </>
+              ) : (
+                <>
+                  <span className="av av-xs a1" aria-hidden="true">
+                    <Icon name="user" size={14} />
+                  </span>
+                  <span className="tb2-uname">{ytOn ? "未登录" : `${PLATFORM_LABEL[ui.platform]} 匿名`}</span>
+                </>
+              )}
+            </button>
+          );
+        })()}
       </div>
     </header>
   );

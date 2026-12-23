@@ -1,4 +1,6 @@
-// ListPage：订阅 / 观看历史 / 收藏 / 稍后看 四张列表页（page === "list"，由 view 区分）
+// ListPage：订阅 / 观看历史 / 收藏 / 稍后看 四张列表页（page === "list"，由 view 区分）—— 全部按当前平台（ui.platform）独立：
+//  · YouTube：历史/收藏/稍后看 = 账号（登录态）或本机；订阅 = 账号订阅动态或本地源
+//  · B站 / 抖音：历史/收藏 = 本机按 vid 前缀过滤（互不串）；稍后看 = 本机按平台独立存（locallib）；订阅 = 匿名模式提示页
 //  · 订阅：左侧频道列表（真实 Source/派生源，右键或 ⋯ 出菜单：刷新 / 重命名 / 删除）+ 右侧视频网格
 //  · 历史：登录态 = 账号观看记录（FEhistory，带进度）；未登录 = 本机历史 + 清空历史
 //  · 收藏：登录态默认 = 赞过的视频（VLLL），可切回本机收藏；未登录 = 本机收藏
@@ -11,7 +13,7 @@ import { filterStageRows, selectRail } from "../store/selectors";
 import { fmtRelative, fmtViews, localAgo, localViews } from "../core/format";
 import { errorToastText } from "../core/errors";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
-import type { StageRow } from "../store/state";
+import { PLATFORM_LABEL, type Platform, type StageRow } from "../store/state";
 import type { FeedVideo, LibraryKind } from "../core/types";
 
 function rowItem(r: StageRow, mode: "subs" | "history" | "favorites", now: number): GridItem {
@@ -300,9 +302,56 @@ function AccountLib({
   );
 }
 
+/** B 站 / 抖音 本机「稍后看」（匿名无账号体系）：stage 行来自 loadStage 的 watchlater 分支（locallib + vidmeta） */
+function LocalWatchLater({ platform }: { platform: Platform }) {
+  const { state, actions } = useStore();
+  const { stage, nowTick } = state;
+  const label = PLATFORM_LABEL[platform];
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+  return (
+    <div className="page-scroll">
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>{label} 稍后看</h1>
+            <div className="page-sub">
+              {label} · 仅本机（匿名模式无账号体系，按平台独立保存）{stage.total > 0 ? ` · 共 ${stage.total} 条` : ""}
+            </div>
+          </div>
+          <div className="page-tools">
+            <button type="button" className="btn btn-sm" onClick={() => void actions.refreshStage()} disabled={stage.loading} aria-busy={stage.loading}>
+              <Icon name="refresh" size={14} />
+              刷新
+            </button>
+          </div>
+        </div>
+        {stage.loading && stage.rows.length === 0 ? (
+          <GridSkeleton n={8} />
+        ) : stage.rows.length === 0 ? (
+          <PageEmpty
+            icon="clock"
+            title={`${label} 稍后看是空的`}
+            sub="在观看页点「稍后看」，视频会加入本机列表；YouTube 的稍后观看（账号）与这里互不影响"
+            action={{ label: "去首页逛逛", onClick: () => actions.openHome() }}
+          />
+        ) : (
+          <FeedGrid
+            items={stage.rows.map((r) => rowItem(r, "favorites", nowTick))}
+            onPlay={play}
+            onRemoveWatchLater={(it) => void actions.removeWatchLater(it.vid)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ListPage() {
   const { state, actions } = useStore();
   const { view, stage, ui, auth, catalog, knownSources, playlistTotals, nowTick } = state;
+  const platform = ui.platform;
   const rail = useMemo(
     () => selectRail({ catalog, knownSources, playlistTotals }),
     [catalog, knownSources, playlistTotals],
@@ -319,8 +368,9 @@ export function ListPage() {
     void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
   };
 
-  /* ── 稍后观看（账号 VLWL；需登录） ── */
+  /* ── 稍后观看：B站 / 抖音 = 本机按平台独立存；YouTube = 账号 VLWL（需登录） ── */
   if (view === "watchlater") {
+    if (platform !== "youtube") return <LocalWatchLater platform={platform} />;
     if (!auth.logged_in) {
       return (
         <div className="page-scroll">
@@ -334,7 +384,7 @@ export function ListPage() {
             <PageEmpty
               icon="clock"
               title="登录后查看稍后观看"
-              sub="登录 YouTube 账号即可同步你在 YouTube 里加入「稍后观看」的视频"
+              sub="登录 YouTube 账号即可同步你在 YouTube 里加入「稍后观看」的视频；B站 / 抖音 的稍后看在本机各自独立"
               action={{ label: "去登录", onClick: () => actions.openSettings("account") }}
             />
           </div>
@@ -345,7 +395,7 @@ export function ListPage() {
       <AccountLib
         kind="watch_later"
         title="稍后观看"
-        sub="来自 YouTube 账号 · 点卡片「⋯」可移出列表"
+        sub="YouTube · 来自账号 · 点卡片「⋯」可移出列表"
         emptyIcon="clock"
         emptyTitle="稍后观看是空的"
         emptySub="在观看页点「稍后看」，视频会出现在这里"
@@ -353,13 +403,13 @@ export function ListPage() {
     );
   }
 
-  /* ── 观看历史（登录态 = 账号观看记录 FEhistory；可切回本机历史） ── */
-  if (view === "history" && auth.logged_in && localTab !== "history") {
+  /* ── 观看历史（YouTube 登录态 = 账号观看记录 FEhistory；可切回本机历史） ── */
+  if (view === "history" && platform === "youtube" && auth.logged_in && localTab !== "history") {
     return (
       <AccountLib
         kind="history"
         title="观看历史"
-        sub="来自 YouTube 账号的观看记录 · 卡片带观看进度"
+        sub="YouTube · 来自账号的观看记录 · 卡片带观看进度"
         emptyIcon="clock"
         emptyTitle="还没有观看记录"
         emptySub="你在 YouTube 上看过的视频会出现在这里"
@@ -381,10 +431,12 @@ export function ListPage() {
           <div className="page-head">
             <div className="page-head-t">
               <h1>观看历史</h1>
-              <div className="page-sub">{stage.total > 0 ? `共 ${stage.total} 条 · 仅保存在本机` : "仅保存在本机"}</div>
+              <div className="page-sub">
+                {PLATFORM_LABEL[platform]} · {stage.total > 0 ? `共 ${stage.total} 条 · 仅保存在本机` : "仅保存在本机"}
+              </div>
             </div>
             <div className="page-tools">
-              {auth.logged_in ? (
+              {platform === "youtube" && auth.logged_in ? (
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLocalTab(null)}>
                   <Icon name="tube" size={14} />
                   账号观看记录
@@ -401,8 +453,8 @@ export function ListPage() {
           ) : rows.length === 0 ? (
             <PageEmpty
               icon="clock"
-              title="还没有观看记录"
-              sub="看过的视频会出现在这里，方便接着看"
+              title={`还没有 ${PLATFORM_LABEL[platform]} 观看记录`}
+              sub="看过的视频会出现在这里，方便接着看；各平台的观看历史互相独立"
               action={{ label: "回首页逛逛", onClick: () => actions.openHome() }}
             />
           ) : (
@@ -413,13 +465,13 @@ export function ListPage() {
     );
   }
 
-  /* ── 赞过的视频（账号 VLLL；登录态默认展示，可切回本机收藏） ── */
-  if (view === "favorites" && auth.logged_in && localTab !== "favorites") {
+  /* ── 赞过的视频（YouTube 账号 VLLL；登录态默认展示，可切回本机收藏） ── */
+  if (view === "favorites" && platform === "youtube" && auth.logged_in && localTab !== "favorites") {
     return (
       <AccountLib
         kind="liked"
         title="赞过的视频"
-        sub="来自 YouTube 账号的点赞视频 · 与观看页的赞同步"
+        sub="YouTube · 来自账号的点赞视频 · 与观看页的赞同步"
         emptyIcon="star"
         emptyTitle="还没有赞过的视频"
         emptySub="在观看页点「赞」，视频会出现在这里"
@@ -441,9 +493,11 @@ export function ListPage() {
           <div className="page-head">
             <div className="page-head-t">
               <h1>收藏</h1>
-              <div className="page-sub">{stage.total > 0 ? `共 ${stage.total} 条 · 存在本机收藏夹` : "存在本机收藏夹"}</div>
+              <div className="page-sub">
+                {PLATFORM_LABEL[platform]} · {stage.total > 0 ? `共 ${stage.total} 条 · 存在本机收藏夹` : "存在本机收藏夹"}
+              </div>
             </div>
-            {auth.logged_in ? (
+            {platform === "youtube" && auth.logged_in ? (
               <div className="page-tools">
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLocalTab(null)}>
                   <Icon name="thumbsUp" size={14} />
@@ -457,13 +511,36 @@ export function ListPage() {
           ) : rows.length === 0 ? (
             <PageEmpty
               icon="star"
-              title="还没有收藏"
-              sub="播放页点「收藏」即可把视频存到这里"
+              title={`还没有 ${PLATFORM_LABEL[platform]} 收藏`}
+              sub="播放页点「收藏」即可把视频存到这里；各平台的收藏互相独立"
               action={{ label: "回首页逛逛", onClick: () => actions.openHome() }}
             />
           ) : (
             <FeedGrid items={rows.map((r) => rowItem(r, "favorites", nowTick))} onPlay={play} />
           )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ── 订阅：B站 / 抖音 = 独立提示页（匿名模式未接入账号关注体系）；YouTube = 账号订阅动态 / 本地源 ── */
+  if (platform !== "youtube") {
+    const label = PLATFORM_LABEL[platform];
+    return (
+      <div className="page-scroll">
+        <div className="page-in">
+          <div className="page-head">
+            <div className="page-head-t">
+              <h1>{label} 订阅</h1>
+              <div className="page-sub">{label} · 独立的用户体系（当前为匿名浏览）</div>
+            </div>
+          </div>
+          <PageEmpty
+            icon="inbox"
+            title={`${label} 订阅暂未接入`}
+            sub={`${label} 匿名接口没有关注列表 / 关注动态；登录态功能暂未接入。YouTube 的订阅与动态在 YouTube 平台下，互不影响。`}
+            action={{ label: `去 ${label} 首页`, onClick: () => actions.openHome() }}
+          />
         </div>
       </div>
     );

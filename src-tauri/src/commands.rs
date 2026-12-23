@@ -290,11 +290,11 @@ pub async fn yt_history_list(
     run(move || Ok(domain::history::list(&core, off, lim))).await
 }
 
-/// #22 `yt_history_clear{}` → `{}`
+/// #22 `yt_history_clear{scope?}` → `{}`（`scope` = "youtube" | "bili" | "douyin" 只清该平台；"" / 缺省清全部）
 #[tauri::command(rename_all = "snake_case")]
-pub async fn yt_history_clear(state: State<'_, AppState>) -> Result<Value, Value> {
+pub async fn yt_history_clear(state: State<'_, AppState>, scope: Option<String>) -> Result<Value, Value> {
     let core = state.core.clone();
-    run(move || domain::history::clear(&core)).await
+    run(move || domain::history::clear(&core, scope.as_deref())).await
 }
 
 /// #23 `yt_fav_add{vid}` → `{added: true}`

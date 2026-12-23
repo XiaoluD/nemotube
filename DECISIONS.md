@@ -567,10 +567,10 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - 契约：`docs/IPC.md` v1.7（61 命令 + 域 K 小节 + 交叉行为），`ipc-contract.test.js` 51→61（⑦.1 静态解析 61/61），`web/src/core/{types,ipc}.ts` 同步。
 
 **决策 · 前端（`web/`，不新增依赖）**：
-- **导航**：Dock 增「B站」「抖音」两键（`tube` / `live` 图标，复用 LOCAL_ICONS）→ `ui.platform: "youtube" | "bili" | "douyin"`，三键共享 `page === "home"` 各自渲染 `YouTubeHome` / `BiliPage` / `DouyinPage`；搜索页顶部增「来源」分段（YouTube / B站 / 抖音），切来源清空当前结果并保留关键词。
-- **B 站页**：栏目 pill（推荐 / 热门 / 排行）+ 排行分区 pill（全站 / 动画 / 音乐 / 游戏 / 知识 / 科技 / 生活 / 美食 / 影视 / 鬼畜）；推荐 = 「换一批」递增 `freshIdx`（由后端 `next_fresh_idx` 回填）；热门滚动自动 + 底部「加载更多」分页；排行 30 条。
+- **导航**（⚠️ 已被 §22 修订：平台升为顶层切换卡，非 Dock 导航键；搜索「来源」分段已删）：「B站」「抖音」两键（`tube` / `live` 图标，复用 LOCAL_ICONS）→ `ui.platform: "youtube" | "bili" | "douyin"`，三键共享 `page === "home"` 各自渲染 `YouTubeHome` / `BiliPage` / `DouyinPage`。
+- **B 站页**（§22 起为上图区，内容同）：栏目 pill（推荐 / 热门 / 排行）+ 排行分区 pill（全站 / 动画 / 音乐 / 游戏 / 知识 / 科技 / 生活 / 美食 / 影视 / 鬼畜）；推荐 = 「换一批」递增 `freshIdx`（由后端 `next_fresh_idx` 回填）；热门滚动自动 + 底部「加载更多」分页；排行 30 条。
 - **抖音页**：栏目 pill（推荐 / 热榜）；热榜 `<ol class="hot-list">`（排名前 3 高亮、`label` 映射 新/热/爆、`hot_text` 展示），点击热词 → 搜索联想页；推荐流「换一批」递增 `refreshIdx`；观看页相关推荐在 `isDy` 时增「换一批」→ `yt_dy_related` → `watch/related` 合并去重。
-- **搜索**：`submitSearch` 识别 11 位 vid / YouTube 链接 / B 站与抖音链接或分享文案（`bilibili.com|b23.tv|bili2233.cn|douyin.com|iesdouyin.com|BV…|av…`）→ `yt_resolve_link` 命中即播、失败 toast 不退回搜索；B 站按 `ui.platform` 走 `yt_bili_search`（排序 pill：综合/播放/最新/弹幕/收藏）+ 分页追加；抖音匿名只给 `yt_dy_suggest` 联想词 + 登录提示（接口 2483）。
+- **搜索**（§22 起改为三平台各一份搜索切片，不再有「来源」分段）：`submitSearch` 识别 11 位 vid / YouTube 链接 / B 站与抖音链接或分享文案（`bilibili.com|b23.tv|bili2233.cn|douyin.com|iesdouyin.com|BV…|av…`）→ `yt_resolve_link` 命中即播、失败 toast 不退回搜索；B 站按 `ui.platform` 走 `yt_bili_search`（排序 pill：综合/播放/最新/弹幕/收藏）+ 分页追加；抖音匿名只给 `yt_dy_suggest` 联想词 + 登录提示（接口 2483）。
 - **顶栏搜索联想**：B 站 / 抖音下输入 ≥1 字防抖 220ms 拉 `yt_bili_suggest` / `yt_dy_suggest`（seq 防迟到），下拉开 `.tb2-sug-item`，点击即搜；外点关闭 / Esc 优先关联想。
 - **观看页**：外部 vid 隐藏「订阅 / 查看频道 / 点赞 / 稍后看」与频道行操作，保留收藏（本机）、评论、复制链接（`web_url` 优先、缺省按前缀拼原站链接）、重试；B 站展示 `#tag` 标签（前 12）与画质菜单，抖音不展示画质菜单；meta 增 `stats_text`，抖音不再重复展示裸点赞数（`views_text` 已含「N 赞」）；resolving 文案区分「正在解析 B 站 / 抖音视频直链」。
 - **评论抽屉**：B 站 `limited` 时顶部提示「B 站匿名接口每页最多 3 条评论 · 查看全部请复制链接到 B 站打开」且无底部分页；抖音回复区只展示内嵌 `replies_preview`（`noReplies` 不显示「展开 N 条回复」）。
@@ -585,3 +585,30 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - **浏览器预览（mock 后端）无头冒烟**（Chrome headless + vite build 产物）：B 站 首页 20 卡 → 换一批 → 热门 20 + 加载更多 40 → 排行 30 + 科技分区 → 搜索联想 8 条 → 搜索「编程」20 条（标题前缀）+ 加载更多 40 → 观看页标题 / B 站标签 / 评论 limited 提示 → 抖音 推荐 10 卡 → 热榜 20 条 + 热门标签 → 点热词出 8 个相关词 → 抖音搜索联想 8 条 → 抖音观看页 meta「N 评论 · N 收藏 · N 分享」+ 相关推荐「换一批」内容变化 + 无画质按钮 + 评论无 limited 提示 → 搜索框粘贴 B 站 URL 直接起播 → 切回 YouTube 首页 12 卡；唯一控制台噪声是浏览器预览下 YouTube 封面 `ntimg://` 协议不被 Chrome 支持（既有现象）。
 - **打包**：`scripts/bundle-app.sh`（含 `NEMO_BUNDLE_SMOKE=1`）重打 `NemoTube.app`（2026-12-23 02:47，**70M**，`Contents/Frameworks` 50 dylib，codesign --verify --deep --strict valid，smoke 出 `[mpv] kernel ready (1.0.0)`）。
 - **已知限制**：抖音匿名详情 / 搜索需登录 → 详情依赖 aweme 缓存（缓存缺失时提示从推荐流重新打开）、搜索只给联想词；B 站评论匿名仅 3 条标 `limited`；抖音回复匿名恒空；后端历史 / 收藏对 `bili:` / `dy:` 条目无 `video` 对象（靠前端 `vidmeta` 本机缓存还原，清缓存后退回占位）；mock 模式封面为空占位（不触网）。
+
+## 22. 平台升为顶层维度：Dock 切换卡 + 三平台独立用户体系（2026-12-23 11:0x–11:3x；修订 §21 导航/搜索口径）
+
+**背景**：§21 落地后用户指出信息架构有误——「B 站和抖音肯定是和 YouTube 属于同一层级的，你应该做一个切换卡给我切换，都是有独立的用户体系。订阅、搜索、历史、收藏、稍后看等等都是独立的」。§21 把 B站/抖音塞在 Dock 导航键、搜索页用「来源」分段切换，等于把平台当成 YouTube 下面的子栏目 → 本轮整层重构。
+
+**决策 · 平台即顶层维度（`ui.platform`）**：
+- **Dock 顶部平台切换卡**（`SideDock.tsx`）：`role="tablist" aria-label="平台切换"`，3 个 `role="tab"` 按钮（YouTube `tube` / B站 `monitor` / 抖音 `live`，`aria-selected`、`aria-label="切换到 {平台}"`）；其下才是 6 个一级导航（首页 / 订阅 / 搜索 / 历史 / 收藏 / 稍后看），导航 `aria-label` 带平台前缀（如「B站 首页」）。
+- **平台选择持久化**：`localStorage` key `nemotube.platform.v1`（`loadStoredPlatform` / `storePlatform`，异常静默回退 `"youtube"`）；刷新后停在原平台。
+- **`switchPlatform(p)`**（`store.tsx`，替换原 `setPlatform`）：保留当前页，把整页数据换成该平台自己的——首页按 `loaded` 懒加载（YouTube `loadHome` / B站 `loadBili` / 抖音 `loadDyHot|loadDyFeed`）；历史 / 收藏 / 稍后看页调 `loadStage({view, platform})` 重拉；搜索页切过去直接显示该平台自己的切片（关键词 / 结果 / 分页 / 联想，互不串）；观看覆盖层被打断时先 `leaveWatch`。
+- **三平台独立用户体系口径**：
+  - **YouTube**：账号体系（登录 / 订阅动态 / 稍后观看 VLWL / 赞过 VLLL / 观看记录 FEhistory）原逻辑不变，仅 `platform === "youtube"` 时触发账号侧加载。
+  - **B站 / 抖音**：匿名无账号 → **订阅**是独立提示页（`{平台} 订阅暂未接入`，说明匿名接口无关注列表，带「去 {平台} 首页」）；**账号面板**（`SettingsAdvanced.tsx::PlatformAccountTab`）展示「{平台} 账号 · 匿名 · 匿名浏览 无需登录」，带「切到 YouTube 账号」按钮；顶栏账号胶囊与 Dock 沉底键显示「B站 匿名 / 抖音 匿名」；**历史 / 收藏** 仍存本机库但按 `vid` 前缀过滤（`loadStage` 里 `vidInPlatform`，YouTube 历史页看不到 `bili:` / `dy:`，反之亦然）；**稍后看** 由新模块 `core/locallib.ts` 按平台独立存本机（`nemotube.watchlater.v1`，≤200 条，去重置顶，`wlHas/wlAdd/wlRemove/wlList`，无 localStorage 时退化模块内存供单测）；观看页「稍后看」对 B站 / 抖音 外部视频可用（文案「已在本机『稍后看』」）。
+- **分平台搜索切片**：`AppState.search` → `searches: Record<Platform, SearchSlice>`（三份独立）；所有 `search/*` 消息带可选 `platform`（缺省 = `ui.platform`），`setSearch(state, p, fn)` 只改一份；`searchSeq` 改 `Record<Platform, number>`；迟到响应按 `state.searches[p].q` 丢弃；搜索页删掉「来源」分段（平台只由切换卡切）；顶栏搜索框与 R 键重试读 `searches[ui.platform]`；`feed/hide` 对三份切片同时 drop。
+- **视频归属判定**：`platformOfVid(vid)`（`bili:` → bili、`dy:` → douyin、其余 → youtube）与 `vidInPlatform(vid, p)` 收口在 `state.ts`，前后端同一口径。
+- **观看页外部视频 `addedWL` 初值**：`watch/start` 与 `play/prepare` 走 `wlHas(vid)` 决定是否已在本机稍后看。
+- **`yt_history_clear` 增可选入参 `scope`**（契约四处同改：`docs/IPC.md` #22、`web/src/core/ipc.ts`（实参字面量 `{ scope: scope ?? "" }`，⑦.1 静态解析仍 61/61）、`src-tauri/src/commands.rs`、`domain/history.rs::clear(scope)`）：`"youtube" | "bili" | "douyin"` 只清该平台（`in_scope` 按 vid 前缀：`bili:` / `dy:` / 其余），`""` 或未知 = 清全部；前端 `clearHistory` 按当前平台传 `scope` 并在确认框标题/正文写明「三平台独立」；`mock.ts` 同步支持 `scope`。新增 Rust 单测 `scope_matches_by_vid_prefix`。
+- **构建**：`web/test/run.mjs` 增打 `src/core/locallib.ts`，并给 esbuild 加 `splitting: true`（多入口共享同一份模块实例，避免 `state.ts` 与 `locallib.ts` 各自内联导致 `wlAdd` 写入的内存实例与 `wlHas` 读的不是同一份）。
+- **样式**：`content.css` 追加 `.plat-switch / .plat-cap / .plat-btn(.on)`，走 `--color-surface-2 / --color-line / --color-brand-soft / --color-brand / --radius-card / --radius-btn / --text-micro / --dur-fast / --ease-out`；tokens.lint 通过。
+
+**验证**：
+- `scripts/verify.sh` 全绿（2026-12-23 11:2x）：kernel 6+9、ipc-contract **61/61**、nemotube `--lib` **148 passed / 4 ignored**（+1 `scope_matches_by_vid_prefix`）、tsc、web `npm test` **23/23**（+3：搜索分平台切片 / locallib 本机稍后看 / `yt_history_clear` scope）、vite build、sync-tokens / sync-icons、tokens.lint、skin-palette 24/24、icons.lint、contract.lint。
+- **浏览器预览无头冒烟（mock）ALL OK**：切换卡 3 tab；默认 YouTube 首页 12 卡 → 切 B站 首页 20 卡（`aria-selected`、顶栏胶囊「B站 匿名」、沉底「匿名」）→ 换一批 / 热门 40 / 排行 30 + 科技分区 / 联想 8 → 搜索「编程」20→40 → 切 YouTube 搜索页输入为空 → 切回 B站 结果 40 且关键词保留；观看页标签 / 收藏 / 本机稍后看 / 评论 limited；历史 / 收藏 / 稍后看逐页切平台整页替换且不串（B站 历史 1 条 vs YouTube 5 条；B站 稍后看 1 条、抖音 0 条、YouTube 账号提示）；YouTube 订阅页 `.subs-layout`（全部订阅）→ 切 B站 / 抖音 各自独立「订阅暂未接入」提示页；抖音 首页 10 卡 / 热榜 20 / 热词→相关词 8；B站 账号面板匿名说明 +「切到 YouTube 账号」按钮真切平台并更新选中态；切回 YouTube 首页 12 卡；刷新后记住 B站（`aria-selected` = 切换到 B站 + 20 卡）；控制台过滤后 0 噪声。
+
+**已知限制（如实）**：
+- B站 / 抖音 匿名接口无关注列表 → 订阅只能提示；无登录态功能；收藏 / 历史 / 稍后看存本机（清 localStorage 或换机丢失）。
+- 搜索切平台是「各留各的切片」（不共享输入框内容）；切平台不清空切片，只切换显示。
+- 抖音观看页「换一批」仍沿用既有 `watch/related` 合并去重口径（追加式，非整页替换）。

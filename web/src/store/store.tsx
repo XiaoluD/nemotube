@@ -13,6 +13,7 @@ import { ACTION_PAYLOAD, describeError, errorToastText } from "../core/errors";
 import { clamp, nowSec } from "../core/format";
 import * as api from "../core/ipc";
 import { rememberFeed, rememberVid, lookupVid, isExternalVid } from "../core/vidmeta";
+import { wlAdd, wlList, wlRemove } from "../core/locallib";
 import { IS_TAURI } from "../core/ipc";
 import type {
   Action,
@@ -39,8 +40,11 @@ import {
   DRAWER_IDS,
   initialState,
   isDrawerOpen,
+  PLATFORM_LABEL,
   reducer,
   SKIN_LABEL,
+  storePlatform,
+  vidInPlatform,
   SKINS,
   synthVideo,
   THEME_LABEL,
@@ -89,8 +93,8 @@ export interface Actions {
   openHome(refresh?: boolean): void;
   /** 当前首页来源的刷新（R 键）：YouTube / B站 / 抖音 各自重载 */
   refreshHome(): void;
-  /** 切换当前来源（首页 / 搜索共用）；搜索页里切换会按新来源重搜 */
-  setPlatform(platform: Platform): void;
+  /** 切换顶层平台（左侧切换卡）：保留当前页，切到该平台自己的独立数据（首页 / 搜索切片 / 历史收藏稍后看 / 账号） */
+  switchPlatform(platform: Platform): void;
   /* 多平台（IPC v1.7 域 K）：B 站 推荐 / 热门 / 排行 · 抖音 推荐 / 热榜 / 相关推荐 */
   openBili(tab?: BiliTab): void;
   setBiliTab(tab: BiliTab): void;
@@ -248,7 +252,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let toastSeq = 0;
   let homeSeq = 0;
   let subsSeq = 0;
-  let searchSeq = 0;
+  const searchSeq: Record<Platform, number> = { youtube: 0, bili: 0, douyin: 0 };
   let chanSeq = 0;
   let watchSeq = 0;
   let biliSeq = 0;
@@ -331,45 +335,64 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
 
   /** override：dispatch 之后同步调用时传「新值」（get() 在同一 tick 仍返回旧 state，不能靠它）；
    *  不传则读 get()（启动 / 事件回调等异步场景）。 */
-  const loadStage = async (override?: { view?: ViewKind; srcId?: string | null; unreadOnly?: boolean }): Promise<void> => {
+  const loadStage = async (override?: {
+    view?: ViewKind;
+    srcId?: string | null;
+    unreadOnly?: boolean;
+    platform?: Platform;
+  }): Promise<void> => {
     const cur = get();
     const view = override?.view ?? cur.view;
     const srcId = override?.srcId !== undefined ? override.srcId : cur.srcId;
     const unreadOnly = override?.unreadOnly ?? cur.unreadOnly;
+    const platform = override?.platform ?? cur.ui.platform;
     const seq = ++stageSeq;
     dispatch({ type: "stage", rows: cur.stage.rows, total: cur.stage.total, loading: true });
 
     if (view === "history") {
-      const r = await api.ytHistoryList({ limit: 100 });
+      // 历史按 vid 一份存 → 取全量后按平台前缀过滤（YouTube 11 位 / bili: / dy:），三平台各看各的
+      const r = await api.ytHistoryList({ limit: 1000 });
       if (seq !== stageSeq) return;
       if (!r.ok) {
         dispatch({ type: "stage", rows: [], total: 0, loading: false });
         toast(errorToastText(r.error), { kind: "error" });
         return;
       }
-      const rows: StageRow[] = r.value.items.map((it) => {
+      const mine = r.value.items.filter((it) => vidInPlatform(it.vid, platform));
+      const rows: StageRow[] = mine.map((it) => {
         const hv = historyVideo(it.vid, it.dur, it.video);
         return { video: hv.video, missing: hv.missing || undefined, watched_s: it.watched_s, hist_dur: it.dur, at: it.at };
       });
-      dispatch({ type: "stage", rows, total: r.value.total, loading: false });
-      dispatch({ type: "history", items: r.value.items, total: r.value.total });
+      dispatch({ type: "stage", rows, total: rows.length, loading: false });
+      dispatch({ type: "history", items: mine, total: rows.length });
       return;
     }
 
     if (view === "favorites") {
-      const r = await api.ytFavList({ limit: 200 });
+      const r = await api.ytFavList({ limit: 1000 });
       if (seq !== stageSeq) return;
       if (!r.ok) {
         dispatch({ type: "stage", rows: [], total: 0, loading: false });
         toast(errorToastText(r.error), { kind: "error" });
         return;
       }
-      const rows: StageRow[] = r.value.items.map((it) => {
+      const mine = r.value.items.filter((it) => vidInPlatform(it.vid, platform));
+      const rows: StageRow[] = mine.map((it) => {
         const hv = historyVideo(it.vid, 0, it.video);
         return { video: hv.video, missing: hv.missing || undefined, at: it.added_at };
       });
-      dispatch({ type: "stage", rows, total: r.value.total, loading: false });
-      dispatch({ type: "favorites", items: r.value.items, total: r.value.total });
+      dispatch({ type: "stage", rows, total: rows.length, loading: false });
+      dispatch({ type: "favorites", items: mine, total: rows.length });
+      return;
+    }
+
+    if (view === "watchlater" && platform !== "youtube") {
+      // B 站 / 抖音：匿名模式没有账号 → 「稍后看」是本机按平台各自存的列表（core/locallib.ts）
+      const rows: StageRow[] = wlList(platform).map((e) => {
+        const hv = historyVideo(e.vid, 0, undefined);
+        return { video: hv.video, missing: hv.missing || undefined, at: e.at };
+      });
+      dispatch({ type: "stage", rows, total: rows.length, loading: false });
       return;
     }
 
@@ -753,14 +776,14 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   /** 抖音「搜索」：匿名接口不开放关键词搜索（search/item 2483）→ 只拉搜索建议，页面给提示 */
   const loadDySuggest = async (q: string): Promise<void> => {
     const clean = q.trim();
-    const seq = ++searchSeq;
+    const seq = ++searchSeq.douyin;
     dispatch({ type: "search/platform", platform: "douyin", q: clean, searched: !!clean });
     if (!clean) return;
-    dispatch({ type: "search/suggest/start", q: clean });
+    dispatch({ type: "search/suggest/start", q: clean, platform: "douyin" });
     const r = await api.ytDySuggest(clean);
-    if (seq !== searchSeq) return;
-    if (r.ok) dispatch({ type: "search/suggest/ok", q: clean, items: r.value.items });
-    else dispatch({ type: "search/suggest/err", q: clean, error: r.error });
+    if (seq !== searchSeq.douyin) return;
+    if (r.ok) dispatch({ type: "search/suggest/ok", q: clean, items: r.value.items, platform: "douyin" });
+    else dispatch({ type: "search/suggest/err", q: clean, error: r.error, platform: "douyin" });
   };
 
   /* ────────────── 账号媒体库（VLWL / VLLL / FEhistory） ────────────── */
@@ -1033,8 +1056,15 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     openHome: (refresh) => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
-      dispatch({ type: "platform", platform: "youtube" });
-      if (refresh || !get().home.loaded) void loadHome();
+      const cur = get();
+      const p = cur.ui.platform;
+      if (p === "bili") {
+        if (refresh || (!cur.bili.loaded && !cur.bili.loading)) void loadBili("replace");
+      } else if (p === "douyin") {
+        if (cur.dy.tab === "hot") {
+          if (refresh || (!cur.dy.hotLoaded && !cur.dy.hotLoading)) void loadDyHot();
+        } else if (refresh || (!cur.dy.loaded && !cur.dy.loading)) void loadDyFeed();
+      } else if (refresh || !cur.home.loaded) void loadHome();
     },
 
     refreshHome: () => {
@@ -1046,10 +1076,13 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       } else void loadHome();
     },
 
-    setPlatform: (platform) => {
+    switchPlatform: (platform) => {
       const cur = get();
       if (cur.ui.platform === platform) return;
+      if (cur.play.overlay) actions.leaveWatch(); // 关闭观看层（后台继续播放走迷你条）
+      storePlatform(platform);
       dispatch({ type: "platform", platform });
+      // 当前页按新平台自己的独立数据分派（各平台切片互不串）
       if (cur.ui.page === "home") {
         if (platform === "bili") {
           if (!cur.bili.loaded && !cur.bili.loading) void loadBili("replace");
@@ -1057,16 +1090,28 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
           if (cur.dy.tab === "hot") {
             if (!cur.dy.hotLoaded && !cur.dy.hotLoading) void loadDyHot();
           } else if (!cur.dy.loaded && !cur.dy.loading) void loadDyFeed();
+        } else if (!cur.home.loaded) void loadHome();
+      } else if (cur.ui.page === "list") {
+        if (cur.view === "history") {
+          if (platform === "youtube" && cur.auth.logged_in) void loadLib("history", false);
+          void loadStage({ view: "history", platform });
+        } else if (cur.view === "favorites") {
+          if (platform === "youtube" && cur.auth.logged_in) void loadLib("liked", false);
+          void loadStage({ view: "favorites", platform });
+        } else if (cur.view === "watchlater") {
+          if (platform === "youtube") {
+            if (cur.auth.logged_in) void loadLib("watch_later", false);
+          } else void loadStage({ view: "watchlater", platform });
         }
-      } else if (cur.ui.page === "search") {
-        if (cur.search.q) void actions.runSearch(cur.search.q, { platform });
-        else dispatch({ type: "search/platform", platform, q: "", searched: false });
+        // 订阅页按平台渲染（YouTube 走账号/本地源，B 站/抖音是匿名提示），无需额外加载
       }
+      // 搜索页：三平台搜索切片各自保留（state.searches[platform]），切过去直接看上次的关键词与结果
     },
 
     openBili: (tab) => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
+      storePlatform("bili");
       dispatch({ type: "platform", platform: "bili" });
       const cur = get().bili;
       const target = tab ?? cur.tab;
@@ -1099,6 +1144,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     openDouyin: (tab) => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
+      storePlatform("douyin");
       dispatch({ type: "platform", platform: "douyin" });
       const cur = get().dy;
       const target = tab ?? cur.tab;
@@ -1134,40 +1180,42 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("inbox");
-      // 登录态：订阅页直接拉账号订阅动态（FEsubscriptions，所有已订阅频道混排）
+      // 仅 YouTube：登录态拉账号订阅动态（FEsubscriptions，所有已订阅频道混排）；B 站/抖音订阅页是独立提示
       const cur = get();
-      if (cur.auth.logged_in) void loadSubs(cur.subs.params, cur.subs.channelId, false);
+      if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadSubs(cur.subs.params, cur.subs.channelId, false);
     },
 
     openHistory: () => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("history");
-      if (get().auth.logged_in) void loadLib("history", false);
+      // selectView → loadStage 已按当前平台过滤本机历史；YouTube 登录态另外拉账号观看记录（FEhistory）
+      const cur = get();
+      if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadLib("history", false);
     },
 
     openFavorites: () => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("favorites");
-      if (get().auth.logged_in) void loadLib("liked", false);
+      // selectView → loadStage 已按当前平台过滤本机收藏；YouTube 登录态另外拉账号赞过的视频（VLLL）
+      const cur = get();
+      if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadLib("liked", false);
     },
 
     openWatchLater: () => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "list", back: null });
       actions.selectView("watchlater");
-      if (get().auth.logged_in) void loadLib("watch_later", false);
+      // YouTube = 账号稍后观看（VLWL）；B 站/抖音 = 本机按平台独立存（selectView → loadStage 已读取）
+      const cur = get();
+      if (cur.ui.platform === "youtube" && cur.auth.logged_in) void loadLib("watch_later", false);
     },
 
     openSearch: () => {
       actions.leaveWatch();
       const cur = get();
       dispatch({ type: "page", page: "search", back: cur.ui.page === "search" ? cur.ui.backPage : cur.ui.page });
-      // 搜索页跟随当前来源：无结果时切到当前来源，避免停在旧来源的搜索上
-      if (!cur.search.q && cur.search.platform !== cur.ui.platform) {
-        dispatch({ type: "search/platform", platform: cur.ui.platform, q: "", searched: false });
-      }
       dispatch({ type: "ui", patch: { searchTick: cur.ui.searchTick + 1 } });
     },
 
@@ -1262,19 +1310,27 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         await loadDySuggest(clean);
         return;
       }
-      const prev = get().search;
-      const sort = opts?.sort ?? (prev.platform === platform ? prev.sort : "");
+      const prev = get().searches[platform];
+      const sort = opts?.sort ?? prev.sort;
       const upload = opts?.upload ?? (platform === "youtube" ? prev.upload : "");
       const kind = opts?.kind ?? (platform === "youtube" ? prev.kind : "");
-      const seq = ++searchSeq;
+      const seq = ++searchSeq[platform];
       dispatch({ type: "search/start", q: clean, sort, upload, kind, platform });
       if (platform === "bili") {
         const r = await api.ytBiliSearch(clean, 1, sort || undefined);
-        if (seq !== searchSeq) return;
+        if (seq !== searchSeq.bili) return;
         if (r.ok) {
           rememberFeed(r.value.items);
-          dispatch({ type: "search/ok", items: r.value.items, cursor: null, append: false, page: r.value.page || 1, hasMore: r.value.has_more });
-        } else dispatch({ type: "search/err", error: r.error, append: false });
+          dispatch({
+            type: "search/ok",
+            items: r.value.items,
+            cursor: null,
+            append: false,
+            page: r.value.page || 1,
+            hasMore: r.value.has_more,
+            platform: "bili",
+          });
+        } else dispatch({ type: "search/err", error: r.error, append: false, platform: "bili" });
         return;
       }
       const r = await api.ytSearchPage({
@@ -1283,32 +1339,41 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         upload: upload || undefined,
         kind: kind || undefined,
       });
-      if (seq !== searchSeq) return;
+      if (seq !== searchSeq.youtube) return;
       if (r.ok) {
         rememberFeed(r.value.items);
-        dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: false });
-      } else dispatch({ type: "search/err", error: r.error, append: false });
+        dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: false, platform: "youtube" });
+      } else dispatch({ type: "search/err", error: r.error, append: false, platform: "youtube" });
     },
 
     searchMore: async () => {
-      const s = get().search;
+      const active = get().ui.platform;
+      const s = get().searches[active];
       if (!s.q || s.loading || s.loadingMore) return;
-      if (s.platform === "douyin") return;
-      if (s.platform === "bili") {
+      if (active === "douyin") return;
+      if (active === "bili") {
         if (!s.hasMore) return;
-        const seq = ++searchSeq;
-        dispatch({ type: "search/more" });
+        const seq = ++searchSeq.bili;
+        dispatch({ type: "search/more", platform: "bili" });
         const r = await api.ytBiliSearch(s.q, s.page + 1, s.sort || undefined);
-        if (seq !== searchSeq) return;
+        if (seq !== searchSeq.bili) return;
         if (r.ok) {
           rememberFeed(r.value.items);
-          dispatch({ type: "search/ok", items: r.value.items, cursor: null, append: true, page: r.value.page || s.page + 1, hasMore: r.value.has_more });
-        } else dispatch({ type: "search/err", error: r.error, append: true });
+          dispatch({
+            type: "search/ok",
+            items: r.value.items,
+            cursor: null,
+            append: true,
+            page: r.value.page || s.page + 1,
+            hasMore: r.value.has_more,
+            platform: "bili",
+          });
+        } else dispatch({ type: "search/err", error: r.error, append: true, platform: "bili" });
         return;
       }
       if (!s.cursor) return;
-      const seq = ++searchSeq;
-      dispatch({ type: "search/more" });
+      const seq = ++searchSeq.youtube;
+      dispatch({ type: "search/more", platform: "youtube" });
       const r = await api.ytSearchPage({
         q: s.q,
         sort: s.sort || undefined,
@@ -1316,18 +1381,19 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         kind: s.kind || undefined,
         cursor: s.cursor,
       });
-      if (seq !== searchSeq) return;
+      if (seq !== searchSeq.youtube) return;
       if (r.ok) {
         rememberFeed(r.value.items);
-        dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: true });
-      } else dispatch({ type: "search/err", error: r.error, append: true });
+        dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: true, platform: "youtube" });
+      } else dispatch({ type: "search/err", error: r.error, append: true, platform: "youtube" });
     },
 
     setSearchFilter: async (patch) => {
-      const cur = get().search;
+      const platform = get().ui.platform;
+      const cur = get().searches[platform];
       const next = { ...cur, ...patch };
-      dispatch({ type: "search/ui", patch });
-      if (next.q) await actions.runSearch(next.q, { sort: next.sort, upload: next.upload, kind: next.kind, platform: next.platform });
+      dispatch({ type: "search/ui", patch, platform });
+      if (next.q) await actions.runSearch(next.q, { sort: next.sort, upload: next.upload, kind: next.kind, platform });
     },
 
     openChannel: (cid, _name) => {
@@ -1387,6 +1453,15 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     addWatchLater: async (vid) => {
+      // B 站 / 抖音：匿名模式无账号 → 稍后看落在本机、按平台各自独立（locallib）
+      const lp = isExternalVid(vid) ? (vid.startsWith("bili:") ? "bili" : "douyin") : null;
+      if (lp) {
+        wlAdd(lp, vid);
+        if (get().watch.vid === vid) dispatch({ type: "watch/ui", patch: { addedWL: true } });
+        toast(`已加入本机「稍后看」（${PLATFORM_LABEL[lp]}）`, { kind: "ok" });
+        if (get().view === "watchlater" && get().ui.platform === lp) void loadStage();
+        return;
+      }
       if (!get().auth.logged_in) {
         toast("需要先登录 YouTube 账号", { kind: "error", actionLabel: "去登录", onAction: () => actions.openSettings("account") });
         return;
@@ -1402,6 +1477,13 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     removeWatchLater: async (vid) => {
+      if (isExternalVid(vid)) {
+        wlRemove(vid);
+        if (get().watch.vid === vid) dispatch({ type: "watch/ui", patch: { addedWL: false } });
+        toast("已从本机「稍后看」移除", { kind: "ok" });
+        if (get().view === "watchlater") void loadStage();
+        return;
+      }
       const r = await api.ytAccountRemoveWatchLater(vid);
       if (!r.ok) {
         toast(errorToastText(r.error), { kind: "error" });
@@ -1484,21 +1566,23 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     },
 
     clearHistory: async () => {
+      const scope = get().ui.platform;
+      const label = PLATFORM_LABEL[scope];
       actions.askConfirm({
-        title: "清空全部观看历史？",
-        body: "只清空本机历史记录；订阅库、收藏与「继续观看」进度不受影响。",
+        title: `清空${label}观看历史？`,
+        body: `只清空本机里 ${label} 的观看记录，其它平台（YouTube / B站 / 抖音）的历史各自独立、不受影响；订阅库、收藏与「继续观看」进度不受影响。`,
         confirmLabel: "清空历史",
         danger: true,
         onConfirm: () => {
           void (async () => {
-            const r = await api.ytHistoryClear();
+            const r = await api.ytHistoryClear(scope);
             if (!r.ok) {
               toast(errorToastText(r.error), { kind: "error" });
               return;
             }
             dispatch({ type: "history", items: [], total: 0 });
             if (get().view === "history") void loadStage();
-            toast("已清空观看历史", { kind: "ok" });
+            toast(`已清空 ${label} 观看历史`, { kind: "ok" });
           })();
         },
       });

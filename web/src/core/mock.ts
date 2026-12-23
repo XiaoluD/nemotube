@@ -1418,9 +1418,19 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       return ok(historyListResult(offset, limit));
     }
 
-    case "yt_history_clear":
-      history = [];
+    case "yt_history_clear": {
+      // scope = "youtube" | "bili" | "douyin" 只清该平台（按 vid 前缀）；"" / 缺省清全部
+      const scope = str(a, "scope");
+      if (scope === "bili" || scope === "douyin" || scope === "youtube") {
+        history = history.filter((h) => {
+          const p = h.vid.startsWith("bili:") ? "bili" : h.vid.startsWith("dy:") ? "douyin" : "youtube";
+          return p !== scope;
+        });
+      } else {
+        history = [];
+      }
       return ok({});
+    }
 
     case "yt_fav_add": {
       const vid = str(a, "vid");

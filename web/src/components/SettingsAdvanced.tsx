@@ -557,3 +557,48 @@ export function AboutTab() {
     </>
   );
 }
+
+
+/* ══════════════ 分平台账号（B站 / 抖音 · 匿名模式，无账号体系） ══════════════ */
+
+/** 当前平台非 YouTube 时替换 AccountTab：说明该平台的用户体系现状（匿名浏览 + 本机独立的库） */
+export function PlatformAccountTab({ platform }: { platform: "bili" | "douyin" }) {
+  const { actions } = useStore();
+  const label = platform === "bili" ? "B站" : "抖音";
+  return (
+    <section className="settings-section">
+      <h3 className="section-label">
+        {label} 账号 <span className="tag-std">匿名</span>
+      </h3>
+      <div className="row row-col">
+        <div className="acct-card">
+          <span className="av av-lg a5" aria-hidden="true">
+            <Icon name="user" size={18} />
+          </span>
+          <div className="acct-meta">
+            <b>匿名浏览</b>
+            <span>无需登录 · {label} 登录态 / 账号体系暂未接入</span>
+          </div>
+          <span className="chip">未登录</span>
+        </div>
+        <p className="set-p">
+          {platform === "bili"
+            ? "B 站匿名接口支持推荐 / 热门 / 排行 / 搜索 / 评论（每页 3 条）与直链播放；关注、收藏同步等登录态功能暂未接入。"
+            : "抖音匿名接口支持推荐流 / 热榜 / 相关推荐 / 搜索联想与直链播放；登录态的视频搜索、回复等暂未接入。"}
+        </p>
+        <p className="set-note">
+          三个平台的用户体系互相独立：浏览历史、收藏、稍后看按平台分开记；{label} 的历史 / 收藏 / 稍后看只保存在本机。YouTube 账号登录、导入订阅与账号「稍后观看」请切回 YouTube 平台管理。
+        </p>
+        <div className="row-btns">
+          <button type="button" className="btn" onClick={() => actions.switchPlatform("youtube")}>
+            <Icon name="tube" size={14} />
+            切到 YouTube 账号
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => actions.closeDrawer("settings")}>
+            返回
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}

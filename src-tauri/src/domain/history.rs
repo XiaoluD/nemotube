@@ -103,14 +103,29 @@ pub fn list(core: &Core, offset: i64, limit: i64) -> Value {
     json!({ "total": total, "items": page })
 }
 
-/// `yt_history_clear` → `{}`。
-pub fn clear(core: &Core) -> Result<Value, AppError> {
+/// 该 vid 是否属于 `scope` 指定的平台（按 vid 前缀：`bili:` / `dy:` / 其余 = YouTube 11 位）。
+fn in_scope(vid: &str, scope: &str) -> bool {
+    match scope {
+        "bili" => vid.starts_with("bili:"),
+        "douyin" => vid.starts_with("dy:"),
+        "youtube" => !vid.starts_with("bili:") && !vid.starts_with("dy:"),
+        _ => true,
+    }
+}
+
+/// `yt_history_clear{scope?}` → `{}`：`scope` = "youtube" | "bili" | "douyin" 只清该平台；`""` / 缺省 / 未知值清全部。
+pub fn clear(core: &Core, scope: Option<&str>) -> Result<Value, AppError> {
+    let scope = scope.map(str::trim).unwrap_or("");
     let mut guard = lock(&core.history);
     let mut next = guard.clone();
-    next.items.clear();
+    if scope.is_empty() || !matches!(scope, "youtube" | "bili" | "douyin") {
+        next.items.clear();
+    } else {
+        next.items.retain(|it| !in_scope(&it.vid, scope));
+    }
     store::save_history(&core.data_root, &next)?;
     *guard = next;
-    logline!("[yt] history cleared");
+    logline!("[yt] history cleared (scope={})", if scope.is_empty() { "all" } else { scope });
     Ok(json!({}))
 }
 
@@ -134,5 +149,15 @@ mod tests {
         sort_desc(&mut items);
         let order: Vec<&str> = items.iter().map(|i| i.vid.as_str()).collect();
         assert_eq!(order, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn scope_matches_by_vid_prefix() {
+        assert!(in_scope("dQw4w9WgXcQ", "youtube"));
+        assert!(!in_scope("bili:BV1xx411c7mD", "youtube"));
+        assert!(in_scope("bili:BV1xx411c7mD", "bili"));
+        assert!(!in_scope("dy:7300000000000000001", "bili"));
+        assert!(in_scope("dy:7300000000000000001", "douyin"));
+        assert!(!in_scope("dQw4w9WgXcQ", "douyin"));
     }
 }

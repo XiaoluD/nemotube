@@ -654,18 +654,24 @@ export function WatchPage() {
               <Icon name="star" size={16} />
               {faved ? "已收藏" : "收藏"}
             </button>
-            {!external ? (
-              <button
-                type="button"
-                className={`act-pill${watch.addedWL ? " on" : ""}`}
-                aria-pressed={watch.addedWL}
-                title={watch.addedWL ? "已在 YouTube「稍后观看」" : "加入 YouTube「稍后观看」（需登录）"}
-                onClick={() => void actions.addWatchLater(vid)}
-              >
-                <Icon name={watch.addedWL ? "check" : "clock"} size={16} />
-                {watch.addedWL ? "已稍后看" : "稍后看"}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className={`act-pill${watch.addedWL ? " on" : ""}`}
+              aria-pressed={watch.addedWL}
+              title={
+                external
+                  ? watch.addedWL
+                    ? `已在本机「稍后看」（${isDy ? "抖音" : "B站"}，仅本机）`
+                    : `加入本机「稍后看」（${isDy ? "抖音" : "B站"}，仅本机）`
+                  : watch.addedWL
+                    ? "已在 YouTube「稍后观看」"
+                    : "加入 YouTube「稍后观看」（需登录）"
+              }
+              onClick={() => void actions.addWatchLater(vid)}
+            >
+              <Icon name={watch.addedWL ? "check" : "clock"} size={16} />
+              {watch.addedWL ? "已稍后看" : "稍后看"}
+            </button>
             <button
               type="button"
               className={`act-pill${ui.commentOpen ? " on" : ""}`}
