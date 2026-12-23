@@ -17,7 +17,7 @@
 
 use serde_json::{json, Value};
 
-use crate::domain::{feed, settings, sysproxy, url};
+use crate::domain::{bili, douyin, feed, settings, sysproxy, url};
 use crate::error::{codes, AppError};
 use crate::state::Core;
 
@@ -224,6 +224,14 @@ fn panel_tokens(next: &Value) -> (String, String, String) {
 
 /// `yt_comments_list{vid, cursor?, sort?}` → `{items, cursor, total?}`。
 pub fn list(core: &Core, vid: &str, cursor: Option<&str>, sort: Option<&str>) -> Result<Value, AppError> {
+    // v1.7：B 站 / 抖音评论按 vid 前缀分派（YouTube 路径不变：仍要求 11 位 vid）
+    let t = vid.trim();
+    if bili::is_bili_vid(t) {
+        return bili::comments_list(core, t, cursor, sort);
+    }
+    if douyin::is_dy_vid(t) {
+        return douyin::comments_list(core, t, cursor, sort);
+    }
     check_vid(vid)?;
     let vid = vid.trim();
     let proxy = proxy_of(core);
@@ -260,6 +268,13 @@ pub fn list(core: &Core, vid: &str, cursor: Option<&str>, sort: Option<&str>) ->
 
 /// `yt_comments_replies{vid, cid, cursor?}` → `{items, cursor}`。
 pub fn replies(core: &Core, vid: &str, cid: &str, cursor: Option<&str>) -> Result<Value, AppError> {
+    let t = vid.trim();
+    if bili::is_bili_vid(t) {
+        return bili::comments_replies(core, t, cid, cursor);
+    }
+    if douyin::is_dy_vid(t) {
+        return douyin::comments_replies(core, t, cid, cursor);
+    }
     check_vid(vid)?;
     let cid = cid.trim();
     if cid.is_empty() {

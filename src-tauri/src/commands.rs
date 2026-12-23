@@ -1,4 +1,4 @@
-//! 51 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
+//! 61 条 Tauri 命令（`docs/IPC.md` §2 逐一对应；命令名 / 入参字段名 = IPC 清单）。
 //!
 //! 统一返回 `serde_json::Value` 信封：`{"ok":true,"value":…}` / `{"ok":false,"error":{"code","detail"?}}`；
 //! **不 throw**：域逻辑全部进 `spawn_blocking`（不阻塞主线程）；**dev（unwind）下 `catch_unwind` 兜底，
@@ -490,6 +490,14 @@ pub async fn yt_search_page(
 pub async fn yt_watch_detail(state: State<'_, AppState>, vid: String) -> Result<Value, Value> {
     let core = state.core.clone();
     run(move || {
+        let t = vid.trim();
+        // v1.7：B 站 / 抖音详情按 vid 前缀分派（出参同形 WatchDetail + source/web_url 等）
+        if domain::bili::is_bili_vid(t) {
+            return domain::bili::detail(&*core, t);
+        }
+        if domain::douyin::is_dy_vid(t) {
+            return domain::douyin::detail(&*core, t);
+        }
         let proxy = domain::effective_proxy(&core);
         let tok = domain::account::try_token(&core).map(|(t, _)| t);
         domain::feed::watch_detail(&proxy, &vid, tok.as_deref())
@@ -523,7 +531,15 @@ pub async fn yt_captions(
 ) -> Result<Value, Value> {
     let core = state.core.clone();
     let tr = translate.unwrap_or(false);
-    run(move || domain::feed::captions(&domain::effective_proxy(&core), &vid, lang.as_deref(), tr)).await
+    run(move || {
+        // v1.7：B 站 / 抖音暂无字幕轨 → 正常返回空
+        let t = vid.trim();
+        if !domain::url::is_vid(t) && domain::url::is_any_vid(t) {
+            return Ok(serde_json::json!({ "lang": "", "cues": [], "translated": false }));
+        }
+        domain::feed::captions(&domain::effective_proxy(&core), &vid, lang.as_deref(), tr)
+    })
+    .await
 }
 
 /// #44 `yt_set_speed{speed}` → `{speed}`（0.25–4.0）
@@ -596,4 +612,88 @@ pub async fn yt_hide_channel(
 ) -> Result<Value, Value> {
     let core = state.core.clone();
     run(move || domain::feed::hide_channel(&core, &cid, name.as_deref(), hide)).await
+}
+
+// ---------------------------------------------------------------------------
+// K · 哔哩哔哩 / 抖音（v1.7 · 对齐 MyDouyin 的 B 站 / 抖音匿名接口）
+// ---------------------------------------------------------------------------
+
+/// #52 `yt_resolve_link{text}` → `{kind, id, url}`（分享文案 / 短链 / B 站 av 号 → 规范可播链接）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_resolve_link(state: State<'_, AppState>, text: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::share::resolve_link(&*core, &text)).await
+}
+
+/// #53 `yt_bili_feed{fresh_idx?}` → `{items, next_fresh_idx}`（B 站匿名首页推荐流）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_feed(state: State<'_, AppState>, fresh_idx: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let idx = as_i64_opt(fresh_idx, 1);
+    run(move || domain::bili::recommend(&*core, idx)).await
+}
+
+/// #54 `yt_bili_popular{page?}` → `{items, has_more, page}`（B 站热门）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_popular(state: State<'_, AppState>, page: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let p = as_i64_opt(page, 1);
+    run(move || domain::bili::popular(&*core, p)).await
+}
+
+/// #55 `yt_bili_ranking{rid?}` → `{items}`（B 站排行；rid=0 全站，1 动画 …）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_ranking(state: State<'_, AppState>, rid: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let r = as_i64_opt(rid, 0);
+    run(move || domain::bili::ranking(&*core, r)).await
+}
+
+/// #56 `yt_bili_search{keyword, page?, order?}` → `{items, has_more, page}`（B 站搜索）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_search(
+    state: State<'_, AppState>,
+    keyword: String,
+    page: Option<f64>,
+    order: Option<String>,
+) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let p = as_i64_opt(page, 1);
+    run(move || domain::bili::search(&*core, &keyword, p, order.as_deref().unwrap_or(""))).await
+}
+
+/// #57 `yt_bili_suggest{keyword}` → `{items: string[]}`（B 站搜索建议）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_bili_suggest(state: State<'_, AppState>, keyword: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::bili::suggest(&*core, &keyword)).await
+}
+
+/// #58 `yt_dy_feed{refresh_index?}` → `{items, next_refresh_index}`（抖音匿名推荐流）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_feed(state: State<'_, AppState>, refresh_index: Option<f64>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    let idx = as_i64_opt(refresh_index, 1);
+    run(move || domain::douyin::feed(&*core, idx)).await
+}
+
+/// #59 `yt_dy_related{aweme_id}` → `{items}`（抖音相关推荐；`aweme_id` 可带 `dy:` 前缀）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_related(state: State<'_, AppState>, aweme_id: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::douyin::related(&*core, &aweme_id)).await
+}
+
+/// #60 `yt_dy_hot{}` → `{items}`（抖音热榜）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_hot(state: State<'_, AppState>) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::douyin::hot(&*core)).await
+}
+
+/// #61 `yt_dy_suggest{keyword}` → `{items: string[]}`（抖音搜索建议）
+#[tauri::command(rename_all = "snake_case")]
+pub async fn yt_dy_suggest(state: State<'_, AppState>, keyword: String) -> Result<Value, Value> {
+    let core = state.core.clone();
+    run(move || domain::douyin::suggest(&*core, &keyword)).await
 }

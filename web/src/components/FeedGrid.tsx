@@ -8,11 +8,25 @@
 
 import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
-import { avatarClass, fmtDur, gradientClass, initialOf } from "../core/format";
+import { avatarClass, fmtDur, gradientClass, imgSrc, initialOf } from "../core/format";
+import { lookupVid } from "../core/vidmeta";
 
 /** 封面地址：ntimg:// 由 src-tauri/src/domain/imgcache.rs 提供（先 maxres 再 mqdefault，7 天磁盘缓存）。 */
 export function thumbUrl(vid: string): string {
   return `ntimg://localhost/v/${vid}`;
+}
+
+const YT_VID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+/** 封面来源（三选一）：
+ *  · 显式 `thumb`（B 站 / 抖音 FeedVideo 自带远程封面 URL）→ ntimg://localhost/g/<b64>
+ *  · 外部 vid 未给 thumb → 本机元数据缓存里的封面（MiniBar / 历史卡片）
+ *  · YouTube 11 位 vid → ntimg://localhost/v/<vid>
+ * 都拿不到 → null（渲染渐变占位）。 */
+export function thumbSrc(vid: string, thumb?: string): string | null {
+  const remote = thumb || lookupVid(vid)?.thumb || "";
+  if (remote) return imgSrc(remote);
+  return YT_VID_RE.test(vid) ? thumbUrl(vid) : null;
 }
 
 export function Thumb({
@@ -20,17 +34,24 @@ export function Thumb({
   dur,
   live,
   badge,
+  thumb,
 }: {
   vid: string;
   dur: number;
   live?: boolean;
   badge?: string;
+  /** B 站 / 抖音自带封面 URL（缺省走 ntimg 视频封面 / 本机元数据缓存） */
+  thumb?: string;
 }) {
   const [failed, setFailed] = useState(false);
+  const src = thumbSrc(vid, thumb);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   return (
     <span className={`nt-thumb ${gradientClass(vid)}`}>
-      {!failed && vid ? (
-        <img src={thumbUrl(vid)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+      {!failed && src ? (
+        <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
       ) : (
         <span className="nt-thumb-glyph" aria-hidden="true">
           <Icon name="playOutline" size={22} />
@@ -67,6 +88,8 @@ export interface GridItem {
   badge?: string;
   /** 0–100：观看进度条（历史列表用） */
   progress?: number;
+  /** 远程封面 URL（B 站 / 抖音卡片自带；缺省走 ntimg://localhost/v/<vid>） */
+  thumb?: string;
 }
 
 export function FeedGrid({
@@ -104,7 +127,7 @@ export function FeedGrid({
       {items.map((it) => (
         <article className="vcardx" key={it.vid}>
           <button type="button" className="vcardx-cover" onClick={() => onPlay(it)} aria-label={it.title} title={it.title}>
-            <Thumb vid={it.vid} dur={it.dur} live={it.live} badge={it.badge} />
+            <Thumb vid={it.vid} dur={it.dur} live={it.live} badge={it.badge} thumb={it.thumb} />
             {it.progress != null && it.progress > 0 ? (
               <span className="vcardx-prog" aria-hidden="true">
                 <i style={{ width: `${Math.min(100, it.progress)}%` }} />

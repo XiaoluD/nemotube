@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // NemoTube · core/types.ts
 //
-// 与 docs/DATA-MODEL.md v1.2 和 docs/IPC.md v1.6（51 命令 / 7 事件 / 12 错误码）
+// 与 docs/DATA-MODEL.md v1.2 和 docs/IPC.md v1.7（61 命令 / 7 事件 / 12 错误码）
 // 逐字镜像：字段名一律 snake_case，不转 camel。改这里 = 改契约（四处同改，见 IPC.md 头部）。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -371,6 +371,8 @@ export interface CommentsListResult {
   cursor: string | null;
   /** 原样字符串（如 "2,464,084 条评论"），可能缺省 */
   total?: string;
+  /** B 站匿名每页最多 3 条且无翻页；全量多于当前条数时为 true（v1.7） */
+  limited?: boolean;
 }
 
 export interface CommentsRepliesResult {
@@ -397,6 +399,8 @@ export interface FeedVideo {
   badge: string;
   /** 0–100：观看进度（账号观看记录 FEhistory 的 tile 百分比；其它来源恒 0） */
   progress?: number;
+  /** B 站 / 抖音条目自带封面 URL（缺省 = YouTube，走 ntimg://localhost/v/<vid>） */
+  thumb?: string;
 }
 
 export interface HomeFeedResult {
@@ -452,6 +456,14 @@ export interface WatchDetail {
   subscribed: boolean;
   /** 是否已点赞（TV `likeButtonRenderer.likeStatus == "LIKE"`；未登录恒 false） */
   liked: boolean;
+  /** 来源（v1.7；缺省 = youtube） */
+  source?: "youtube" | "bili" | "douyin";
+  /** 规范网页地址（B 站 / 抖音；缺省走 YouTube watch?v=） */
+  web_url?: string;
+  /** 统计串（抖音：`N 评论 · N 收藏 · N 分享`；缺省为空串） */
+  stats_text?: string;
+  /** 标签（B 站；缺省为空） */
+  tags?: string[];
 }
 
 export interface ChannelPageResult {
@@ -526,6 +538,65 @@ export interface SpeedResult {
 export interface QualityResult {
   applied: boolean;
   height: number;
+}
+
+/* ══════════════ K · 哔哩哔哩 / 抖音（10 · v1.7） ══════════════ */
+
+/** yt_resolve_link 出参：分享文案 / 短链 → 规范链接（kind 同 UrlKind 语义，B 站/抖音只出 video） */
+export interface ResolveLinkResult {
+  kind: string;
+  id: string | null;
+  url: string | null;
+}
+
+/** yt_bili_feed 出参 */
+export interface BiliFeedResult {
+  items: FeedVideo[];
+  /** 下一次「换一批」的 fresh_idx */
+  next_fresh_idx: number;
+}
+
+/** yt_bili_popular / yt_bili_search 共用出参 */
+export interface BiliPageResult {
+  items: FeedVideo[];
+  has_more: boolean;
+  page: number;
+}
+
+/** yt_bili_ranking 出参（rid=0 全站 / 1 动画 / 4 游戏 / 36 科技 …，最多 100 条） */
+export interface BiliRankingResult {
+  items: FeedVideo[];
+}
+
+/** yt_bili_suggest / yt_dy_suggest 共用出参 */
+export interface SuggestResult {
+  items: string[];
+}
+
+/** yt_dy_feed 出参 */
+export interface DyFeedResult {
+  items: FeedVideo[];
+  next_refresh_index: number;
+}
+
+/** yt_dy_related 出参 */
+export interface DyRelatedResult {
+  items: FeedVideo[];
+}
+
+export interface DyHotItem {
+  rank: number;
+  word: string;
+  hot_value: number;
+  hot_text: string;
+  label: number;
+  view_count: number;
+  sentence_id: string;
+}
+
+/** yt_dy_hot 出参（抖音热榜） */
+export interface DyHotResult {
+  items: DyHotItem[];
 }
 
 /* ══════════════ 事件载荷（IPC.md §5 · 7 个 yt-* 事件） ══════════════ */

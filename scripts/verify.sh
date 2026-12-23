@@ -50,7 +50,7 @@ if [ -d web/node_modules ]; then
   [ $rc -eq 0 ] && echo "  ✅ tsc --noEmit" || { echo "  ❌ tsc --noEmit (exit $rc)"; fail=1; }
   (cd web && npm test) 2>&1 | grep -E '^. (tests|pass|fail)|^✖|not ok' | sed 's/^/  /'
   rc=${PIPESTATUS[0]:-1}
-  [ $rc -eq 0 ] && echo "  ✅ web npm test（state/播放守卫 7 例）" || { echo "  ❌ web npm test (exit $rc)"; fail=1; }
+  [ $rc -eq 0 ] && echo "  ✅ web npm test（playState / platform / vidmeta / mock）" || { echo "  ❌ web npm test (exit $rc)"; fail=1; }
   (cd web && npm run build) 2>&1 | tail -6
   rc=${PIPESTATUS[0]:-1}
   [ $rc -eq 0 ] && echo "  ✅ web build" || { echo "  ❌ web build (exit $rc)"; fail=1; }

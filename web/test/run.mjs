@@ -1,9 +1,9 @@
 // web/test/run.mjs —— 最小单测入口（不新增任何依赖）
-// 1) 用已安装的 esbuild（vite 的传递依赖）把 src/store/state.ts + playGuards.ts 打成 ESM
-// 2) 用 Node 22 自带的 node --test 跑 test/playState.test.mjs
+// 1) 用已安装的 esbuild（vite 的传递依赖）把被测模块打成 ESM
+// 2) 用 Node 22 自带的 node --test 跑 test/*.test.mjs
 // 用法：cd web && npm test
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,11 +19,18 @@ try {
   process.exit(1);
 }
 
+rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
 await esbuild.build({
-  entryPoints: [path.join(root, "src/store/state.ts"), path.join(root, "src/store/playGuards.ts")],
+  entryPoints: [
+    path.join(root, "src/store/state.ts"),
+    path.join(root, "src/store/playGuards.ts"),
+    path.join(root, "src/core/vidmeta.ts"),
+    path.join(root, "src/core/mock.ts"),
+  ],
   outdir: outDir,
+  outbase: path.join(root, "src"),
   bundle: true,
   format: "esm",
   platform: "node",
@@ -32,5 +39,6 @@ await esbuild.build({
   logLevel: "error",
 });
 
-const r = spawnSync(process.execPath, ["--test", path.join(here, "playState.test.mjs")], { stdio: "inherit" });
+const files = ["playState.test.mjs", "platform.test.mjs"].map((f) => path.join(here, f));
+const r = spawnSync(process.execPath, ["--test", ...files], { stdio: "inherit" });
 process.exit(r.status ?? 1);

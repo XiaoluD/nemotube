@@ -2,13 +2,13 @@
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v1.6 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；v1.4 = 内容发现域 I；v1.5 = 登录态内容流；**v1.6 = 域 J 账号媒体库 / 订阅管理 / 推荐屏蔽**：+5 命令（#47–#51）+ SponsorBlock 真拉取 + 字幕中文翻译，见 §8） |
+| 版本 | **v1.7 · 2026-12-23**（v1.0 冻结；v1.1 追加账号域 + 评论；v1.2 = D-21 口径变更；v1.3 = 内嵌画面几何；v1.4 = 内容发现域 I；v1.5 = 登录态内容流；v1.6 = 域 J 账号媒体库 / 订阅管理 / 推荐屏蔽；**v1.7 = 域 K 哔哩哔哩 / 抖音**：+10 命令（#52–#61）+ vid 前缀 `bili:` / `dy:` 贯通播放 / 详情 / 评论 / 历史收藏，见 §8） |
 | 地位 | 命令名 / 入参 / 出参 / 事件 / 错误码的**唯一清单**。开发公约 §3.2 指向本文；plan §3.8、设计报告 v2 §8.3、P01 §05 与本文冲突的，**以本文为准** |
 | 来源 | plan §3.8 + 报告 v2 §8.3 + P01 定稿 v0.2（22 控件）+ 2026-12-22 拍板（见 `DECISIONS.md` D-01…D-17）；v1.1 追加 = D-19（账号域 + 双引擎 + 评论，`DECISIONS.md` §8） |
 | 适用范围 | Phase A（bundle `top.wusi321.nemotube`）；Phase C 并入 Nemo 时**命令名不变**，只并入同一 builder |
 | 维护 | owner：Sean。加/改命令 = 改本文 + `web/src/core/ipc.ts` + `src-tauri/src/commands.rs` + `tools/test/ipc-contract.test.js`，四处缺一不可 |
 
-**规模：51 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
+**规模：61 条命令（全 `yt_` 前缀）· 7 个域事件（`yt-` 前缀）· 12 条错误码。** 内核桥事件 `kernel:*` 只在 Rust 内部消费，前端永远不订阅（见 `KERNEL-CONTRACT.md`）。
 
 | 域 | 命令数 | 版本 |
 |---|---|---|
@@ -22,6 +22,7 @@
 | **H 评论（只读）** | **2** | **v1.1** |
 | **I 内容发现（直连 InnerTube）** | **7** | **v1.4** |
 | **J 账号媒体库 / 订阅管理 / 推荐屏蔽** | **5** | **v1.6** |
+| **K 哔哩哔哩 / 抖音** | **10** | **v1.7** |
 
 ---
 
@@ -36,7 +37,7 @@
 | `AppError` | `{ code: ErrorCode; detail?: string }` —— 对公约 §3.2 的**收窄**：`message` / `hint` 不再由 Rust 填，中文文案一律由 `core/errors.ts` 按 `code` 生成（§4 表即唯一文案源） |
 | 错误码 | 12 条封闭集合（§4）；未知/未归类一律 `YTDLP_FAIL_UNKNOWN` |
 | 时间与单位 | 时间戳 UTC 秒整数；时长秒（`f64` 仅播放位置）；音量 0–100 |
-| URL 校验 | 输入白名单 5 域：`youtube.com` / `www.youtube.com` / `m.youtube.com` / `youtu.be` / `music.youtube.com`；`googlevideo.com` 只作载流地址，**不作输入** |
+| URL 校验 | YouTube 输入白名单 5 域：`youtube.com` / `www.youtube.com` / `m.youtube.com` / `youtu.be` / `music.youtube.com`；`googlevideo.com` 只作载流地址，**不作输入**。v1.7 增：B 站 `bilibili.com`（`/video/BV…`）、抖音 `douyin.com` / `iesdouyin.com`（`/video/<id>`、`modal_id=`）；短链（`b23.tv` / `v.douyin.com`）与 B 站 `av` 号由 `yt_resolve_link` 触网解析（域名白名单内跟随重定向） |
 | 路径 | 一切落盘路径走 `safe_join(data_root, …)`；不把用户路径拼进日志之外任何地方 |
 | 子进程 | 参数一律 `--` 分隔、数组传参不拼 shell；yt-dlp 永不在主线程；并发 ≤3（线程池 N=4） |
 | 日志锚点 | `[yt] probe …` / `[mpv] loadfile <host>?…` / `[mpv] 首帧 1920x1080 loadfile 后 <ms>ms` / `[yt] err code=<CODE> stderr_tail="…"`（≤300 字） |
@@ -44,7 +45,7 @@
 
 ---
 
-## 2. 命令全表（51）
+## 2. 命令全表（61）
 
 > 「控件」列 = P01 定稿 §05 的编号（`#n`）；「—」= 设置页 / 壳层 / 菜单触发。
 
@@ -185,7 +186,8 @@
   views_text: string,       // 原样英文（"1,234 views"），可空
   published_text: string,   // 原样英文（"2 days ago"），可空
   badge: string,            // 角标文本（"LIVE" / "New" …），可空
-  progress: number }        // v1.6：0–100 观看进度（账号观看记录 FEhistory 的 tile 百分比；其它来源恒 0）
+  progress: number,         // v1.6：0–100 观看进度（账号观看记录 FEhistory 的 tile 百分比；其它来源恒 0）
+  thumb?: string }          // v1.7：封面 URL（B 站 / 抖音条目自带；YouTube 条目缺省，前端仍走 ntimg:// 协议）
 ```
 
 **`WatchDetail` 结构**
@@ -199,7 +201,11 @@
   captions: { lang, name }[],
   related: FeedVideo[],
   subscribed: boolean,       // v1.6：是否已订阅该频道
-  liked: boolean }           // v1.6：是否已点赞
+  liked: boolean,            // v1.6：是否已点赞
+  source?: "youtube" | "bili" | "douyin", // v1.7：内容来源（缺省 = youtube）
+  web_url?: string,          // v1.7：原站观看链接（复制链接用）
+  stats_text?: string,       // v1.7：附加统计文案（抖音：N 评论 · N 收藏 · N 分享）
+  tags?: string[] }          // v1.7：B 站标签
 ```
 
 ### J · 账号媒体库 / 订阅管理 / 推荐屏蔽（5 · v1.6 新增 · 对齐 MyDouyin 媒体库与「不感兴趣」）
@@ -218,6 +224,43 @@
 | 49 | `yt_set_subscribed` | `{ cid: string, subscribed: boolean }` | `{ subscribed: boolean }` | 频道页 / 观看页「订阅 / 已订阅」 | `subscription/subscribe` \| `unsubscribe` `{ channelIds: [cid] }`；`cid` 非 `UC` + 22 位 → `URL_INVALID` |
 | 50 | `yt_hide_video` | `{ vid: string, hide: boolean }` | `{ videos: string[], channels: { id: string, name: string }[] }` | 推荐卡片「不感兴趣」 | 本地屏蔽 / 撤销（`hide:false`）；不触网；`vid` 非 11 位 → `URL_INVALID` |
 | 51 | `yt_hide_channel` | `{ cid: string, name?: string, hide: boolean }` | `{ channels: { id: string, name: string }[] }` | 推荐卡片「不看此频道」 | 本地屏蔽整个频道（过滤按 `channel_id`，缺省按频道名）；TVHTML5 卡片只给频道名 → `cid` 可传空串、按 `name` 兜底（存 `{id:"", name}`）；`cid` 非空且非 `UC` + 22 位 → `URL_INVALID`；`hide:false` 撤销；不触网 |
+
+### K · 哔哩哔哩 / 抖音（10 · v1.7 新增 · 对齐 MyDouyin 的 B 站 / 抖音匿名接口）
+
+> 全部匿名（不登录）：B 站走 `api.bilibili.com`（WBI 签名自实现 `domain/wbi.rs`，设备指纹 `buvid3/buvid4` 落
+> `<data_root>/bili-device.json`）；抖音走 `www.douyin.com/aweme/v1/web/*`（`a_bogus` 签名自实现 `domain/abogus.rs`，
+> `ttwid` 落 `<data_root>/douyin-device.json`；列表响应的 aweme JSON 进 `<data_root>/douyin-aweme-cache.json`，
+> 观看页详情 / 播放地址由缓存拼装 —— 匿名 `aweme/detail` 403、`search/item` 2483）。出网一律 `/usr/bin/curl`；
+> 失败一律 `NETWORK`（错误 detail 不含 cookie / buvid / ttwid / msToken）。**不新增事件 / 错误码**。
+>
+> **vid 前缀约定**：B 站 `bili:BVxxxxxxxxxx`、抖音 `dy:<19 位 aweme_id>`；`yt_play` / `yt_watch_detail` /
+> `yt_comments_list` / `yt_comments_replies` / `yt_history_*` / `yt_fav_*` 按前缀自动分派（YouTube 11 位 vid 语义不变）。
+> 播放：B 站取 `/x/player/playurl` 的 durl 单文件 mp4 → `MediaSpec{ytdl:false, headers:[UA, Referer]}`；
+> 抖音取 `www.douyin.com/aweme/v1/play/?…` 302 终点 CDN mp4 → 同法直链；`yt_set_quality` 对 B 站按新高度重取流，
+> 抖音忽略高度（`applied:true` 重播）。`yt_captions` 对两站回 `{lang:"",cues:[],translated:false}`；`yt_enhance_get` 回空；
+> 账号动作（`yt_account_set_like` / `yt_account_add_watch_later` / `yt_set_subscribed`）仅 YouTube → 非 11 位 vid 回 `URL_INVALID`。
+
+| # | 命令 | 入参 | 出参 | 控件 | 备注 |
+|---|---|---|---|---|---|
+| 52 | `yt_resolve_link` | `{ text: string }` | `{ kind: string, id: string \| null, url: string \| null }` | 搜索框粘贴 / `yt_play_from_clipboard` | 分享文案 / 短链 → 规范可播链接；本地 `parse_url` 能识别直接返回；否则 `/usr/bin/curl -L -r 0-0` 跟随重定向（≤5 跳，主机限 `b23.tv` `bili2233.cn` `bilibili.com` `v.douyin.com` `douyin.com` `iesdouyin.com`）；B 站 `av<aid>` → `view?aid=` 转 BV；失败 `URL_INVALID` |
+| 53 | `yt_bili_feed` | `{ fresh_idx?: number }` | `{ items: FeedVideo[], next_fresh_idx: number }` | B 站首页推荐（「换一批」递增 `fresh_idx`） | WBI `GET /x/web-interface/wbi/index/top/feed/rcmd`（`fresh_idx` / `brush` = 传入值，默认 1，`ps=20`）；过滤非 `goto:"av"`（广告）；`items` 带 `thumb`（封面 `http→https`）；`published_text` 东八区 `YYYY-MM-DD`，`views_text` = `N 播放`（中文计数 `1.2万`） |
+| 54 | `yt_bili_popular` | `{ page?: number }` | `{ items: FeedVideo[], has_more: boolean, page: number }` | B 站首页「热门」 | `GET /x/web-interface/popular?pn=<page>&ps=20`（不签）；`has_more = !no_more && items 非空` |
+| 55 | `yt_bili_ranking` | `{ rid?: number }` | `{ items: FeedVideo[] }` | B 站首页「排行」（rid=0 全站 / 1 动画 / 4 游戏 / 36 科技 …） | WBI `GET /x/web-interface/ranking/v2?rid=<rid>&type=all`（最多 100 条） |
+| 56 | `yt_bili_search` | `{ keyword: string, page?: number, order?: string }` | `{ items: FeedVideo[], has_more: boolean, page: number }` | B 站搜索页（排序条） | WBI `GET /x/web-interface/wbi/search/type`（`search_type=video`，`order` ∈ `""`（综合）/ `click` 播放 / `pubdate` 最新 / `dm` 弹幕 / `stow` 收藏 / `totalrank` / `scores`，其它值忽略）；标题去 `<em>` 高亮；`page` 越界 / 空项自然截断；`keyword` 空 → `URL_INVALID` |
+| 57 | `yt_bili_suggest` | `{ keyword: string }` | `{ items: string[] }` | B 站搜索建议下拉 | `GET https://s.search.bilibili.com/main/suggest?term=…&main_ver=v1`（不签）；`keyword` 空 → `{items:[]}` |
+| 58 | `yt_dy_feed` | `{ refresh_index?: number }` | `{ items: FeedVideo[], next_refresh_index: number }` | 抖音首页推荐流（下拉刷新递增 `refresh_index`） | 签名 `GET /aweme/v1/web/tab/feed/`（`count=10&refresh_index=<n>&video_type_select=1&pull_type=0`，默认 1）；过滤广告 / 图文；`items` 带 `thumb`；每条内嵌 aweme 入缓存 |
+| 59 | `yt_dy_related` | `{ aweme_id: string }` | `{ items: FeedVideo[] }` | 抖音观看页「相关推荐」/ 重新拉推荐 | 签名 `GET /aweme/v1/web/aweme/related/`（`aweme_id` 可带 `dy:` 前缀；剔除自身；结果入 aweme 缓存）；非法 id → `URL_INVALID` |
+| 60 | `yt_dy_hot` | `{}` | `{ items: { rank: number, word: string, hot_value: number, hot_text: string, label: number, view_count: number, sentence_id: string }[] }` | 抖音「热榜」页 | 签名 `GET /aweme/v1/web/hot/search/list/`（`detail_list=1&source=6&main_billboard_count=5`）；`hot_text` 中文计数，置顶条 `hot_value:0` → 空串 |
+| 61 | `yt_dy_suggest` | `{ keyword: string }` | `{ items: string[] }` | 抖音搜索建议 | 签名 `GET /aweme/v1/web/search/sug/`（`source=aweme_video_web&keyword=…`）；`keyword` 空 → `{items:[]}`；**抖音搜索本身需登录**（`search/item` 2483），前端只展示建议并提示 |
+
+**K 组与既有命令的交叉行为（v1.7）**
+
+- `yt_watch_detail{vid}`：`bili:BV…` → `bili::detail`（`/x/web-interface/wbi/view` + 标签 + 相关推荐 + 画质档；`subs_text` = `分区 · tname`；出参增 `source:"bili"` `web_url` `tags` `bvid` `aid` `cid`）；`dy:<id>` → 缓存 aweme 拼装（`related` 现拉一次 `/aweme/v1/web/aweme/related/`；缺缓存先拉一次推荐流碰运气，仍缺 → `NETWORK`「douyin video data unavailable (open it again from the feed)」；出参增 `source:"douyin"` `web_url` `stats_text`）。YouTube 路径不变。
+- `yt_comments_list{vid}`：`bili:` → WBI `/x/v2/reply/wbi/main`（`mode=2` 最新 / `3` 热门；`top_replies` 置顶在前；**匿名每页最多 3 条且无翻页** → `cursor:null`，`total` 为全量 + 当 `all_count > items.len()` 出参增 `limited:true`）；`dy:` → 签名 `/aweme/v1/web/comment/list/`（`cursor` 页码字符串、`count=20`，`has_more!=0 && cursor 前进` 才给下一页；`total` = `N 条评论`；`pinned` = `stick_position>0`；`replies_preview` 取内嵌 `reply_comment` ≤1 条）。
+- `yt_comments_replies{vid, cid}`：`bili:` → `GET /x/v2/reply/reply`（`root=<rpid>&pn=<cursor>`，`cursor` 为页码字符串，`ps=20`）；`dy:` → 匿名空响应 → 恒 `{items:[],cursor:null}`（不报错）。
+- `yt_play{vid|url}` / `yt_play_from_clipboard` / `yt_resolve_link`：`bili:` / `dy:` 直链 mp4（`ytdl=false`，headers = `User-Agent` + `Referer`，有代理加 `http-proxy`）；不检查 yt-dlp；不走 direct→ytdlp 保底（session.engine = `"stream"`）。`yt_play_from_clipboard` 对分享文案 / 短链自动调 `share::resolve_link`。
+- `yt_history_add` / `yt_fav_add`：`url::is_any_vid`（YouTube 11 位 ∪ `bili:` ∪ `dy:`）。
+- 图片：`ntimg://localhost/g/<b64url>` 白名单增 `hdslb.com` / `biliimg.com` / `douyinpic.com` / `byteimg.com`（按域带对应 UA + Referer）；`/v/<vid>` 仍仅 11 位 YouTube vid。
 
 ---
 
@@ -357,6 +400,9 @@
 | 引擎 `resolve`（direct 起播） | 每请求硬超时 **15s**（watch + player 各一次，≤30s；超时 → `NETWORK` → 触发 fallback ytdlp） | v1.1 |
 | 引擎 `auth_*` · `account_*` | 硬超时 **10s** | v1.1 |
 | 引擎 `comments_*` | 硬超时 **8s**（超时 → `NETWORK`，抽屉内联失败） | v1.1 |
+| B 站匿名接口（#53–#57 / 详情 / 取流 / 评论） | `/usr/bin/curl` 硬超时 **12s**；WBI key 缓存 12h；412 / v_voucher 退避重试 ≤3 次 | v1.7 |
+| 抖音匿名接口（#58–#61 / 评论） | `/usr/bin/curl` 硬超时 **15s**；`ttwid` 缓存 7 天；aweme 缓存 ≤80 条（磁盘 ≤60） | v1.7 |
+| 短链解析（#52 `yt_resolve_link`） | 硬超时 **12s**，跟随重定向 ≤5 跳，只读 1 字节（`-r 0-0`） | v1.7 |
 
 ---
 
@@ -371,4 +417,5 @@
 | **v1.4** | 2026-12-23 | **内容发现域 I**：+7 命令（#39 `yt_home_feed` / #40 `yt_search_page` / #41 `yt_watch_detail` / #42 `yt_channel_page` / #43 `yt_captions` / #44 `yt_set_speed` / #45 `yt_set_quality`）→ **45 命令**；评论 #36/#37 由 M1 占位改真实现（形状不变）；7 事件 / 12 错误码不变；内核契约 r4（`set_option` + `speed`，ADR-003） |
 | **v1.5** | 2026-12-22 | **登录态内容流**：+1 命令 `#46 yt_subs_feed`（账号订阅动态）→ **46 命令**；`#39 yt_home_feed` 入参加 `cursor?`、出参加 `cursor` / `source`（登录 = 账号个性化推荐，匿名 = 主题墙）；`yt_account_set_like` / `yt_account_add_watch_later` 由占位改真实现（形状不变） |
 | **v1.6** | 2026-12-23 | **域 J 账号媒体库 / 订阅管理 / 推荐屏蔽**：+5 命令（#47 `yt_library_feed` / #48 `yt_account_remove_watch_later` / #49 `yt_set_subscribed` / #50 `yt_hide_video` / #51 `yt_hide_channel`）→ **51 命令**；#40 `yt_search_page` 的 `kind` 增 `"live"`（搜索「直播」）；#41 出参增 `subscribed` / `liked`；#42 出参增 `subscribed`；#43 `yt_captions` 入参增 `translate?`、出参增 `translated`（字幕中文翻译）；`FeedVideo` 增 `progress`（观看记录进度）；`yt_enhance_get` 由只读缓存改为真拉 SponsorBlock；7 事件 / 12 错误码不变 |
+| **v1.7** | 2026-12-23 | **域 K 哔哩哔哩 / 抖音（对齐 MyDouyin 的 B 站 / 抖音匿名部分）**：+10 命令（#52 `yt_resolve_link` / #53 `yt_bili_feed` / #54 `yt_bili_popular` / #55 `yt_bili_ranking` / #56 `yt_bili_search` / #57 `yt_bili_suggest` / #58 `yt_dy_feed` / #59 `yt_dy_related` / #60 `yt_dy_hot` / #61 `yt_dy_suggest`）→ **61 命令**；vid 前缀 `bili:` / `dy:` 贯通 `yt_play` / `yt_watch_detail` / `yt_comments_list` / `yt_comments_replies` / `yt_history_*` / `yt_fav_*`；`FeedVideo` 增 `thumb?`，`WatchDetail` 增 `source?` / `web_url?` / `stats_text?` / `tags?`，`CommentsListResult` 增 `limited?`；`yt_parse_url` / `yt_play_from_clipboard` 识别 B 站 / 抖音链接；`ntimg://` 图床白名单增 `hdslb.com` / `biliimg.com` / `douyinpic.com` / `byteimg.com`；自实现 WBI（MD5）与 `a_bogus`（SM3/RC4），**无新增 crate**；7 事件 / 12 错误码不变；配套 `DECISIONS.md` §21 |
 | **v1.2 注记** | 2026-12-22 | **ADR-001-C（只加注记，不改字段名 / 不改出参形状，不升 v1.3）**：#29 备注写明「出参不含 `device_code`」；#30 备注写明「入参 `device_code` 字段名沿用 v1.2，值 = #29 的 `user_code`，后端以它查内存 pending flow」——见 `docs/ADR-001-m1-contract-notes.md`。闸门 `tools/test/ipc-contract.test.js` 增补契约面断言（入参键名 / 事件载荷键名 / 映射表 / 信封 / emit 核查） |

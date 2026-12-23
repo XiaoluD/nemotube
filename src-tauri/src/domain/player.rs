@@ -16,7 +16,7 @@ use nemo_kernel::MediaSpec;
 use serde_json::{json, Value};
 
 use crate::bridge::{self, EV_ERROR, EV_PLAY_STATE};
-use crate::domain::{engine, history, probe, settings, sysproxy, url as urlmod};
+use crate::domain::{bili, douyin, engine, history, probe, settings, share, sysproxy, url as urlmod};
 use crate::error::{codes, AppError};
 use crate::state::{lock, Core, Session};
 
@@ -89,6 +89,32 @@ pub fn build_direct_spec(
     spec
 }
 
+/// 组装 B 站 / 抖音直链播放的 `MediaSpec`（v1.7）：`ytdl=false`，直链 mp4（带 UA + Referer，
+/// 两站 CDN 都会校验 Referer / UA；有代理只给 `http-proxy`，不经 ytdl_hook）。
+pub fn build_stream_spec(
+    url: &str,
+    referer: &str,
+    ua: &str,
+    start_at: Option<f64>,
+    title: Option<String>,
+    proxy: &str,
+) -> MediaSpec {
+    let mut spec = MediaSpec::new(url.to_string(), false);
+    spec.start_at = start_at;
+    spec.title = title;
+    if !ua.is_empty() {
+        spec.headers.push(("User-Agent".to_string(), ua.to_string()));
+    }
+    if !referer.is_empty() {
+        spec.headers.push(("Referer".to_string(), referer.to_string()));
+    }
+    let p = proxy.trim();
+    if !p.is_empty() {
+        spec.mpv_options.push(("http-proxy".to_string(), p.to_string()));
+    }
+    spec
+}
+
 /// 续播秒：`watched_s > 5` 且 `watched_s < dur - 10`（`dur` 取 history 的，缺省用 library 的；都未知 → 不续播）。
 pub fn resume_start_at(watched_s: i64, hist_dur: i64, library_dur: i64) -> Option<f64> {
     let dur = if hist_dur > 0 { hist_dur } else { library_dur };
@@ -109,7 +135,7 @@ pub fn resolve_vid(vid: Option<&str>, url: Option<&str>) -> Result<String, AppEr
     let url = url.map(|s| s.trim()).filter(|s| !s.is_empty());
     match (vid, url) {
         (Some(v), None) => {
-            if urlmod::is_vid(v) {
+            if urlmod::is_any_vid(v) {
                 Ok(v.to_string())
             } else {
                 Err(AppError::with_detail(
@@ -192,6 +218,126 @@ pub fn play_fallback_ytdlp(
     )
 }
 
+/// B 站 / 抖音直链播放（v1.7）：`vid = "bili:BV…"` / `"dy:<aweme_id>"`。
+/// 取流（B 站 view + playurl durl；抖音 aweme 缓存 + play 302 终点）→ `MediaSpec{ytdl:false, headers:[UA, Referer]}`。
+fn play_external(
+    core: &Core,
+    vid: &str,
+    proxy: &str,
+    proxy_set: bool,
+    max_height: i64,
+    opts: PlayOpts,
+) -> Result<Value, AppError> {
+    let Some(kernel) = core.kernel() else {
+        logline!("[yt] err code={} detail=libmpv unavailable", codes::MPV_UNAVAILABLE);
+        return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
+    };
+    let (stream_url, referer, ua, title): (String, String, &'static str, Option<String>) =
+        if bili::is_bili_vid(vid) {
+            let bvid = bili::bvid_of(vid)
+                .ok_or_else(|| AppError::with_detail(codes::URL_INVALID, "invalid bilibili vid"))?;
+            let view = bili::view_data(core, bvid)?;
+            let cid = view.get("cid").and_then(Value::as_i64).unwrap_or(0);
+            if cid <= 0 {
+                return Err(AppError::with_detail(codes::NETWORK, "bilibili view: cid missing"));
+            }
+            let title = view
+                .get("title")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            let si = bili::stream_info(core, bvid, cid, max_height)?;
+            (
+                si.url,
+                format!("https://www.bilibili.com/video/{bvid}/"),
+                bili::UA,
+                title,
+            )
+        } else {
+            let ds = douyin::stream_info(core, vid, max_height)?;
+            let final_url = douyin::resolve_play_url(proxy, &ds.url);
+            let title = Some(ds.title).filter(|t| !t.is_empty());
+            (final_url, "https://www.douyin.com/".to_string(), douyin::UA, title)
+        };
+
+    let hist = {
+        let h = lock(&core.history);
+        h.items.iter().find(|it| it.vid == vid).cloned()
+    };
+    let start_at = opts
+        .seek_to
+        .or_else(|| hist.as_ref().and_then(|h| resume_start_at(h.watched_s, h.dur, 0)));
+    let spec = build_stream_spec(&stream_url, &referer, ua, start_at, title.clone(), proxy);
+    if let Err(detail) = spec.validate() {
+        logline!("[yt] bug bad-spec detail={detail}");
+        return Err(AppError::with_detail(codes::URL_INVALID, detail));
+    }
+
+    let _ = bridge::dispatch_op(&kernel, "stop", Value::Null);
+    let epoch = kernel.next_load_epoch();
+    {
+        let mut sess = lock(&core.session);
+        *sess = Session::begin(vid, title.clone(), "stream", proxy_set);
+        sess.epoch = epoch;
+        sess.max_height = max_height;
+    }
+    logline!(
+        "[mpv] loadfile stream://external vid={} engine=stream ytdlp=0 start_at={:?} proxy={} max_height={} epoch={}",
+        vid,
+        start_at,
+        proxy_set,
+        max_height,
+        epoch
+    );
+    let mut resolving = json!({ "phase": "resolving", "vid": vid });
+    if let Some(t) = &title {
+        resolving["title"] = json!(t);
+    }
+    core.emit(EV_PLAY_STATE, resolving);
+
+    let arg = match serde_json::to_value(&spec) {
+        Ok(v) => v,
+        Err(e) => {
+            lock(&core.session).active = false;
+            return Err(AppError::with_detail(
+                codes::YTDLP_FAIL_UNKNOWN,
+                format!("serialize MediaSpec: {e}"),
+            ));
+        }
+    };
+    match bridge::dispatch_op(&kernel, "play", arg) {
+        Ok(_) => {
+            {
+                let mut sess = lock(&core.session);
+                if sess.epoch == epoch && sess.vid.as_deref() == Some(vid) {
+                    sess.active = true;
+                    sess.paused = opts.paused;
+                }
+            }
+            let _ = bridge::dispatch_op(&kernel, "set_option", json!({ "key": "speed", "value": "1.00" }));
+            if opts.paused {
+                let _ = bridge::dispatch_op(&kernel, "pause", json!({ "paused": true }));
+            }
+            Ok(json!({ "started": true }))
+        }
+        Err(e) => {
+            {
+                let mut sess = lock(&core.session);
+                if sess.epoch == epoch {
+                    sess.active = false;
+                }
+            }
+            if e.code == codes::URL_INVALID {
+                return Err(e);
+            }
+            let detail = e.detail.clone().unwrap_or_default();
+            logline!("[yt] err code={} detail={:?} (kernel.play rejected)", e.code, detail);
+            emit_error_and_stopped(core, e.code, &detail, vid, &title);
+            Err(e)
+        }
+    }
+}
+
 fn play_inner(
     core: &Core,
     vid: Option<String>,
@@ -223,6 +369,11 @@ fn play_inner(
         let detail = format!("proxy preflight failed: {target}");
         logline!("[yt] err code={} detail={}", codes::PROXY_UNREACHABLE, detail);
         return Err(AppError::with_detail(codes::PROXY_UNREACHABLE, detail));
+    }
+
+    // ②.5 v1.7：B 站 / 抖音（vid 带前缀）→ 直链 mp4 播放（不依赖 yt-dlp / direct 引擎）
+    if !urlmod::is_vid(&vid11) && urlmod::is_any_vid(&vid11) {
+        return play_external(core, &vid11, &proxy, proxy_set, max_height, opts);
     }
 
     // ③ kernel 无 → MPV_UNAVAILABLE
@@ -510,19 +661,24 @@ pub fn play_from_clipboard(core: &Core) -> Result<Value, AppError> {
     let text = read_clipboard()
         .map_err(|e| AppError::with_detail(codes::URL_INVALID, format!("clipboard unavailable: {e}")))?;
     let parsed = urlmod::parse_url(&text);
-    if !parsed.is_playable() {
-        return Err(AppError::with_detail(
-            codes::URL_INVALID,
-            "clipboard has no playable YouTube link",
-        ));
+    if parsed.is_playable() {
+        if let Some(url) = parsed.url {
+            return play(core, None, Some(url));
+        }
     }
-    let Some(url) = parsed.url else {
-        return Err(AppError::with_detail(
-            codes::URL_INVALID,
-            "clipboard has no playable YouTube link",
-        ));
-    };
-    play(core, None, Some(url))
+    // v1.7：剪贴板里是分享文案 / 短链（b23.tv / v.douyin.com）→ 触网解析后再播
+    if let Ok(v) = share::resolve_link(core, &text) {
+        let ok = v.get("kind").and_then(Value::as_str) == Some("video");
+        if let Some(url) = v.get("url").and_then(Value::as_str) {
+            if ok && !url.is_empty() {
+                return play(core, None, Some(url.to_string()));
+            }
+        }
+    }
+    Err(AppError::with_detail(
+        codes::URL_INVALID,
+        "clipboard has no playable YouTube link",
+    ))
 }
 
 fn read_clipboard() -> Result<String, String> {
@@ -676,5 +832,46 @@ mod tests {
             resolve_vid(Some("  "), Some("https://youtu.be/dQw4w9WgXcQ")).unwrap(),
             "dQw4w9WgXcQ"
         );
+        // v1.7：B 站 / 抖音 vid 与链接
+        assert_eq!(resolve_vid(Some("bili:BV1VxU8zmEXE"), None).unwrap(), "bili:BV1VxU8zmEXE");
+        assert_eq!(resolve_vid(Some("dy:7707257961332215091"), None).unwrap(), "dy:7707257961332215091");
+        assert_eq!(
+            resolve_vid(None, Some("https://www.bilibili.com/video/BV1VxU8zmEXE".into())).unwrap(),
+            "bili:BV1VxU8zmEXE"
+        );
+        assert_eq!(
+            resolve_vid(None, Some("https://www.douyin.com/video/7707257961332215091".into())).unwrap(),
+            "dy:7707257961332215091"
+        );
+        assert_eq!(resolve_vid(Some("dy:123"), None).unwrap_err().code, codes::URL_INVALID);
+        assert_eq!(resolve_vid(Some("bili:BVbad"), None).unwrap_err().code, codes::URL_INVALID);
+    }
+
+    #[test]
+    fn stream_spec_carries_ua_referer_and_proxy() {
+        let spec = build_stream_spec(
+            "https://cdn.example/v.mp4",
+            "https://www.bilibili.com/video/BV1VxU8zmEXE/",
+            bili::UA,
+            Some(12.0),
+            Some("标题".into()),
+            "http://127.0.0.1:7890",
+        );
+        assert!(!spec.ytdl);
+        assert!(spec.proxy_pairing_ok());
+        assert!(spec.validate().is_ok());
+        assert_eq!(spec.start_at, Some(12.0));
+        assert!(spec.headers.iter().any(|(k, v)| k == "User-Agent" && v == bili::UA));
+        assert!(spec
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Referer" && v == "https://www.bilibili.com/video/BV1VxU8zmEXE/"));
+        assert!(spec.mpv_options.iter().any(|(k, v)| k == "http-proxy" && v == "http://127.0.0.1:7890"));
+        assert!(spec.mpv_options.iter().all(|(k, _)| k != "ytdl-format" && k != "ytdl-raw-options"));
+        // 无代理：只带 UA/Referer，无 http-proxy
+        let spec = build_stream_spec("https://cdn.example/v.mp4", "https://www.douyin.com/", douyin::UA, None, None, " ");
+        assert!(!spec.has_proxy_option());
+        assert_eq!(spec.headers.len(), 2);
+        assert!(spec.validate().is_ok());
     }
 }

@@ -2,7 +2,7 @@
 // 依赖 test/run.mjs 先用 esbuild 把 src/store/state.ts + playGuards.ts 打到 node_modules/.cache/nt-test/*.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initialState, reducer } from "../node_modules/.cache/nt-test/state.mjs";
+import { initialState, reducer } from "../node_modules/.cache/nt-test/store/state.mjs";
 import {
   isEofStopped,
   isStaleVid,
@@ -10,7 +10,7 @@ import {
   rowClickIntent,
   shouldDropStopped,
   shouldDropTimePos,
-} from "../node_modules/.cache/nt-test/playGuards.mjs";
+} from "../node_modules/.cache/nt-test/store/playGuards.mjs";
 
 const MEDIA = { duration: 100, width: 1920, height: 1080, vcodec: "h264", acodec: "aac" };
 

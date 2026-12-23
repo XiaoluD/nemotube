@@ -17,7 +17,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use crate::domain::{b64, engine, settings, sysproxy};
+use crate::domain::{b64, bili, douyin, engine, settings, sysproxy};
 use crate::state::Core;
 
 const CURL: &str = "/usr/bin/curl";
@@ -38,10 +38,35 @@ fn fnv64(bytes: &[u8]) -> u64 {
 
 fn allowed_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
-    const DOMAINS: [&str; 4] = ["ytimg.com", "ggpht.com", "googleusercontent.com", "youtube.com"];
+    const DOMAINS: [&str; 8] = [
+        "ytimg.com",
+        "ggpht.com",
+        "googleusercontent.com",
+        "youtube.com",
+        // v1.7：B 站图床（i0/i1/i2.hdslb.com、archive.biliimg.com …）
+        "hdslb.com",
+        "biliimg.com",
+        // v1.7：抖音图床（p3-pc.douyinpic.com 头像 / 封面、p26-sign.douyinpic.com 热榜封面 …）
+        "douyinpic.com",
+        "byteimg.com",
+    ];
     DOMAINS
         .iter()
         .any(|d| h == *d || (h.len() > d.len() + 1 && h.ends_with(d) && h.as_bytes()[h.len() - d.len() - 1] == b'.'))
+}
+
+/// 图床按域选 UA / Referer（B 站封面校验 Referer；抖音图床带桌面 UA）。
+fn fetch_origin_headers(url: &str) -> (&'static str, &'static str) {
+    let rest = url.strip_prefix("https://").unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_ascii_lowercase();
+    let ends = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if ends("hdslb.com") || ends("biliimg.com") {
+        (bili::UA, "https://www.bilibili.com/")
+    } else if ends("douyinpic.com") || ends("byteimg.com") {
+        (douyin::UA, "https://www.douyin.com/")
+    } else {
+        (engine::DIRECT_UA, "https://www.youtube.com/")
+    }
 }
 
 /// `b64url` → 允许抓取的 https URL（主机白名单）。
@@ -132,7 +157,8 @@ fn fetch_bytes(url: &str, proxy: &str) -> Option<Vec<u8>> {
     if !p.is_empty() {
         cmd.arg("--proxy").arg(p);
     }
-    cmd.args(["-A", engine::DIRECT_UA, "-H", "Referer: https://www.youtube.com/"]);
+    let (ua, referer) = fetch_origin_headers(url);
+    cmd.arg("-A").arg(ua).arg("-H").arg(format!("Referer: {referer}"));
     cmd.arg(url);
     let out = cmd.output().ok()?;
     let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -200,6 +226,10 @@ mod tests {
         assert!(ok.is_some());
         let ok2 = resolve_target(&format!("/g/{}", enc("https://i.ytimg.com/vi/x/hq720.jpg")));
         assert!(ok2.is_some());
+        let ok3 = resolve_target(&format!("/g/{}", enc("https://i0.hdslb.com/bfs/archive/a.jpg")));
+        assert!(ok3.is_some());
+        let ok4 = resolve_target(&format!("/g/{}", enc("https://p3-pc-sign.douyinpic.com/a.jpeg?x=1")));
+        assert!(ok4.is_some());
         for bad in [
             "http://i.ytimg.com/a.jpg",
             "https://evil.example.com/a.jpg",
@@ -230,5 +260,14 @@ mod tests {
         assert!(!allowed_host("evil.com"));
         assert!(!allowed_host("notytimg.com"));
         assert!(!allowed_host("i.ytimg.com.evil.com"));
+        // v1.7：B 站 / 抖音图床
+        assert!(allowed_host("i0.hdslb.com"));
+        assert!(allowed_host("p3-pc-sign.douyinpic.com"));
+        assert!(allowed_host("p3-pc.douyinpic.com"));
+        assert!(!allowed_host("hdslb.com.evil.com"));
+        assert!(!allowed_host("notdouyinpic.com"));
+        assert_eq!(fetch_origin_headers("https://i0.hdslb.com/a.jpg").0, bili::UA);
+        assert_eq!(fetch_origin_headers("https://p3-pc.douyinpic.com/a.jpeg").0, douyin::UA);
+        assert_eq!(fetch_origin_headers("https://i.ytimg.com/vi/x/a.jpg").0, engine::DIRECT_UA);
     }
 }

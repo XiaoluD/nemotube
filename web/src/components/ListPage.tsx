@@ -32,6 +32,8 @@ function rowItem(r: StageRow, mode: "subs" | "history" | "favorites", now: numbe
     published_text: when ? fmtRelative(when, now) : "",
     badge: v.unread ? "新" : undefined,
     progress,
+    // B 站 / 抖音：library 没有该 vid，标题 / 频道 / 封面由历史回填（synthVideo 带 thumb）
+    thumb: v.vid.startsWith("bili:") || v.vid.startsWith("dy:") ? v.thumb ?? undefined : undefined,
   };
 }
 
@@ -48,6 +50,7 @@ function feedItem(v: FeedVideo): GridItem {
     published_text: localAgo(v.published_text),
     badge: v.badge || undefined,
     progress: v.progress && v.progress > 0 ? Math.min(100, v.progress) : undefined,
+    thumb: v.thumb || undefined,
   };
 }
 

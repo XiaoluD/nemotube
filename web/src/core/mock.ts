@@ -2,41 +2,57 @@
 // NemoTube · core/mock.ts —— 非 Tauri 环境（浏览器 npm run dev 预览）的内存后端
 //
 // 仅在 `'__TAURI_INTERNALS__' in window === false` 时由 ipc.ts 调用；Tauri 里绝不启用。
-// 形状 / 命令名 / 事件载荷与 IPC.md v1.2 完全一致：37 条命令 + 7 个 yt-* 事件。
+// 形状 / 命令名 / 事件载荷与 IPC.md v1.7 完全一致：61 条命令 + 7 个 yt-* 事件。
 // 状态只存在内存里（刷新页面即重置），便于稳定验收。
 // 演示钩子：URL 带 `&fail=bot|unavailable|network|noframe|proxy|unknown` 可触发对应错误码；
 //           vid 以 `nocmt` 开头时评论返回 NETWORK；搜索词含 `slow` 时 4.2s 才回（验证 3s「搜索中…」）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { clamp, hash32, nowSec, sleep } from "./format";
+import { clamp, fmtCount, hash32, nowSec, sleep } from "./format";
 import type {
   AccountBrief,
   AuthStatus,
+  BiliFeedResult,
+  BiliPageResult,
+  BiliRankingResult,
+  CaptionsResult,
+  ChannelPageResult,
   Comment,
   CommentSort,
   CommentsListResult,
   CommentsRepliesResult,
+  DyFeedResult,
+  DyHotItem,
+  DyHotResult,
+  DyRelatedResult,
   EnhanceResult,
+  FeedVideo,
   EnhanceSettings,
   ErrorCode,
   FavItem,
   HistoryItem,
+  HomeFeedResult,
+  LibraryFeedResult,
+  LibraryKind,
   MediaInfo,
   ParsedUrl,
   PlayStateEvent,
   ProbeResult,
   Result,
+  SearchPageResult,
   Settings,
   SkipEvent,
   SkipSegment,
   Source,
   SourceKind,
   SourceUpdatedEvent,
+  SubsFeedResult,
   TimePosEvent,
   TubeSettings,
   UrlKind,
   Video,
   VideoView,
+  WatchDetail,
   AuthChangedEvent,
   YtErrorEvent,
 } from "./types";
@@ -714,7 +730,446 @@ const SEARCH_POOL: Video[] = [
   mkVideo("search", "srchLinux", "Linux 内核是怎么调度进程的", "Tom Scott", 720, 16 * 86400, 410000, { unread: false }),
 ];
 
-/* ══════════════════════════ 命令分发（37 条） ══════════════════════════ */
+/* ══════════════════════════ 多平台 mock（B 站 / 抖音 · IPC v1.7 · 纯内存合成） ══════════════════════════ */
+
+/** 可播 vid：YouTube 11 位 / B 站 `bili:BV` + 10 位 / 抖音 `dy:` + 10–22 位数字。 */
+function validVid(vid: string): boolean {
+  return VID_RE.test(vid) || /^bili:BV[0-9A-Za-z]{10}$/.test(vid) || /^dy:\d{10,22}$/.test(vid);
+}
+
+function genB62(seed: string, len: number): string {
+  let h = hash32(seed);
+  let out = "";
+  for (let i = 0; i < len; i++) {
+    out += B62[h % B62.length];
+    h = Math.floor(h / 61) + Math.imul(h, 31) + i * 977;
+    h = h >>> 0;
+  }
+  return out;
+}
+
+/** 12 位 BV 号（BV + 10 位 B62；仅 mock 预览用，不承诺真实可达）。 */
+function genBvid(seed: string): string {
+  return `BV${genB62(`bv:${seed}`, 10)}`;
+}
+
+interface ExtMeta {
+  vid: string;
+  source: "bili" | "douyin";
+  title: string;
+  channel: string;
+  dur: number;
+  views_text: string;
+  published_text: string;
+  desc: string;
+  likes: number;
+  tags: string[];
+  web_url: string;
+}
+
+const BILI_TITLES = [
+  "【4K】用 Python 写一个迷你操作系统，从引导扇区开始",
+  "为什么飞机能飞起来？30 分钟讲透伯努利原理",
+  "我花了 200 小时做的独立游戏，终于上线了",
+  "从零搭建家庭 NAS：硬件选型、系统安装到远程访问",
+  "十分钟看懂 Rust 生命周期（动画讲解）",
+  "挑战用 100 元在菜市场做一桌年夜饭",
+  "武汉长江大桥延时摄影 · 跟着 BGM 卡点",
+  "拆解一台 1998 年的 ThinkPad，居然还能开机",
+  "考研数学复习时间表：从 60 分到 130+ 的真实记录",
+  "全网最细的 Git 原理图解：从对象模型到 rebase",
+];
+const BILI_AUTHORS = ["理工科阿哲", "熊猫测评", "像素工坊", "深夜食堂", "历史匣子", "科技老张", "山野记录员", "小鹿同学"];
+const DY_TITLES = [
+  "一口气看完国产大飞机 C919 的十年",
+  "这道家常豆腐的做法，我能吃三碗饭",
+  "在武汉街头随机请 10 个人吃热干面",
+  "修一台进水的相机，过程比想象中刺激",
+  "凌晨四点的菜市场，原来这么热闹",
+  "用 1000 块旧木板改造了一个书房",
+  "流浪猫第一次主动跳上我的膝盖",
+  "把老家的院子收拾出来，种满月季",
+  "揭秘高铁司机一天的工作",
+  "照着教程做的第一次拉花咖啡",
+];
+const DY_AUTHORS = ["阿哲的日常", "食味记", "江城观察", "修物志", "凌晨四点", "旧木工坊", "猫猫收容所", "小院日记"];
+const DY_HOT_WORDS = [
+  "全国多地迎来今冬首场大范围降雪",
+  "神舟飞船发射任务圆满成功",
+  "央行发布最新金融数据",
+  "年轻人开始流行反向旅游",
+  "年度最受欢迎的家常菜",
+  "新款旗舰手机发布会定档",
+  "考研倒计时十天冲刺指南",
+  "南方小土豆闯关东",
+  "经典老歌现场大合唱",
+  "冬季用电安全提醒",
+  "地铁上新线路开通试运营",
+  "国产动画电影票房破纪录",
+  "流感高发期如何科学防护",
+  "年度十大网络热词公布",
+  "城市马拉松报名开启",
+  "菜市场里的隐藏美食",
+  "博物馆奇妙夜夜场开放",
+  "跨年晚会节目单曝光",
+  "新能源车冬季续航实测",
+  "大学宿舍改造大赛",
+];
+
+const EXT_META = new Map<string, ExtMeta>();
+
+function biliFromBvid(bvid: string): ExtMeta {
+  const vid = `bili:${bvid}`;
+  const hit = EXT_META.get(vid);
+  if (hit) return hit;
+  const h = hash32(vid);
+  const day = 1 + (h % 40);
+  const d = new Date(Date.now() - day * 86400000);
+  const meta: ExtMeta = {
+    vid,
+    source: "bili",
+    title: BILI_TITLES[h % BILI_TITLES.length] ?? "B 站视频",
+    channel: BILI_AUTHORS[(h >>> 4) % BILI_AUTHORS.length] ?? "UP 主",
+    dur: 90 + (h % 1500),
+    views_text: `${fmtCount((h % 900000) + 12000)} 播放`,
+    published_text: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
+    desc: "（mock）B 站视频简介占位：匿名公开接口返回的 desc。这里是演示数据，不会触网。",
+    likes: 600 + (h % 80000),
+    tags: ["知识", "科普", "日常", "科技"].slice(0, 2 + (h % 3)),
+    web_url: `https://www.bilibili.com/video/${bvid}`,
+  };
+  EXT_META.set(vid, meta);
+  return meta;
+}
+
+function dyFromId(id: string): ExtMeta {
+  const vid = `dy:${id}`;
+  const hit = EXT_META.get(vid);
+  if (hit) return hit;
+  const h = hash32(vid);
+  const day = 1 + (h % 20);
+  const d = new Date(Date.now() - day * 86400000);
+  const meta: ExtMeta = {
+    vid,
+    source: "douyin",
+    title: DY_TITLES[h % DY_TITLES.length] ?? "抖音视频",
+    channel: DY_AUTHORS[(h >>> 4) % DY_AUTHORS.length] ?? "抖音创作者",
+    dur: 15 + (h % 180),
+    views_text: `${fmtCount(3000 + (h % 400000))} 赞`,
+    published_text: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
+    desc: "（mock）抖音视频文案占位 #日常 #记录生活",
+    likes: 3000 + (h % 400000),
+    tags: [],
+    web_url: `https://www.douyin.com/video/${id}`,
+  };
+  EXT_META.set(vid, meta);
+  return meta;
+}
+
+function extOf(vid: string): ExtMeta | null {
+  if (vid.startsWith("bili:BV") && vid.length === 17) return biliFromBvid(vid.slice(5));
+  if (vid.startsWith("dy:")) return dyFromId(vid.slice(3));
+  return null;
+}
+
+function genDyId(seed: string): string {
+  // 注意：必须让 h 每轮递推（只用 hash32(seed) 固定值取模会让不同 seed 撞到同一条 id）
+  let h = hash32(seed);
+  let digits = "";
+  for (let i = 0; i < 17; i++) {
+    digits += String(h % 10);
+    h = Math.floor(h / 7) + Math.imul(h, 131) + i * 977 + 17;
+    h = h >>> 0;
+  }
+  return `73${digits}`;
+}
+
+function extFeed(m: ExtMeta): FeedVideo {
+  return {
+    vid: m.vid,
+    title: m.title,
+    channel: m.channel,
+    channel_id: "",
+    dur: m.dur,
+    live: false,
+    views_text: m.views_text,
+    published_text: m.published_text,
+    badge: "",
+    progress: 0,
+    thumb: "",
+  };
+}
+
+function biliItem(seed: string): FeedVideo {
+  return extFeed(biliFromBvid(genBvid(seed)));
+}
+
+function dyItem(seed: string): FeedVideo {
+  return extFeed(dyFromId(genDyId(seed)));
+}
+
+function biliFeedMock(freshIdx: number): BiliFeedResult {
+  const n = freshIdx > 0 ? freshIdx : 1;
+  return { items: Array.from({ length: 20 }, (_, i) => biliItem(`feed:${n}:${i}`)), next_fresh_idx: n + 1 };
+}
+
+function biliPopularMock(page: number): BiliPageResult {
+  const p = page > 0 ? page : 1;
+  return {
+    items: Array.from({ length: 20 }, (_, i) => biliItem(`popular:${p}:${i}`)),
+    has_more: p < 5,
+    page: p,
+  };
+}
+
+function biliRankingMock(rid: number): BiliRankingResult {
+  return { items: Array.from({ length: 30 }, (_, i) => biliItem(`ranking:${rid}:${i}`)) };
+}
+
+function biliSearchMock(keyword: string, page: number, order: string): BiliPageResult {
+  const p = page > 0 ? page : 1;
+  const base = hash32(`${keyword}:${order}`);
+  const items = Array.from({ length: 20 }, (_, i) => {
+    const it = biliItem(`search:${base}:${p}:${i}`);
+    return { ...it, title: `${keyword}｜${it.title}` };
+  });
+  return { items, has_more: p < 3, page: p };
+}
+
+function dyFeedMock(refreshIdx: number): DyFeedResult {
+  const n = refreshIdx > 0 ? refreshIdx : 1;
+  return { items: Array.from({ length: 10 }, (_, i) => dyItem(`feed:${n}:${i}`)), next_refresh_index: n + 1 };
+}
+
+function dyRelatedMock(awemeId: string): DyRelatedResult {
+  const raw = awemeId.startsWith("dy:") ? awemeId.slice(3) : awemeId;
+  const base = hash32(raw);
+  return {
+    items: Array.from({ length: 10 }, (_, i) => dyItem(`related:${base}:${i}`)).filter((x) => x.vid !== `dy:${raw}`),
+  };
+}
+
+function dyHotMock(): DyHotResult {
+  const items: DyHotItem[] = DY_HOT_WORDS.map((word, i) => {
+    const rank = i + 1;
+    const h = hash32(`hot:${rank}:${word}`);
+    const hot = rank === 1 ? 0 : 200000 + (h % 12000000);
+    return {
+      rank,
+      word,
+      hot_value: hot,
+      hot_text: hot > 0 ? fmtCount(hot) : "",
+      label: rank === 1 ? 0 : [3, 4, 1, 0][i % 4] ?? 0,
+      view_count: 100000 + (h % 9000000),
+      sentence_id: String(2800000 + i),
+    };
+  });
+  return { items };
+}
+
+/** 模拟 yt_resolve_link：只认分享文案 / 链接 / BV / av；失败回 null。 */
+function mockResolveLink(text: string): { kind: string; id: string | null; url: string | null } | null {
+  const t = text.trim();
+  if (!t) return null;
+  const bv = t.match(/BV[0-9A-Za-z]{10}/);
+  if (bv) return { kind: "video", id: `bili:${bv[0]}`, url: `https://www.bilibili.com/video/${bv[0]}` };
+  if (/b23\.tv|bili2233\.cn|bilibili\.com/i.test(t)) {
+    const bvid = genBvid(`link:${t}`);
+    return { kind: "video", id: `bili:${bvid}`, url: `https://www.bilibili.com/video/${bvid}` };
+  }
+  if (/v\.douyin\.com|douyin\.com|iesdouyin\.com/i.test(t)) {
+    const id = genDyId(`link:${t}`);
+    return { kind: "video", id: `dy:${id}`, url: `https://www.douyin.com/video/${id}` };
+  }
+  const av = t.match(/(?:^|[^A-Za-z0-9])av(\d+)/i);
+  if (av) {
+    const bvid = genBvid(`av:${av[1]}`);
+    return { kind: "video", id: `bili:${bvid}`, url: `https://www.bilibili.com/video/${bvid}` };
+  }
+  return null;
+}
+
+/** 外部视频观看详情（B 站有 tags / 画质档，抖音有 stats_text / 无画质档）。 */
+function extDetail(vid: string): WatchDetail {
+  const m = extOf(vid);
+  const h = hash32(vid);
+  const isBili = m?.source === "bili";
+  const relSeeds = Array.from({ length: 10 }, (_, i) =>
+    isBili ? biliItem(`rel:${h}:${i}`) : dyItem(`rel:${h}:${i}`),
+  ).filter((x) => x.vid !== vid);
+  const base: WatchDetail = {
+    vid,
+    title: m?.title ?? vid,
+    channel: m?.channel ?? "",
+    channel_id: "",
+    handle: "",
+    subs_text: isBili ? "分区 · 科技" : "12.3 万粉丝",
+    avatar: "",
+    views_text: m?.views_text ?? "",
+    published_text: m?.published_text ?? "",
+    description: m?.desc ?? "",
+    likes: m?.likes ?? 0,
+    likes_text: m?.likes ? fmtCount(m.likes) : "",
+    duration: m?.dur ?? 180,
+    heights: isBili ? [360, 480, 720, 1080] : [],
+    captions: [],
+    related: relSeeds,
+    subscribed: false,
+    liked: false,
+    source: isBili ? "bili" : "douyin",
+    web_url: m?.web_url ?? "",
+  };
+  if (isBili) base.tags = m?.tags ?? ["知识", "科普"];
+  else base.stats_text = `${fmtCount(800 + (h % 4000))} 评论 · ${fmtCount(500 + (h % 9000))} 收藏 · ${fmtCount(100 + (h % 2000))} 分享`;
+  return base;
+}
+
+/** YouTube 观看详情（mock 预览用：把 Video 拼成 WatchDetail）。 */
+function ytDetail(vid: string): WatchDetail {
+  const v = lookupVideo(vid);
+  const h = hash32(vid);
+  const rel: FeedVideo[] = SEARCH_POOL.filter((x) => x.vid !== vid)
+    .slice(0, 10)
+    .map((x) => ({
+      vid: x.vid,
+      title: x.title,
+      channel: x.channel,
+      channel_id: "UCmock" + x.channel,
+      dur: x.dur,
+      live: false,
+      views_text: `${fmtCount(x.view_count ?? 0)} 次播放`,
+      published_text: "3 天前",
+      badge: "",
+    }));
+  return {
+    vid,
+    title: v?.title ?? `视频 ${vid}`,
+    channel: v?.channel ?? "YouTube",
+    channel_id: "UCmock" + (v?.channel ?? "yt"),
+    handle: "@mock",
+    subs_text: "12.3 万位订阅者",
+    avatar: "",
+    views_text: `${fmtCount(v?.view_count ?? 12000)} 次播放`,
+    published_text: "2 天前",
+    description: "（mock）这是 YouTube 视频的简介占位文本，用于浏览器预览模式。",
+    likes: 1200 + (h % 20000),
+    likes_text: fmtCount(1200 + (h % 20000)),
+    duration: v?.dur ?? 600,
+    heights: [360, 720, 1080],
+    captions: [{ lang: "zh-Hans", name: "中文（自动生成）" }],
+    related: rel,
+    subscribed: false,
+    liked: false,
+    source: "youtube",
+    web_url: `https://www.youtube.com/watch?v=${vid}`,
+  };
+}
+
+/* ══════════════════════════ 内容发现 / 账号媒体库 / 屏蔽（v1.6 域 I · J）mock 辅助 ══════════════════════════ */
+
+const HOME_TITLES = [
+  "为什么你的 WiFi 越来越慢？真相在路由器里",
+  "一小时搞懂火箭发动机：从液氧煤油到猛禽",
+  "我把家里的旧电脑改成了 NAS，成本 600 块",
+  "深度睡眠：大脑在夜里到底在做什么",
+  "街头摄影 101：如何用手机拍出胶片味",
+  "从零实现一个解释器，只用 500 行代码",
+  "为什么飞机不往东飞得更快？聊聊地球自转",
+  "烘焙入门：为什么你的戚风总是塌",
+];
+
+let hiddenVids: string[] = [];
+let hiddenChannels: { id: string; name: string }[] = [];
+const mockSubs = new Map<string, boolean>();
+const removedWL = new Set<string>();
+
+/** 合成 n 条 YouTube 信息流条目（首页 / 搜索 / 订阅 / 频道 / 媒体库共用）。 */
+function ytDiscoverItems(seed: string, n: number, q = ""): FeedVideo[] {
+  const out: FeedVideo[] = [];
+  for (let i = 0; i < n; i++) {
+    const vid = genVid(`${seed}:${i}`);
+    const h = hash32(`${seed}:${i}`);
+    const channel = SEARCH_CHANNELS[(h >>> 3) % SEARCH_CHANNELS.length] ?? "YouTube";
+    const title = q
+      ? (SEARCH_TEMPLATES[i % SEARCH_TEMPLATES.length] ?? "{q}").replace("{q}", q)
+      : (HOME_TITLES[i % HOME_TITLES.length] ?? "推荐视频");
+    out.push({
+      vid,
+      title,
+      channel,
+      channel_id: `UCmock${channel}`,
+      dur: 180 + (h % 1500),
+      live: false,
+      views_text: `${fmtCount(2000 + (h % 900000))} 次播放`,
+      published_text: `${1 + (h % 14)} 天前`,
+      badge: i % 5 === 0 ? "New" : "",
+      progress: 0,
+    });
+  }
+  return out;
+}
+
+function mockHomeFeed(cursor: string): HomeFeedResult {
+  const page = cursor === "h2" ? 2 : 1;
+  return { items: ytDiscoverItems(`home:${page}`, 12), cursor: page === 1 ? "h2" : "", source: "topic" };
+}
+
+function mockSubsFeed(params: string, cursor: string): SubsFeedResult {
+  const page = cursor === "u2" ? 2 : 1;
+  const channels =
+    page === 1
+      ? sources.filter((s) => s.kind === "channel").map((s) => ({ id: s.id, name: s.name, params: `ch:${s.id}` }))
+      : [];
+  return { items: ytDiscoverItems(`subs:${params || "all"}:${page}`, 12), cursor: page === 1 ? "u2" : "", channels };
+}
+
+function mockSearchPage(q: string, sort: string, upload: string, kind: string, cursor: string | null): SearchPageResult {
+  const page = cursor === "s2" ? 2 : 1;
+  const seed = `srch:${q}:${sort}:${upload}:${kind}:${page}`;
+  return { items: ytDiscoverItems(seed, 12, q), cursor: page === 1 ? "s2" : null };
+}
+
+function mockChannelPage(cid: string, cursor?: string): ChannelPageResult {
+  const page = cursor === "c2" ? 2 : 1;
+  const h = hash32(cid);
+  return {
+    id: cid,
+    name: `频道 ${cid.slice(0, 12)}`,
+    handle: `@${cid.slice(0, 12).toLowerCase()}`,
+    avatar: "",
+    banner: "",
+    subs_text: `${fmtCount(10000 + (h % 900000))} 位订阅者`,
+    videos_text: `${18 + (h % 240)} 个视频`,
+    description: "（mock）频道简介占位文本，用于浏览器预览模式。",
+    items: ytDiscoverItems(`chan:${cid}:${page}`, 12),
+    cursor: page === 1 ? "c2" : null,
+    subscribed: mockSubs.get(cid) ?? false,
+  };
+}
+
+function mockLibraryFeed(kind: LibraryKind, cursor: string): LibraryFeedResult {
+  const page = cursor === "l2" ? 2 : 1;
+  const items = ytDiscoverItems(`lib:${kind}:${page}`, 8).filter((x) => (kind === "watch_later" ? !removedWL.has(x.vid) : true));
+  return { items, cursor: page === 1 ? "l2" : "" };
+}
+
+function mockCaptions(vid: string): CaptionsResult {
+  if (!VID_RE.test(vid)) return { lang: "", cues: [], translated: false };
+  const cues = Array.from({ length: 6 }, (_, i) => ({
+    t: i * 4000,
+    d: 3500,
+    text: `（mock）第 ${i + 1} 句字幕：这是用于预览的字幕示例文本。`,
+  }));
+  return { lang: "zh-Hans", cues, translated: false };
+}
+
+function mockSuggest(keyword: string, tails: string[]): { items: string[] } {
+  const kw = keyword.trim();
+  if (!kw) return { items: [] };
+  return { items: tails.map((t) => `${kw} ${t}`) };
+}
+
+/* ══════════════════════════ 命令分发（61 条） ══════════════════════════ */
 
 async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
   switch (cmd) {
@@ -747,7 +1202,13 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
         vid = p.id;
         failCode = failCodeFromUrl(urlArg);
       }
-      if (!VID_RE.test(vid)) return fail("URL_INVALID", "vid 必须是 11 位");
+      if (!validVid(vid)) return fail("URL_INVALID", "vid 必须是 11 位（或 bili:BV… / dy:…）");
+      const ext = extOf(vid);
+      if (ext) {
+        // B 站 / 抖音直连播放：不依赖 yt-dlp 与代理探活
+        beginPlayback(vid, ext.title, ext.channel, ext.dur, failCode);
+        return ok({ started: true });
+      }
       if (!proxyReachable()) return fail("PROXY_UNREACHABLE");
       if (!ytdlpOk()) return fail("YTDLP_MISSING");
       const meta = lookupVideo(vid);
@@ -769,7 +1230,11 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       }
       if (!text) return fail("URL_INVALID", "mock: 剪贴板里没有可播放的链接");
       const p = parseUrl(text);
-      if (p.kind !== "video" && p.kind !== "shorts" && p.kind !== "live") return fail("URL_INVALID", "mock: 剪贴板里没有可播放的链接");
+      if (p.kind !== "video" && p.kind !== "shorts" && p.kind !== "live") {
+        const ext = mockResolveLink(text);
+        if (ext?.id) return dispatch("yt_play", { vid: ext.id });
+        return fail("URL_INVALID", "mock: 剪贴板里没有可播放的链接");
+      }
       return dispatch("yt_play", { url: text });
     }
 
@@ -932,7 +1397,8 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
     case "yt_fetch_subs": {
       const vid = str(a, "vid");
       await sleep(600);
-      if (!VID_RE.test(vid)) return fail("URL_INVALID");
+      if (!validVid(vid)) return fail("URL_INVALID");
+      if (!VID_RE.test(vid)) return ok({ text: "", lang: "" });
       return ok({ text: "（mock）这是一段自动生成的字幕文本，v1.5 摘要抽屉会用到它。", lang: "zh-Hans" });
     }
 
@@ -942,7 +1408,7 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
     /* ── E · 历史与收藏 ── */
     case "yt_history_add": {
       const vid = str(a, "vid");
-      if (!VID_RE.test(vid)) return fail("URL_INVALID");
+      if (!validVid(vid)) return fail("URL_INVALID");
       historyUpsert(vid, num(a, "watched_s", 0), a["dur"] === undefined ? undefined : num(a, "dur", 0));
       return ok({});
     }
@@ -958,7 +1424,7 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
 
     case "yt_fav_add": {
       const vid = str(a, "vid");
-      if (!VID_RE.test(vid)) return fail("URL_INVALID");
+      if (!validVid(vid)) return fail("URL_INVALID");
       if (!favorites.some((f) => f.vid === vid)) {
         favorites.unshift({ vid, added_at: nowSec() });
         if (favorites.length > 2000) favorites.length = 2000;
@@ -1067,10 +1533,29 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       const vid = str(a, "vid");
       const cursor = str(a, "cursor");
       const sort: CommentSort = str(a, "sort") === "new" ? "new" : "top";
-      if (!VID_RE.test(vid)) return fail("URL_INVALID", "vid 必须是 11 位");
+      if (!validVid(vid)) return fail("URL_INVALID", "vid 必须是 11 位（或 bili:BV… / dy:…）");
       await sleep(850);
       if (vid.startsWith("nocmt")) return fail("NETWORK", "mock: comments blocked");
       const all = makeCommentTree(vid, sort);
+      if (vid.startsWith("bili:")) {
+        // B 站匿名接口每页最多 3 条热门评论、无翻页 → limited
+        const total = 1284 + (hash32(vid) % 5000);
+        const res: CommentsListResult = {
+          items: deepCopy(all.slice(0, 3)),
+          cursor: null,
+          total: `${total.toLocaleString("en-US")} 条评论`,
+          limited: true,
+        };
+        return ok(res);
+      }
+      if (vid.startsWith("dy:")) {
+        const res: CommentsListResult = {
+          items: deepCopy(all.slice(0, 12)),
+          cursor: null,
+          total: `${(640 + (hash32(vid) % 4000)).toLocaleString("en-US")} 条评论`,
+        };
+        return ok(res);
+      }
       const pageSize = 12;
       const page = cursor ? Math.max(1, parseInt(cursor.replace(/^p/, ""), 10) || 1) : 1;
       const start = (page - 1) * pageSize;
@@ -1087,10 +1572,18 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       const vid = str(a, "vid");
       const cid = str(a, "cid");
       const cursor = str(a, "cursor");
-      if (!VID_RE.test(vid)) return fail("URL_INVALID", "vid 必须是 11 位");
+      if (!validVid(vid)) return fail("URL_INVALID", "vid 必须是 11 位（或 bili:BV… / dy:…）");
       if (!cid) return fail("URL_INVALID", "cid 为空");
       await sleep(650);
       if (vid.startsWith("nocmt")) return fail("NETWORK", "mock: comments blocked");
+      if (vid.startsWith("dy:")) {
+        // 抖音匿名回复接口返回空响应：前端只展示评论内嵌的 replies_preview
+        return ok({ items: [], cursor: null } satisfies CommentsRepliesResult);
+      }
+      if (vid.startsWith("bili:")) {
+        // B 站匿名回复：不开放 → 回空
+        return ok({ items: [], cursor: null } satisfies CommentsRepliesResult);
+      }
       const h = hash32(`${vid}:${cid}:replies`);
       const total = 4 + (h % 14);
       const pageSize = 20;
@@ -1113,6 +1606,169 @@ async function dispatch(cmd: string, a: Args): Promise<Result<unknown>> {
       }
       const res: CommentsRepliesResult = { items, cursor: end < total ? `p${page + 1}` : null };
       return ok(res);
+    }
+
+    /* ── I · 内容发现（7） ── */
+    case "yt_home_feed":
+      return ok(mockHomeFeed(str(a, "cursor")));
+
+    case "yt_subs_feed":
+      return ok(mockSubsFeed(str(a, "params"), str(a, "cursor")));
+
+    case "yt_search_page": {
+      const q = str(a, "q").trim();
+      if (!q) return fail("URL_INVALID", "q 为空");
+      const slow = /slow|慢/i.test(q);
+      await sleep(slow ? 4200 : 650);
+      return ok(
+        mockSearchPage(q, str(a, "sort"), str(a, "upload"), str(a, "kind"), str(a, "cursor") || null),
+      );
+    }
+
+    case "yt_watch_detail": {
+      const vid = str(a, "vid");
+      if (!validVid(vid)) return fail("URL_INVALID", "vid 必须是 11 位（或 bili:BV… / dy:…）");
+      await sleep(420);
+      return ok(extOf(vid) ? extDetail(vid) : ytDetail(vid));
+    }
+
+    case "yt_channel_page": {
+      const cid = str(a, "cid").trim();
+      if (!cid) return fail("URL_INVALID", "cid 为空");
+      await sleep(520);
+      return ok(mockChannelPage(cid, str(a, "cursor") || undefined));
+    }
+
+    case "yt_captions": {
+      const vid = str(a, "vid");
+      if (!validVid(vid)) return fail("URL_INVALID", "vid 必须是 11 位（或 bili:BV… / dy:…）");
+      await sleep(380);
+      return ok(mockCaptions(vid));
+    }
+
+    case "yt_set_speed": {
+      const speed = clamp(Math.round(num(a, "speed", 1) * 100) / 100, 0.25, 4);
+      return ok({ speed });
+    }
+
+    case "yt_set_quality": {
+      const height = Math.max(0, Math.round(num(a, "height", 0)));
+      if (![0, 360, 480, 720, 1080, 1440, 2160].includes(height)) return fail("URL_INVALID", "mock: 不支持的画质档");
+      if (!proxyReachable()) return fail("PROXY_UNREACHABLE");
+      return ok({ applied: true, height });
+    }
+
+    /* ── J · 账号媒体库 / 订阅管理 / 推荐屏蔽（5 · v1.6） ── */
+    case "yt_library_feed": {
+      if (!auth.logged_in) return fail("AUTH_REQUIRED");
+      const kind = str(a, "kind");
+      if (kind !== "watch_later" && kind !== "liked" && kind !== "history") return fail("URL_INVALID", "kind 必须是 watch_later / liked / history");
+      await sleep(480);
+      return ok(mockLibraryFeed(kind, str(a, "cursor")));
+    }
+
+    case "yt_account_remove_watch_later": {
+      if (!auth.logged_in) return fail("AUTH_REQUIRED");
+      const vid = str(a, "vid");
+      if (!VID_RE.test(vid)) return fail("URL_INVALID");
+      removedWL.add(vid);
+      await sleep(200);
+      return ok({ removed: true as const });
+    }
+
+    case "yt_set_subscribed": {
+      if (!auth.logged_in) return fail("AUTH_REQUIRED");
+      const cid = str(a, "cid").trim();
+      if (!cid) return fail("URL_INVALID", "cid 为空");
+      const subscribed = bool(a, "subscribed", false);
+      mockSubs.set(cid, subscribed);
+      await sleep(260);
+      return ok({ subscribed });
+    }
+
+    case "yt_hide_video": {
+      const vid = str(a, "vid").trim();
+      if (!vid) return fail("URL_INVALID", "vid 为空");
+      const hide = bool(a, "hide", false);
+      hiddenVids = hide ? Array.from(new Set([...hiddenVids, vid])) : hiddenVids.filter((x) => x !== vid);
+      return ok({ videos: [...hiddenVids], channels: deepCopy(hiddenChannels) });
+    }
+
+    case "yt_hide_channel": {
+      const cid = str(a, "cid").trim();
+      const name = str(a, "name").trim();
+      if (!cid && !name) return fail("URL_INVALID", "cid / name 至少填一个");
+      const hide = bool(a, "hide", false);
+      const same = (c: { id: string; name: string }): boolean => (cid ? c.id === cid : c.name === name);
+      if (hide) {
+        if (!hiddenChannels.some(same)) hiddenChannels.push({ id: cid, name });
+      } else {
+        hiddenChannels = hiddenChannels.filter((c) => !same(c));
+      }
+      return ok({ channels: deepCopy(hiddenChannels) });
+    }
+
+    /* ── K · 哔哩哔哩 / 抖音（10 · v1.7） ── */
+    case "yt_resolve_link": {
+      const text = str(a, "text");
+      await sleep(450);
+      if (!text.trim()) return fail("URL_INVALID", "no link found in text");
+      const r = mockResolveLink(text);
+      if (!r) return fail("URL_INVALID", "no link found in text");
+      return ok(r);
+    }
+
+    case "yt_bili_feed": {
+      await sleep(420);
+      return ok(biliFeedMock(Math.floor(num(a, "fresh_idx", 1))));
+    }
+
+    case "yt_bili_popular": {
+      await sleep(460);
+      return ok(biliPopularMock(Math.floor(num(a, "page", 1))));
+    }
+
+    case "yt_bili_ranking": {
+      await sleep(440);
+      return ok(biliRankingMock(Math.floor(num(a, "rid", 0))));
+    }
+
+    case "yt_bili_search": {
+      const keyword = str(a, "keyword").trim();
+      if (!keyword) return ok({ items: [], has_more: false, page: Math.max(1, Math.floor(num(a, "page", 1))) } satisfies BiliPageResult);
+      await sleep(620);
+      return ok(biliSearchMock(keyword, Math.floor(num(a, "page", 1)), str(a, "order")));
+    }
+
+    case "yt_bili_suggest": {
+      await sleep(160);
+      return ok(mockSuggest(str(a, "keyword"), ["教程", "合集", "入门", "原理解析", "避坑指南", "测评", "实录", "混剪"]));
+    }
+
+    case "yt_dy_feed": {
+      await sleep(440);
+      return ok(dyFeedMock(Math.floor(num(a, "refresh_index", 1))));
+    }
+
+    case "yt_dy_related": {
+      const raw = str(a, "aweme_id").trim();
+      const id = raw.startsWith("dy:") ? raw.slice(3) : raw;
+      if (!/^\d{10,22}$/.test(id)) return fail("URL_INVALID", "aweme_id must be 10-22 digits (or dy:<id>)");
+      await sleep(420);
+      return ok(dyRelatedMock(raw));
+    }
+
+    case "yt_dy_hot": {
+      await sleep(360);
+      return ok(dyHotMock());
+    }
+
+    case "yt_dy_suggest": {
+      await sleep(160);
+      const kw = str(a, "keyword").trim();
+      if (!kw) return ok({ items: [] });
+      const tails = ["视频", "现场", "教程", "合集", "反应", "解说", "完整版", "花絮"];
+      return ok({ items: tails.map((t) => `${kw} ${t}`) });
     }
 
     default:

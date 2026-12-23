@@ -10,10 +10,14 @@
 //! | F 增强层与图标 | `enhance` / `settings` | `yt_enhance_get` `yt_set_app_icon` |
 //! | G 账号 | `account` | `yt_auth_status` `yt_auth_login_start` `yt_auth_login_poll` `yt_auth_cancel` `yt_auth_logout` `yt_account_import_subs` `yt_account_set_like` `yt_account_add_watch_later` |
 //! | H 评论 | `comments` | `yt_comments_list` `yt_comments_replies` |
+//! | K 哔哩哔哩 / 抖音 | `bili` / `douyin` | v1.7 新增（见 `docs/IPC.md` K 节） |
 
+pub mod abogus;
 pub mod account;
 pub mod b64;
+pub mod bili;
 pub mod comments;
+pub mod douyin;
 pub mod engine;
 pub mod enhance;
 pub mod feed;
@@ -26,8 +30,10 @@ pub mod player;
 pub mod probe;
 pub mod search;
 pub mod settings;
+pub mod share;
 pub mod sysproxy;
 pub mod url;
+pub mod wbi;
 pub mod ytapi;
 pub mod ytdlp;
 
@@ -35,6 +41,21 @@ pub mod ytdlp;
 pub fn effective_proxy(core: &crate::state::Core) -> String {
     let snap = core.settings_snapshot();
     sysproxy::effective_proxy(&settings::tube_str(&snap, "proxy"))
+}
+
+/// B 站 / 抖音客户端只依赖「数据目录 + 代理」，抽出 trait 便于单测（含真网 ignored 测试）构造环境。
+pub trait NetEnv {
+    fn data_root(&self) -> &std::path::Path;
+    fn net_proxy(&self) -> String;
+}
+
+impl NetEnv for crate::state::Core {
+    fn data_root(&self) -> &std::path::Path {
+        &self.data_root
+    }
+    fn net_proxy(&self) -> String {
+        effective_proxy(self)
+    }
 }
 
 /// 分页边界：`offset` 负值按 0；`limit` ≤0 用默认值、超过上限截到上限。

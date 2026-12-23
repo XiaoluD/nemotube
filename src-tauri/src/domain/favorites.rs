@@ -20,7 +20,7 @@ fn sort_desc(items: &mut [FavItem]) {
 /// `yt_fav_add{vid}` → `{added: true}`（幂等：已存在直接 ok，不重复写盘）。
 pub fn add(core: &Core, vid: &str) -> Result<Value, AppError> {
     let vid = vid.trim();
-    if !url::is_vid(vid) {
+    if !url::is_any_vid(vid) {
         return Err(AppError::with_detail(codes::URL_INVALID, "vid must be 11 chars [A-Za-z0-9_-]"));
     }
     let mut guard = lock(&core.favorites);

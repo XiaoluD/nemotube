@@ -78,7 +78,7 @@ pub fn upsert(core: &Core, vid: &str, watched_s: f64, dur: Option<i64>) -> Resul
 /// `yt_history_add{vid, watched_s, dur?}` → `{}`。
 pub fn add(core: &Core, vid: &str, watched_s: f64, dur: Option<f64>) -> Result<Value, AppError> {
     let vid = vid.trim();
-    if !url::is_vid(vid) {
+    if !url::is_any_vid(vid) {
         return Err(AppError::with_detail(codes::URL_INVALID, "vid must be 11 chars [A-Za-z0-9_-]"));
     }
     let dur_i = dur.filter(|d| d.is_finite()).map(|d| d.max(0.0).floor() as i64);

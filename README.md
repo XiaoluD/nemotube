@@ -4,11 +4,12 @@ macOS 上的 YouTube 订阅客户端：Tauri 2 + React + Rust + libmpv（app 内
 D-19 的全套能力（账号域 TV OAuth / InnerTube、直连取流 SABR、评论只读）由**进程内 Rust 引擎模块 `crates/nemo-yt`** 提供（D-21：Rust 重写，**无 sidecar、无 Go**）。
 
 > **状态（2026-12-22 15:0x）**：**M1 完成 + 专家团评审—修复闭环（`DECISIONS.md` §13）**。内部 M1 质量门 **GO（P0=0 / P1=0）**，对外发布仍 No-Go（剩余为范围项：账号/评论占位、mpv 独立窗口、无缩略图）。
-> 代码：`src-tauri/`（Tauri 2 壳 + 37 命令 + 内核事件桥 + `log.rs` 文件日志）· `crates/nemo-kernel`（契约层 + 真实 libmpv 实例 `mpv.rs`，事件带 load epoch）· `web/`（P01 五区壳，React 19 + TS + Vite，无 UI 库；`tokens-local.css` 覆盖上游 tokens）。
+> 代码：`src-tauri/`（Tauri 2 壳 + 61 命令 + 内核事件桥 + `log.rs` 文件日志）· `crates/nemo-kernel`（契约层 + 真实 libmpv 实例 `mpv.rs`，事件带 load epoch）· `web/`（P01 五区壳，React 19 + TS + Vite，无 UI 库；`tokens-local.css` 覆盖上游 tokens）。
 > `scripts/verify.sh` 五步全绿：内核 14（5+9）· G3 闸门绿 · IPC 闸门绿 · 后端 72 · 前端 tsc + `npm test` 7 + vite build —— 共 **93** 个测试。
 > 打包：`npm run build:app` → `NemoTube.app` 68.92 MiB / `Contents/Frameworks` 50 dylib / ad-hoc 已封印 / 冒烟 `[mpv] kernel ready` + `probe mpv=true`；`logs/app.log` 在终端与 `open -n -a` 下都落盘（`DECISIONS.md` §13.1–13.3）。
 > 评审原文：`docs/reviews/{qa-m1,qa-m1-regression,devops-m1,design-m1,architect-m1,pm-m15}.md`；`docs/ADR-001-m1-contract-notes.md`；`docs/DESIGN.md`。
 > **M1 未做 / 待拍板**：mpv 嵌入 Stage（M1.5，先过 R3 0.5d spike、W1 点击联调=0 号任务）· 缩略图/图标/账号/评论（M1.5/M2.5/M3.5/M3.6）· GPL 许可（发 alpha 前必须定）· dmg 未验 · 真点播无人手联调（QA 自动化真机链 11/11 通过）· 见 `DECISIONS.md` §13.4。
+> **当前版本（2026-12-23）**：IPC **v1.7（61 命令）**，在 YouTube 全功能之外接入**哔哩哔哩 / 抖音匿名内容**（域 K：`DECISIONS.md` §21 · `docs/IPC.md` §2 K）：Dock 增 B站 / 抖音入口（推荐 / 热门 / 排行分区 / 热榜）、搜索页三来源切换、顶栏搜索联想、观看页与评论/收藏/历史按 `bili:BV…` / `dy:…` 前缀贯通；契约与现状以 `docs/IPC.md`、`DECISIONS.md` §21 为准（下文 M1 段落保留为历史记录）。
 
 ## 快速运行（开发形态）
 
@@ -47,8 +48,8 @@ nemotube/
 │   ├─ tauri.conf.json            # productName NemoTube · identifier top.wusi321.nemotube · devUrl :1420 · frontendDist ../web/dist
 │   ├─ capabilities/default.json  # core:default + window 全屏两权限 + core:window:allow-start-dragging
 │   └─ src/
-│       ├─ lib.rs                 # setup → AppState::init → manage → generate_handler![37]
-│       ├─ commands.rs            # 37 条 yt_* 命令（rename_all="snake_case"，统一 {ok,value}|{ok:false,error} 信封，永不 panic）
+│       ├─ lib.rs                 # setup → AppState::init → manage → generate_handler![61]
+│       ├─ commands.rs            # 61 条 yt_* 命令（IPC v1.7；rename_all="snake_case"，统一 {ok,value}|{ok:false,error} 信封，永不 panic）
 │       ├─ bridge.rs              # 8 个 kernel:* → 7 个 yt-* 域事件（pump 持 Weak<Core>、按 epoch 过滤、catch_unwind）；dispatch_op 10 op
 │       ├─ state.rs / store.rs    # Core·Session·AppState（kernel 死了可重建）；4 个 JSON 原子写 + 损坏挪 .corrupt
 │       ├─ log.rs                 # logline! = stderr + <data_root>/logs/app.log（UTC 时间戳、脱敏、5MB 轮转）

@@ -1,24 +1,26 @@
-// SideDock：左侧浮动 Dock（MyDouyin 式）—— 首页 / 订阅 / 搜索 / 历史 / 收藏 / 稍后看 + 沉底设置
+// SideDock：左侧浮动 Dock（MyDouyin 式）—— 首页 / B站 / 抖音 / 订阅 / 搜索 / 历史 / 收藏 / 稍后看 + 沉底设置
 // 契约：图标 + 11px 文字上下排；`.on` + aria-current="page"；设置键是开关型（.on + aria-pressed）。
 // 不叫 vrail、不用 vbtn（contract.lint 规则 1 只管 Vrail.tsx，这里是全新组件）。
 import { Icon, type IconName } from "./Icon";
 import { useStore } from "../store/store";
 import { Avatar } from "./FeedGrid";
 
-type NavKey = "home" | "subs" | "search" | "history" | "favorites" | "watchlater";
+type NavKey = "home" | "bili" | "douyin" | "subs" | "search" | "history" | "favorites" | "watchlater";
 
 export function SideDock() {
   const { state, actions } = useStore();
   const { ui, view, auth } = state;
   const onList = ui.page === "list";
   let active: NavKey | null = null;
-  if (ui.page === "home") active = "home";
+  if (ui.page === "home") active = ui.platform === "bili" ? "bili" : ui.platform === "douyin" ? "douyin" : "home";
   else if (ui.page === "search") active = "search";
   else if (onList)
     active = view === "history" ? "history" : view === "favorites" ? "favorites" : view === "watchlater" ? "watchlater" : "subs";
 
   const items: { key: NavKey; icon: IconName; label: string; go: () => void }[] = [
     { key: "home", icon: "home", label: "首页", go: () => actions.openHome() },
+    { key: "bili", icon: "tube", label: "B站", go: () => actions.openBili() },
+    { key: "douyin", icon: "live", label: "抖音", go: () => actions.openDouyin() },
     { key: "subs", icon: "users", label: "订阅", go: () => actions.openSubs() },
     { key: "search", icon: "search", label: "搜索", go: () => actions.openSearch() },
     { key: "history", icon: "history", label: "历史", go: () => actions.openHistory() },

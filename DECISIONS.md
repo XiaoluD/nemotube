@@ -549,3 +549,39 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
   - 搜索「新闻」→ 19 条 → 类型选「直播」→ 20 条直播结果（卡片带「直播」角标、x,xxx 人正在看）；
   - Dock「历史」→「观看历史 · 来自 YouTube 账号的观看记录·卡片带观看进度·已加载 15 条」，「本机历史」可切回（共 18 条）；Dock「收藏」→「赞过的视频 · 来自 YouTube 账号 · 已加载 15 条」；
   - 已知限制：TTML 字幕翻译为逐条文本；SponsorBlock 按完整视频时长拉取片段；频道屏蔽按名兜底时同名频道会一并过滤。
+
+## 21. 域 K 哔哩哔哩 / 抖音（对齐 MyDouyin 的 B 站 / 抖音匿名部分）：后端 10 命令 + 前端全链路接入（2026-12-23，IPC v1.7）
+
+**背景**：§7 已把 MyDouyin 列为参考对象；§20 补齐账号侧功能后，用户要求「把 MyDouyin 的 B 站、抖音部分都搬过来」，并把前端一并接到成品（首页 / 搜索 / 观看页 / 评论 / 历史收藏贯通 + 真机验证）。
+
+**决策 · 后端（`commands.rs` 61 命令 → `domain/{share,bili,douyin,abogus,wbi}.rs`）**：
+- **范围 = 匿名可用部分**（MyDouyin 的 B 站 / 抖音登录态功能不搬）：B 站走 `api.bilibili.com`（自实现 WBI 签名 `wbi.rs`（MD5），设备指纹 `buvid3/buvid4` 落 `<data_root>/bili-device.json`）；抖音走 `www.douyin.com/aweme/v1/web/*`（自实现 `a_bogus` `abogus.rs`（SM3/RC4），`ttwid` 落 `douyin-device.json`，列表 aweme JSON 进 `douyin-aweme-cache.json` 供详情 / 播放地址 / 相关推荐拼装）。**不新增 crate / 依赖**，出网一律 `/usr/bin/curl`（B 站硬超时 12s、抖音 15s、短链解析 12s ≤5 跳）。
+- **10 条新命令 #52–#61**（§2 域 K，`docs/IPC.md` 已同步 v1.7）：`yt_resolve_link`（分享文案 / 短链 / `av` 号 → 规范链接）、`yt_bili_feed`（推荐流 + `fresh_idx`）、`yt_bili_popular`（分页）、`yt_bili_ranking`（`rid` 分区）、`yt_bili_search`（`order` 排序 + 分页）、`yt_bili_suggest`、`yt_dy_feed`（`refresh_index`）、`yt_dy_related`、`yt_dy_hot`、`yt_dy_suggest`。失败一律 `NETWORK`（detail 不含 cookie / buvid / ttwid / msToken）；`yt_douyin` 热榜 `hot_value:0` 的置顶条 `hot_text` 为空串（对齐 MyDouyin `HotSearch` 只给 word+hot_value）。
+- **vid 前缀贯通**：`bili:BVxxxxxxxxxx` / `dy:<10–22 位 aweme_id>`；`yt_play` / `yt_play_from_clipboard` / `yt_watch_detail` / `yt_comments_list` / `yt_comments_replies` / `yt_history_*` / `yt_fav_*` / `yt_set_quality` / `yt_captions` / `yt_enhance_get` 按前缀分派，YouTube 11 位语义不变。
+  - 播放：B 站 `/x/player/playurl` durl 单文件 mp4；抖音 `www.douyin.com/aweme/v1/play/?…` 302 终点 CDN mp4 → 均 `MediaSpec{ytdl:false, headers:[UA, Referer]}` 直链，**不检查 yt-dlp、不走 direct→ytdlp 保底**（`session.engine = "stream"`）；`yt_set_quality` 对 B 站按新高度重取流、抖音忽略高度重播。
+  - 详情：B 站 `subs_text = "分区 · tname"`、`channel_id:""`、`tags`/`heights`/`web_url`；抖音 `channel_id = sec_uid`、`subs_text` = 粉丝数、`heights:[]`、`stats_text = "N 评论 · N 收藏 · N 分享"`、`web_url`；`source` 字段区分 `youtube|bili|douyin`。
+  - 评论：B 站匿名每页最多 3 条且无翻页 → `cursor:null`，`all_count > items.len()` 时出参 `limited:true`；抖音匿名回复接口空响应 → 恒 `{items:[],cursor:null}`（不报错），评论内嵌 `replies_preview` ≤1 条。
+  - 账号动作（`yt_account_set_like` / `yt_account_add_watch_later` / `yt_set_subscribed`）仅 YouTube：非 11 位 vid 回 `URL_INVALID`。
+  - 图片：`ntimg://localhost/g/<b64url>` 白名单增 `hdslb.com` / `biliimg.com` / `douyinpic.com` / `byteimg.com`（按域带 UA + Referer）；`/v/<vid>` 仍仅 11 位 YouTube vid。
+- **`douyin.rs::parse_ttwid` 修复（真网冒烟暴露）**：原实现只截第一个 `\r\n\r\n` 前的头块，而走代理时 `curl -i` 会先输出 `HTTP/1.1 200 Connection Established` 头块 → 抓不到 `set-cookie: ttwid=…`。改为逐行扫全部响应头（`get(..11)` 防非 ASCII 边界），补单测 `via_proxy`。
+- 契约：`docs/IPC.md` v1.7（61 命令 + 域 K 小节 + 交叉行为），`ipc-contract.test.js` 51→61（⑦.1 静态解析 61/61），`web/src/core/{types,ipc}.ts` 同步。
+
+**决策 · 前端（`web/`，不新增依赖）**：
+- **导航**：Dock 增「B站」「抖音」两键（`tube` / `live` 图标，复用 LOCAL_ICONS）→ `ui.platform: "youtube" | "bili" | "douyin"`，三键共享 `page === "home"` 各自渲染 `YouTubeHome` / `BiliPage` / `DouyinPage`；搜索页顶部增「来源」分段（YouTube / B站 / 抖音），切来源清空当前结果并保留关键词。
+- **B 站页**：栏目 pill（推荐 / 热门 / 排行）+ 排行分区 pill（全站 / 动画 / 音乐 / 游戏 / 知识 / 科技 / 生活 / 美食 / 影视 / 鬼畜）；推荐 = 「换一批」递增 `freshIdx`（由后端 `next_fresh_idx` 回填）；热门滚动自动 + 底部「加载更多」分页；排行 30 条。
+- **抖音页**：栏目 pill（推荐 / 热榜）；热榜 `<ol class="hot-list">`（排名前 3 高亮、`label` 映射 新/热/爆、`hot_text` 展示），点击热词 → 搜索联想页；推荐流「换一批」递增 `refreshIdx`；观看页相关推荐在 `isDy` 时增「换一批」→ `yt_dy_related` → `watch/related` 合并去重。
+- **搜索**：`submitSearch` 识别 11 位 vid / YouTube 链接 / B 站与抖音链接或分享文案（`bilibili.com|b23.tv|bili2233.cn|douyin.com|iesdouyin.com|BV…|av…`）→ `yt_resolve_link` 命中即播、失败 toast 不退回搜索；B 站按 `ui.platform` 走 `yt_bili_search`（排序 pill：综合/播放/最新/弹幕/收藏）+ 分页追加；抖音匿名只给 `yt_dy_suggest` 联想词 + 登录提示（接口 2483）。
+- **顶栏搜索联想**：B 站 / 抖音下输入 ≥1 字防抖 220ms 拉 `yt_bili_suggest` / `yt_dy_suggest`（seq 防迟到），下拉开 `.tb2-sug-item`，点击即搜；外点关闭 / Esc 优先关联想。
+- **观看页**：外部 vid 隐藏「订阅 / 查看频道 / 点赞 / 稍后看」与频道行操作，保留收藏（本机）、评论、复制链接（`web_url` 优先、缺省按前缀拼原站链接）、重试；B 站展示 `#tag` 标签（前 12）与画质菜单，抖音不展示画质菜单；meta 增 `stats_text`，抖音不再重复展示裸点赞数（`views_text` 已含「N 赞」）；resolving 文案区分「正在解析 B 站 / 抖音视频直链」。
+- **评论抽屉**：B 站 `limited` 时顶部提示「B 站匿名接口每页最多 3 条评论 · 查看全部请复制链接到 B 站打开」且无底部分页；抖音回复区只展示内嵌 `replies_preview`（`noReplies` 不显示「展开 N 条回复」）。
+- **封面**：`FeedGrid.thumbSrc(vid, thumb?)` 统一三类 —— 显式 `thumb`（`ntimg://localhost/g/<b64>`，`hdslb` / `douyinpic` 走白名单）→ 本机 `vidmeta` 缓存 → 11 位 YouTube `ntimg://localhost/v/<vid>` → 占位字形。
+- **外部 vid 元数据本机缓存 `core/vidmeta.ts`**（补后端历史 / 收藏对外部 vid 不给 `video` 的缺口）：`rememberVid/rememberFeed/lookupVid`，localStorage key `nemotube.vidmeta.v1`，≤400 条按 `at` 淘汰，异常静默；`store.tsx::historyVideo` 对 `bili:` / `dy:` 优先 library 回填 → 否则 `vidmeta` 合成 → 否则 missing；列表页改用它还原卡片而非裸 vid。
+- **状态**：`state.ts` 增 `bili` / `dy` 切片、`search.{platform,page,hasMore,suggest,suggestLoading,suggestErr}`、`ui.platform`、消息 `platform` / `search/start(+platform)` / `search/platform` / `search/suggest/*` / `bili/*` / `dy/*` / `watch/related`；迟到响应按 `q` / `vid` 丢弃（`search/suggest/ok`、`watch/related` 返回原 state 引用）。
+- **样式**：`content.css` 追加 `.tb2-search-wrap/.tb2-sug/.hot-list/.watch-tags`，`panels2.css` 追加 `.c-limited`；全部走 token（无裸 hex / 档外字号 / 2px 网格外间距）。
+
+**验证**：
+- `scripts/verify.sh` 全绿（2026-12-23）：kernel 6+9、ipc-contract **61/61**、nemotube `--lib` **147 passed / 4 ignored**、tsc、web `npm test` **20/20**（新增 `web/test/platform.test.mjs` 12 例：reducer 多平台 / vidmeta / mock 全命令；`run.mjs` 增打 `vidmeta.ts` + `mock.ts`，并清空缓存目录 + `outbase=src` 防旧产物）、vite build、sync-tokens / sync-icons、tokens.lint、skin-palette 24/24、icons.lint、contract.lint。
+- **真网冒烟**（cargo `--ignored` live）：`domain::bili::tests::live` 与 `domain::douyin::tests::live` 通过（抖音实测 `7720606193575611648` → `www.douyin.com/aweme/v1/play/?…`）；`parse_ttwid` 增加代理 CONNECT 头块用例。
+- **浏览器预览（mock 后端）无头冒烟**（Chrome headless + vite build 产物）：B 站 首页 20 卡 → 换一批 → 热门 20 + 加载更多 40 → 排行 30 + 科技分区 → 搜索联想 8 条 → 搜索「编程」20 条（标题前缀）+ 加载更多 40 → 观看页标题 / B 站标签 / 评论 limited 提示 → 抖音 推荐 10 卡 → 热榜 20 条 + 热门标签 → 点热词出 8 个相关词 → 抖音搜索联想 8 条 → 抖音观看页 meta「N 评论 · N 收藏 · N 分享」+ 相关推荐「换一批」内容变化 + 无画质按钮 + 评论无 limited 提示 → 搜索框粘贴 B 站 URL 直接起播 → 切回 YouTube 首页 12 卡；唯一控制台噪声是浏览器预览下 YouTube 封面 `ntimg://` 协议不被 Chrome 支持（既有现象）。
+- **打包**：`scripts/bundle-app.sh`（含 `NEMO_BUNDLE_SMOKE=1`）重打 `NemoTube.app`（2026-12-23 02:47，**70M**，`Contents/Frameworks` 50 dylib，codesign --verify --deep --strict valid，smoke 出 `[mpv] kernel ready (1.0.0)`）。
+- **已知限制**：抖音匿名详情 / 搜索需登录 → 详情依赖 aweme 缓存（缓存缺失时提示从推荐流重新打开）、搜索只给联想词；B 站评论匿名仅 3 条标 `limited`；抖音回复匿名恒空；后端历史 / 收藏对 `bili:` / `dy:` 条目无 `video` 对象（靠前端 `vidmeta` 本机缓存还原，清缓存后退回占位）；mock 模式封面为空占位（不触网）。

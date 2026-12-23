@@ -37,6 +37,14 @@ export function WatchPage() {
   const phase = play.phase;
   const tube = settings.tube;
   const detail = watch.detail && watch.detail.vid === vid ? watch.detail : null;
+  const external = vid.startsWith("bili:") || vid.startsWith("dy:");
+  const isDy = vid.startsWith("dy:");
+  /** 分享链接：B 站 / 抖音用后端给的规范网页地址（详情未到时按前缀兜底） */
+  const shareUrl = external
+    ? detail?.web_url ||
+      (vid.startsWith("bili:") ? `https://www.bilibili.com/video/${vid.slice(5)}` : `https://www.douyin.com/video/${vid.slice(3)}`)
+    : `https://www.youtube.com/watch?v=${vid}`;
+  const showQuality = !isDy;
   const drawerOpen =
     ui.commentOpen ||
     ui.settingsTab !== null ||
@@ -306,7 +314,11 @@ export function WatchPage() {
             <div className="screen-ov">
               <span className="spinner lg" />
               <div className="ov-title">正在连接…</div>
-              <div className="ov-sub">正在通过{tube.engine === "direct" ? " 直连引擎 " : " yt-dlp "}解析视频直链</div>
+              <div className="ov-sub">
+                {external
+                  ? `正在解析${vid.startsWith("bili:") ? " B 站 " : "抖音"}视频直链`
+                  : `正在通过${tube.engine === "direct" ? " 直连引擎 " : " yt-dlp "}解析视频直链`}
+              </div>
             </div>
           )}
           {stopped && (
@@ -503,52 +515,54 @@ export function WatchPage() {
               译
             </button>
 
-            <div className="hud-menu-wrap" ref={menu === "quality" ? menuRef : undefined}>
-              <button
-                type="button"
-                className="hud-txt-btn"
-                aria-haspopup="menu"
-                aria-expanded={menu === "quality"}
-                title="画质（重新加载当前视频并保持播放位置）"
-                onClick={() => setMenu(menu === "quality" ? null : "quality")}
-                disabled={resolving}
-              >
-                {qLabel}
-              </button>
-              {menu === "quality" && (
-                <div className="hud-pop" role="menu" aria-label="画质">
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={watch.quality === 0}
-                    className={`hud-pop-item${watch.quality === 0 ? " on" : ""}`}
-                    onClick={() => {
-                      setMenu(null);
-                      void actions.setQuality(0);
-                    }}
-                  >
-                    <span>自动</span>
-                    {watch.quality === 0 ? <Icon name="check" size={14} /> : null}
-                  </button>
-                  {heights.map((h) => (
+            {showQuality ? (
+              <div className="hud-menu-wrap" ref={menu === "quality" ? menuRef : undefined}>
+                <button
+                  type="button"
+                  className="hud-txt-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={menu === "quality"}
+                  title="画质（重新加载当前视频并保持播放位置）"
+                  onClick={() => setMenu(menu === "quality" ? null : "quality")}
+                  disabled={resolving}
+                >
+                  {qLabel}
+                </button>
+                {menu === "quality" && (
+                  <div className="hud-pop" role="menu" aria-label="画质">
                     <button
-                      key={h}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={watch.quality === h}
-                      className={`hud-pop-item${watch.quality === h ? " on" : ""}`}
+                      aria-checked={watch.quality === 0}
+                      className={`hud-pop-item${watch.quality === 0 ? " on" : ""}`}
                       onClick={() => {
                         setMenu(null);
-                        void actions.setQuality(h);
+                        void actions.setQuality(0);
                       }}
                     >
-                      <span>{h}p</span>
-                      {watch.quality === h ? <Icon name="check" size={14} /> : null}
+                      <span>自动</span>
+                      {watch.quality === 0 ? <Icon name="check" size={14} /> : null}
                     </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                    {heights.map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={watch.quality === h}
+                        className={`hud-pop-item${watch.quality === h ? " on" : ""}`}
+                        onClick={() => {
+                          setMenu(null);
+                          void actions.setQuality(h);
+                        }}
+                      >
+                        <span>{h}p</span>
+                        {watch.quality === h ? <Icon name="check" size={14} /> : null}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
 
             <button
               type="button"
@@ -569,7 +583,9 @@ export function WatchPage() {
           <div className="watch-meta">
             {detail?.views_text ? <span>{detail.views_text}</span> : null}
             {detail?.published_text ? <span>{detail.published_text}</span> : null}
-            {detail?.likes_text ? <span>{detail.likes_text}</span> : null}
+            {/* 抖音 views_text 已是「N 赞」、stats_text 已含评论/收藏/分享 → 不重复展示裸点赞数 */}
+            {detail?.likes_text && !(isDy && detail.views_text.includes("赞")) ? <span>{detail.likes_text}</span> : null}
+            {detail?.stats_text ? <span>{detail.stats_text}</span> : null}
             {!detail && watch.loading ? <span className="sk sk-m" /> : null}
           </div>
 
@@ -581,39 +597,53 @@ export function WatchPage() {
               <div className="wc-name">{channel || "加载中…"}</div>
               {detail?.subs_text ? <div className="wc-subs">{detail.subs_text}</div> : null}
             </div>
-            <div className="wc-acts">
-              {detail?.channel_id ? (
-                <button
-                  type="button"
-                  className={`btn btn-sm${watch.subscribed ? "" : " ok"}`}
-                  aria-pressed={watch.subscribed}
-                  title={watch.subscribed ? "已订阅（点击取消订阅）" : "订阅该频道（需登录 YouTube 账号）"}
-                  onClick={() => void actions.toggleSubscribe(detail.channel_id, watch.subscribed)}
-                >
-                  <Icon name={watch.subscribed ? "check" : "plus"} size={14} />
-                  {watch.subscribed ? "已订阅" : "订阅"}
-                </button>
-              ) : null}
-              {detail?.channel_id ? (
-                <button type="button" className="btn btn-sm" onClick={() => actions.openChannel(detail.channel_id)}>
-                  <Icon name="tube" size={14} />
-                  查看频道
-                </button>
-              ) : null}
-            </div>
+            {!external ? (
+              <div className="wc-acts">
+                {detail?.channel_id ? (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${watch.subscribed ? "" : " ok"}`}
+                    aria-pressed={watch.subscribed}
+                    title={watch.subscribed ? "已订阅（点击取消订阅）" : "订阅该频道（需登录 YouTube 账号）"}
+                    onClick={() => void actions.toggleSubscribe(detail.channel_id, watch.subscribed)}
+                  >
+                    <Icon name={watch.subscribed ? "check" : "plus"} size={14} />
+                    {watch.subscribed ? "已订阅" : "订阅"}
+                  </button>
+                ) : null}
+                {detail?.channel_id ? (
+                  <button type="button" className="btn btn-sm" onClick={() => actions.openChannel(detail.channel_id)}>
+                    <Icon name="tube" size={14} />
+                    查看频道
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
+          {detail?.tags && detail.tags.length > 0 ? (
+            <div className="watch-tags" aria-label="标签">
+              {detail.tags.slice(0, 12).map((t) => (
+                <span className="pill" key={t}>
+                  #{t}
+                </span>
+              ))}
+            </div>
+          ) : null}
+
           <div className="watch-acts" role="group" aria-label="视频操作">
-            <button
-              type="button"
-              className={`act-pill${watch.liked ? " on" : ""}`}
-              aria-pressed={watch.liked}
-              title={watch.liked ? "已点赞（点击取消）" : "点赞（需登录 YouTube 账号）"}
-              onClick={() => void actions.toggleLike(vid)}
-            >
-              <Icon name="thumbsUp" size={16} />
-              {likesLabel}
-            </button>
+            {!external ? (
+              <button
+                type="button"
+                className={`act-pill${watch.liked ? " on" : ""}`}
+                aria-pressed={watch.liked}
+                title={watch.liked ? "已点赞（点击取消）" : "点赞（需登录 YouTube 账号）"}
+                onClick={() => void actions.toggleLike(vid)}
+              >
+                <Icon name="thumbsUp" size={16} />
+                {likesLabel}
+              </button>
+            ) : null}
             <button
               type="button"
               className={`act-pill${faved ? " on" : ""}`}
@@ -624,16 +654,18 @@ export function WatchPage() {
               <Icon name="star" size={16} />
               {faved ? "已收藏" : "收藏"}
             </button>
-            <button
-              type="button"
-              className={`act-pill${watch.addedWL ? " on" : ""}`}
-              aria-pressed={watch.addedWL}
-              title={watch.addedWL ? "已在 YouTube「稍后观看」" : "加入 YouTube「稍后观看」（需登录）"}
-              onClick={() => void actions.addWatchLater(vid)}
-            >
-              <Icon name={watch.addedWL ? "check" : "clock"} size={16} />
-              {watch.addedWL ? "已稍后看" : "稍后看"}
-            </button>
+            {!external ? (
+              <button
+                type="button"
+                className={`act-pill${watch.addedWL ? " on" : ""}`}
+                aria-pressed={watch.addedWL}
+                title={watch.addedWL ? "已在 YouTube「稍后观看」" : "加入 YouTube「稍后观看」（需登录）"}
+                onClick={() => void actions.addWatchLater(vid)}
+              >
+                <Icon name={watch.addedWL ? "check" : "clock"} size={16} />
+                {watch.addedWL ? "已稍后看" : "稍后看"}
+              </button>
+            ) : null}
             <button
               type="button"
               className={`act-pill${ui.commentOpen ? " on" : ""}`}
@@ -648,7 +680,7 @@ export function WatchPage() {
               type="button"
               className="act-pill"
               title="复制视频链接"
-              onClick={() => void actions.copyText(`https://www.youtube.com/watch?v=${vid}`, "已复制视频链接")}
+              onClick={() => void actions.copyText(shareUrl, "已复制视频链接")}
             >
               <Icon name="link" size={16} />
               复制链接
@@ -691,6 +723,18 @@ export function WatchPage() {
       <aside className="watch-side" aria-label="相关推荐">
         <div className="ws-head">
           <h3>相关推荐</h3>
+          {isDy ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void actions.loadDyRelated(vid)}
+              disabled={resolving}
+              title="抖音相关推荐换一批（yt_dy_related）"
+            >
+              <Icon name="refresh" size={14} />
+              换一批
+            </button>
+          ) : null}
           <label className="ws-auto" title="播放结束后自动播放下一条">
             <input
               type="checkbox"
@@ -734,7 +778,7 @@ export function WatchPage() {
                     title={r.title}
                   >
                     <span className="rel-thumb">
-                      <Thumb vid={r.vid} dur={r.dur} live={r.live} />
+                      <Thumb vid={r.vid} dur={r.dur} live={r.live} thumb={r.thumb} />
                     </span>
                     <span className="rel-txt">
                       <span className="rel-t">{r.title}</span>

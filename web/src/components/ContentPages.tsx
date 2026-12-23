@@ -4,6 +4,7 @@
 import { useEffect, useState, type UIEvent } from "react";
 import { Icon } from "./Icon";
 import { useStore } from "../store/store";
+import { PLATFORM_LABEL, PLATFORMS, type BiliTab, type DyTab } from "../store/state";
 import { errorToastText } from "../core/errors";
 import { imgSrc, localAgo, localViews } from "../core/format";
 import { FeedGrid, GridSkeleton, PageEmpty, PageError, type GridItem } from "./FeedGrid";
@@ -21,12 +22,22 @@ function toGrid(items: FeedVideo[]): GridItem[] {
     published_text: localAgo(v.published_text),
     badge: v.badge || undefined,
     progress: v.progress && v.progress > 0 ? Math.min(100, v.progress) : undefined,
+    thumb: v.thumb || undefined,
   }));
 }
 
-/* ══════════════ 首页 · 为你推荐 ══════════════ */
+/* ══════════════ 首页（按来源分派：YouTube / B站 / 抖音） ══════════════ */
 
 export function HomePage() {
+  const { state } = useStore();
+  if (state.ui.platform === "bili") return <BiliPage />;
+  if (state.ui.platform === "douyin") return <DouyinPage />;
+  return <YouTubeHome />;
+}
+
+/* ══════════════ 首页 · 为你推荐（YouTube） ══════════════ */
+
+function YouTubeHome() {
   const { state, actions } = useStore();
   const { home } = state;
 
@@ -128,7 +139,317 @@ export function HomePage() {
   );
 }
 
-/* ══════════════ 搜索页 ══════════════ */
+/* ══════════════ B 站（推荐 / 热门 / 排行 · 匿名公开接口） ══════════════ */
+
+const BILI_TABS: { v: BiliTab; l: string }[] = [
+  { v: "feed", l: "推荐" },
+  { v: "popular", l: "热门" },
+  { v: "ranking", l: "排行" },
+];
+
+const BILI_RIDS: { v: number; l: string }[] = [
+  { v: 0, l: "全站" },
+  { v: 1, l: "动画" },
+  { v: 3, l: "音乐" },
+  { v: 4, l: "游戏" },
+  { v: 36, l: "知识" },
+  { v: 188, l: "科技" },
+  { v: 160, l: "生活" },
+  { v: 211, l: "美食" },
+  { v: 181, l: "影视" },
+  { v: 119, l: "鬼畜" },
+];
+
+function BiliPage() {
+  const { state, actions } = useStore();
+  const b = state.bili;
+
+  useEffect(() => {
+    const cur = state.bili;
+    if (!cur.loaded && !cur.loading) void actions.loadBili("replace");
+    // 只在进入 B 站页时兜底拉一次；切换栏目 / 换一批都走显式 action
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+
+  const onScroll = (e: UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    if (b.tab !== "popular" || !b.hasMore || b.loading || b.loadingMore) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 640) void actions.loadBili("more");
+  };
+
+  const sub =
+    b.tab === "feed"
+      ? "B 站首页推荐 · 匿名公开接口 · 点「换一批」看新的一批"
+      : b.tab === "popular"
+        ? "B 站热门 · 下滑或点「加载更多」继续"
+        : "B 站排行 · 按分区查看（每分区最多 100 条）";
+
+  return (
+    <div className="page-scroll" onScroll={onScroll}>
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>哔哩哔哩</h1>
+            <div className="page-sub">{sub}</div>
+          </div>
+          <div className="page-tools">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void actions.biliNext()}
+              disabled={b.loading}
+              aria-busy={b.loading}
+            >
+              <Icon name="refresh" size={14} />
+              {b.loading ? "加载中…" : b.tab === "feed" ? "换一批" : "刷新"}
+            </button>
+          </div>
+        </div>
+
+        <div className="filters" role="group" aria-label="B 站栏目">
+          <div className="filter-row">
+            <span className="filter-lbl">栏目</span>
+            {BILI_TABS.map((t) => (
+              <button
+                key={t.v}
+                type="button"
+                className={`pill${b.tab === t.v ? " on" : ""}`}
+                aria-pressed={b.tab === t.v}
+                onClick={() => actions.setBiliTab(t.v)}
+              >
+                {t.l}
+              </button>
+            ))}
+          </div>
+          {b.tab === "ranking" ? (
+            <div className="filter-row">
+              <span className="filter-lbl">分区</span>
+              {BILI_RIDS.map((r) => (
+                <button
+                  key={r.v}
+                  type="button"
+                  className={`pill${b.rid === r.v ? " on" : ""}`}
+                  aria-pressed={b.rid === r.v}
+                  onClick={() => void actions.biliRid(r.v)}
+                >
+                  {r.l}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {b.items.length === 0 && b.loading ? (
+          <GridSkeleton n={15} />
+        ) : b.items.length === 0 && b.error ? (
+          <PageError text={errorToastText(b.error)} onRetry={() => void actions.loadBili("replace")} />
+        ) : b.items.length === 0 ? (
+          <PageEmpty
+            icon="film"
+            title="暂时没有内容"
+            sub="点「刷新」重试，或到顶部搜索 B 站视频"
+            action={{ label: "刷新", onClick: () => void actions.loadBili("replace") }}
+          />
+        ) : (
+          <>
+            {b.error ? (
+              <div className="inline-err" role="alert">
+                <Icon name="warn" size={14} />
+                <span>加载失败：{errorToastText(b.error)}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void actions.loadBili("replace")}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+            <FeedGrid items={toGrid(b.items)} onPlay={play} />
+            <div className="page-foot">
+              {b.tab === "popular" ? (
+                b.hasMore ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void actions.loadBili("more")}
+                    disabled={b.loadingMore}
+                    aria-busy={b.loadingMore}
+                  >
+                    {b.loadingMore ? "加载中…" : "加载更多"}
+                  </button>
+                ) : (
+                  <span className="page-end">已经到底了</span>
+                )
+              ) : b.tab === "feed" ? (
+                <span className="page-end">已经到底了 · 点「换一批」看新的一批</span>
+              ) : (
+                <span className="page-end">共 {b.items.length} 条</span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════ 抖音（推荐流 / 热榜 · 匿名公开接口） ══════════════ */
+
+const DY_TABS: { v: DyTab; l: string }[] = [
+  { v: "feed", l: "推荐" },
+  { v: "hot", l: "热榜" },
+];
+
+/** 热榜词条角标：抖音 label 1=新 / 3=热 / 4=爆；其它值不显示（不臆造）。 */
+function hotTag(label: number): string | null {
+  if (label === 1) return "新";
+  if (label === 3) return "热";
+  if (label === 4) return "爆";
+  return null;
+}
+
+function DouyinPage() {
+  const { state, actions } = useStore();
+  const d = state.dy;
+
+  useEffect(() => {
+    const cur = state.dy;
+    if (cur.tab === "hot") {
+      if (!cur.hotLoaded && !cur.hotLoading) void actions.loadDyHot();
+    } else if (!cur.loaded && !cur.loading) {
+      void actions.loadDyFeed();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actions]);
+
+  const play = (it: GridItem): void => {
+    void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
+  };
+
+  const loading = d.tab === "hot" ? d.hotLoading : d.loading;
+  const retry = (): void => {
+    if (d.tab === "hot") void actions.loadDyHot();
+    else void actions.loadDyFeed();
+  };
+
+  return (
+    <div className="page-scroll">
+      <div className="page-in">
+        <div className="page-head">
+          <div className="page-head-t">
+            <h1>抖音</h1>
+            <div className="page-sub">
+              {d.tab === "feed"
+                ? "抖音推荐流 · 匿名公开接口 · 点「换一批」拉取新推荐"
+                : "抖音热榜 · 点词条查看搜索联想（匿名不开放视频搜索）"}
+            </div>
+          </div>
+          <div className="page-tools">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void actions.dyNext()}
+              disabled={loading}
+              aria-busy={loading}
+            >
+              <Icon name="refresh" size={14} />
+              {loading ? "加载中…" : d.tab === "feed" ? "换一批" : "刷新"}
+            </button>
+          </div>
+        </div>
+
+        <div className="filters" role="group" aria-label="抖音栏目">
+          <div className="filter-row">
+            <span className="filter-lbl">栏目</span>
+            {DY_TABS.map((t) => (
+              <button
+                key={t.v}
+                type="button"
+                className={`pill${d.tab === t.v ? " on" : ""}`}
+                aria-pressed={d.tab === t.v}
+                onClick={() => actions.setDyTab(t.v)}
+              >
+                {t.l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {d.tab === "hot" ? (
+          d.hot.length === 0 && d.hotLoading ? (
+            <GridSkeleton n={8} />
+          ) : d.hot.length === 0 && d.hotError ? (
+            <PageError text={errorToastText(d.hotError)} onRetry={retry} />
+          ) : d.hot.length === 0 ? (
+            <PageEmpty icon="film" title="热榜暂时为空" sub="稍后点「刷新」再试" action={{ label: "刷新", onClick: retry }} />
+          ) : (
+            <>
+              {d.hotError ? (
+                <div className="inline-err" role="alert">
+                  <Icon name="warn" size={14} />
+                  <span>刷新失败：{errorToastText(d.hotError)}</span>
+                  <button type="button" className="btn btn-sm" onClick={retry}>
+                    重试
+                  </button>
+                </div>
+              ) : null}
+              <ol className="hot-list">
+                {d.hot.map((h) => {
+                  const tag = hotTag(h.label);
+                  return (
+                    <li key={`${h.rank}:${h.word}`}>
+                      <button
+                        type="button"
+                        className="hot-item"
+                        onClick={() => void actions.submitSearch(h.word)}
+                        title={`查看「${h.word}」的搜索联想`}
+                      >
+                        <span className={`hot-rank${h.rank <= 3 ? " top" : ""}`}>{h.rank}</span>
+                        <span className="hot-word">{h.word}</span>
+                        {tag ? <span className="hot-tag">{tag}</span> : null}
+                        {h.hot_text ? <span className="hot-meta">{h.hot_text}</span> : null}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )
+        ) : d.items.length === 0 && d.loading ? (
+          <GridSkeleton n={15} />
+        ) : d.items.length === 0 && d.error ? (
+          <PageError text={errorToastText(d.error)} onRetry={retry} />
+        ) : d.items.length === 0 ? (
+          <PageEmpty
+            icon="film"
+            title="还没有推荐"
+            sub="点「换一批」重新拉取推荐流"
+            action={{ label: "换一批", onClick: retry }}
+          />
+        ) : (
+          <>
+            {d.error ? (
+              <div className="inline-err" role="alert">
+                <Icon name="warn" size={14} />
+                <span>刷新失败：{errorToastText(d.error)}</span>
+                <button type="button" className="btn btn-sm" onClick={retry}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+            <FeedGrid items={toGrid(d.items)} onPlay={play} />
+            <div className="page-foot">
+              <span className="page-end">已经到底了 · 点「换一批」拉取新推荐</span>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════ 搜索页（来源：YouTube / B站 / 抖音） ══════════════ */
 
 const SORTS: { v: string; l: string }[] = [
   { v: "", l: "相关" },
@@ -151,14 +472,37 @@ const KINDS: { v: string; l: string }[] = [
   { v: "playlist", l: "播放列表" },
   { v: "live", l: "直播" },
 ];
+/** B 站搜索排序（order 值域见 IPC.md #56） */
+const BILI_ORDERS: { v: string; l: string }[] = [
+  { v: "", l: "综合" },
+  { v: "click", l: "播放" },
+  { v: "pubdate", l: "最新" },
+  { v: "dm", l: "弹幕" },
+  { v: "stow", l: "收藏" },
+];
 
 export function SearchPage() {
   const { state, actions } = useStore();
   const s = state.search;
+  const platform = s.platform;
 
   const play = (it: GridItem): void => {
     void actions.playVideo({ vid: it.vid, title: it.title, channel: it.channel, dur: it.dur });
   };
+
+  const sub = (() => {
+    if (platform === "douyin") {
+      if (!s.q) return "输入关键词获取抖音搜索联想（匿名不开放视频搜索）";
+      if (s.suggestLoading) return "正在获取搜索联想…";
+      if (s.suggestErr) return "搜索联想加载失败";
+      return s.suggest.length > 0
+        ? `“${s.q}” 的相关搜索词 · 抖音视频搜索需登录，可先去「抖音」页刷推荐`
+        : "没有找到相关搜索词";
+    }
+    if (s.searched && !s.loading) return s.items.length > 0 ? `找到 ${s.items.length} 条结果` : "没有找到结果";
+    if (platform === "bili") return "搜索 B 站视频（匿名公开接口），或粘贴 B 站链接 / 分享文案直接播放";
+    return "在顶栏搜索 YouTube 视频、频道，或粘贴链接 / ID 直接播放";
+  })();
 
   return (
     <div className="page-scroll">
@@ -166,75 +510,156 @@ export function SearchPage() {
         <div className="page-head">
           <div className="page-head-t">
             <h1>{s.q ? `“${s.q}”` : "搜索"}</h1>
-            <div className="page-sub">
-              {s.searched && !s.loading ? (s.items.length > 0 ? `找到 ${s.items.length} 条结果` : "没有找到结果") : "在顶栏搜索 YouTube 视频、频道，或粘贴链接 / ID 直接播放"}
+            <div className="page-sub">{sub}</div>
+          </div>
+        </div>
+
+        <div className="filters" role="group" aria-label="搜索来源与筛选">
+          <div className="filter-row">
+            <span className="filter-lbl">来源</span>
+            {PLATFORMS.map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`pill${platform === p ? " on" : ""}`}
+                aria-pressed={platform === p}
+                onClick={() => actions.setPlatform(p)}
+              >
+                {PLATFORM_LABEL[p]}
+              </button>
+            ))}
+          </div>
+          {platform === "youtube" ? (
+            <>
+              <div className="filter-row">
+                <span className="filter-lbl">排序</span>
+                {SORTS.map((o) => (
+                  <button
+                    key={o.v || "rel"}
+                    type="button"
+                    className={`pill${s.sort === o.v ? " on" : ""}`}
+                    aria-pressed={s.sort === o.v}
+                    onClick={() => void actions.setSearchFilter({ sort: o.v })}
+                  >
+                    {o.l}
+                  </button>
+                ))}
+              </div>
+              <div className="filter-row">
+                <span className="filter-lbl">时间</span>
+                {UPLOADS.map((o) => (
+                  <button
+                    key={o.v || "any"}
+                    type="button"
+                    className={`pill${s.upload === o.v ? " on" : ""}`}
+                    aria-pressed={s.upload === o.v}
+                    onClick={() => void actions.setSearchFilter({ upload: o.v })}
+                  >
+                    {o.l}
+                  </button>
+                ))}
+              </div>
+              <div className="filter-row">
+                <span className="filter-lbl">类型</span>
+                {KINDS.map((o) => (
+                  <button
+                    key={o.v || "all"}
+                    type="button"
+                    className={`pill${s.kind === o.v ? " on" : ""}`}
+                    aria-pressed={s.kind === o.v}
+                    onClick={() => void actions.setSearchFilter({ kind: o.v })}
+                  >
+                    {o.l}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : platform === "bili" ? (
+            <div className="filter-row">
+              <span className="filter-lbl">排序</span>
+              {BILI_ORDERS.map((o) => (
+                <button
+                  key={o.v || "all"}
+                  type="button"
+                  className={`pill${s.sort === o.v ? " on" : ""}`}
+                  aria-pressed={s.sort === o.v}
+                  onClick={() => void actions.setSearchFilter({ sort: o.v })}
+                >
+                  {o.l}
+                </button>
+              ))}
             </div>
-          </div>
+          ) : null}
         </div>
 
-        <div className="filters" role="group" aria-label="搜索筛选">
-          <div className="filter-row">
-            <span className="filter-lbl">排序</span>
-            {SORTS.map((o) => (
-              <button
-                key={o.v || "rel"}
-                type="button"
-                className={`pill${s.sort === o.v ? " on" : ""}`}
-                aria-pressed={s.sort === o.v}
-                onClick={() => void actions.setSearchFilter({ sort: o.v })}
-              >
-                {o.l}
-              </button>
-            ))}
-          </div>
-          <div className="filter-row">
-            <span className="filter-lbl">时间</span>
-            {UPLOADS.map((o) => (
-              <button
-                key={o.v || "any"}
-                type="button"
-                className={`pill${s.upload === o.v ? " on" : ""}`}
-                aria-pressed={s.upload === o.v}
-                onClick={() => void actions.setSearchFilter({ upload: o.v })}
-              >
-                {o.l}
-              </button>
-            ))}
-          </div>
-          <div className="filter-row">
-            <span className="filter-lbl">类型</span>
-            {KINDS.map((o) => (
-              <button
-                key={o.v || "all"}
-                type="button"
-                className={`pill${s.kind === o.v ? " on" : ""}`}
-                aria-pressed={s.kind === o.v}
-                onClick={() => void actions.setSearchFilter({ kind: o.v })}
-              >
-                {o.l}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {!s.searched ? (
-          <PageEmpty icon="search" title="搜点什么" sub="在顶部搜索框输入关键词，回车即可搜索 YouTube" />
+        {platform === "douyin" ? (
+          !s.q ? (
+            <PageEmpty
+              icon="search"
+              title="搜点什么"
+              sub="输入关键词获取抖音搜索联想；抖音匿名接口不开放关键词搜索，可直接在「抖音」页刷推荐流"
+            />
+          ) : s.suggestErr ? (
+            <PageError text={errorToastText(s.suggestErr)} onRetry={() => void actions.runSearch(s.q, { platform: "douyin" })} />
+          ) : s.suggestLoading && s.suggest.length === 0 ? (
+            <GridSkeleton n={6} />
+          ) : s.suggest.length === 0 ? (
+            <PageEmpty icon="search" title="没有相关搜索词" sub="换个关键词试试，或切换到 YouTube / B站 搜索" />
+          ) : (
+            <>
+              <div className="filters" role="group" aria-label="相关搜索词">
+                <div className="filter-row">
+                  <span className="filter-lbl">相关词</span>
+                  {s.suggest.map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      className="pill"
+                      onClick={() => void actions.runSearch(w, { platform: "douyin" })}
+                      title={`用「${w}」继续找相关词`}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="page-foot">
+                <span className="page-end">
+                  {s.suggestLoading ? "正在更新联想词…" : "抖音视频搜索需要登录（接口 2483）· 匿名只能看搜索联想"}
+                </span>
+              </div>
+            </>
+          )
+        ) : !s.searched && !s.loading ? (
+          <PageEmpty
+            icon="search"
+            title="搜点什么"
+            sub={platform === "bili" ? "在顶部搜索框输入关键词，回车即可搜索 B 站" : "在顶部搜索框输入关键词，回车即可搜索 YouTube"}
+          />
         ) : s.loading && s.items.length === 0 ? (
-          <GridSkeleton n={10} />
+          <GridSkeleton n={platform === "bili" ? 15 : 10} />
         ) : s.error && s.items.length === 0 ? (
           <PageError text={errorToastText(s.error)} onRetry={() => void actions.runSearch(s.q)} />
         ) : s.items.length === 0 ? (
-          <PageEmpty icon="search" title="没有找到结果" sub="换个关键词，或放宽时间 / 类型筛选试试" />
+          <PageEmpty
+            icon="search"
+            title="没有找到结果"
+            sub={platform === "bili" ? "换个关键词或排序试试" : "换个关键词，或放宽时间 / 类型筛选试试"}
+          />
         ) : (
           <>
             <FeedGrid
               items={toGrid(s.items)}
               onPlay={play}
-              onChannel={(cid, name) => actions.openChannel(cid, name)}
-              onHide={(it) => void actions.hideVideo(it.vid)}
-              onHideChannel={(it) => {
-                if (it.channel_id || it.channel) void actions.hideChannel(it.channel_id ?? "", it.channel);
-              }}
+              onChannel={platform === "youtube" ? (cid, name) => actions.openChannel(cid, name) : undefined}
+              onHide={platform === "youtube" ? (it) => void actions.hideVideo(it.vid) : undefined}
+              onHideChannel={
+                platform === "youtube"
+                  ? (it) => {
+                      if (it.channel_id || it.channel) void actions.hideChannel(it.channel_id ?? "", it.channel);
+                    }
+                  : undefined
+              }
             />
             <div className="page-foot">
               {s.error ? (
@@ -245,8 +670,29 @@ export function SearchPage() {
                     重试
                   </button>
                 </div>
+              ) : platform === "bili" ? (
+                s.hasMore ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void actions.searchMore()}
+                    disabled={s.loadingMore}
+                    aria-busy={s.loadingMore}
+                  >
+                    {s.loadingMore ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="chevronDown" size={14} />}
+                    {s.loadingMore ? "加载中…" : "加载更多"}
+                  </button>
+                ) : (
+                  <span className="page-end">没有更多结果了</span>
+                )
               ) : s.cursor ? (
-                <button type="button" className="btn" onClick={() => void actions.searchMore()} disabled={s.loadingMore} aria-busy={s.loadingMore}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void actions.searchMore()}
+                  disabled={s.loadingMore}
+                  aria-busy={s.loadingMore}
+                >
                   {s.loadingMore ? <span className="spinner sm" aria-hidden="true" /> : <Icon name="chevronDown" size={14} />}
                   {s.loadingMore ? "加载中…" : "加载更多"}
                 </button>

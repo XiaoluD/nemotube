@@ -50,6 +50,8 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
   const [items, setItems] = useState<Comment[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [total, setTotal] = useState<string | undefined>(undefined);
+  /** B 站匿名每页最多 3 条且无翻页（IPC v1.7 `limited`） */
+  const [limited, setLimited] = useState(false);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreErr, setLoadMoreErr] = useState<string | null>(null);
@@ -72,6 +74,7 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
       setItems([]);
       setCursor(null);
       setTotal(undefined);
+      setLimited(false);
       setLoadingMore(false);
       setLoadMoreErr(null);
     } else {
@@ -89,6 +92,7 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
       setItems(r.value.items);
       setCursor(r.value.cursor);
       setTotal(r.value.total);
+      setLimited(!!r.value.limited);
       setPhase("ready");
       return;
     }
@@ -246,6 +250,12 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
 
         {phase === "ready" && (
           <>
+            {limited ? (
+              <div className="c-limited" role="note">
+                <Icon name="info" size={14} />
+                <span>B 站匿名接口每页最多 3 条评论 · 查看全部请复制链接到 B 站打开</span>
+              </div>
+            ) : null}
             {items.length === 0 ? (
               <div className="c-empty">
                 <Icon name="comment" size={24} />
@@ -261,6 +271,7 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
                       c={c}
                       rs={replies[c.cid]}
                       now={now}
+                      noReplies={vid.startsWith("dy:")}
                       onExpand={() => void fetchReplies(c.cid)}
                       onMore={(cur) => void fetchReplies(c.cid, cur)}
                       onCollapse={() => collapseReplies(c.cid)}
@@ -299,7 +310,7 @@ export function CommentDrawer({ vid, open }: { vid: string; open: boolean }) {
                       )}
                     </button>
                   </>
-                ) : (
+                ) : limited ? null : (
                   <div className="c-end">没有更多了</div>
                 )}
               </div>
@@ -405,6 +416,7 @@ function RepliesSection({
   c,
   rs,
   now,
+  noReplies,
   onExpand,
   onMore,
   onCollapse,
@@ -413,6 +425,8 @@ function RepliesSection({
   c: Comment;
   rs: ReplyState | undefined;
   now: number;
+  /** 抖音匿名回复接口为空响应 → 只展示内嵌预览，不给「展开 N 条回复」 */
+  noReplies?: boolean;
   onExpand: () => void;
   onMore: (cursor: string) => void;
   onCollapse: () => void;
@@ -434,10 +448,12 @@ function RepliesSection({
             <span className="c-preview-t">{r.text.replace(/\s+/g, " ")}</span>
           </div>
         ))}
-        <button type="button" className="c-expand" onClick={onExpand}>
-          <Icon name="chevronDown" size={12} />
-          展开 {preview.length} 条回复
-        </button>
+        {!noReplies ? (
+          <button type="button" className="c-expand" onClick={onExpand}>
+            <Icon name="chevronDown" size={12} />
+            展开 {preview.length} 条回复
+          </button>
+        ) : null}
       </div>
     );
   }

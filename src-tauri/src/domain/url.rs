@@ -4,10 +4,14 @@
 //!   （`googlevideo.com` 只作载流地址，不作输入）；
 //! - 识别：`watch?v=<11位>`、`youtu.be/<11位>`、`shorts/<11位>`、`live/<11位>`、`channel/<id>`、
 //!   `@handle`（含裸 `@handle`）、`playlist?list=`；
+//! - v1.7：另识别 B 站（`bilibili.com` `/video/BV…` → `id = "bili:BV…"`）与抖音
+//!   （`douyin.com` / `iesdouyin.com` `/video/<id>` / `modal_id=` → `id = "dy:<id>"`）；
+//!   短链（b23.tv / v.douyin.com）与 B 站 `av` 号不本地猜 → `unknown`（由 `share::resolve_link` 触网解析）；
 //! - `kind = "unknown"` 是正常返回，不是错误。
 
 use serde_json::{json, Value};
 
+use crate::domain::{bili, douyin};
 use crate::error::{codes, AppError};
 
 pub const ALLOWED_HOSTS: [&str; 5] = [
@@ -17,6 +21,23 @@ pub const ALLOWED_HOSTS: [&str; 5] = [
     "youtu.be",
     "music.youtube.com",
 ];
+
+/// B 站主站 / 移动站（`/video/BV…`）。
+pub const BILI_HOSTS: [&str; 3] = ["bilibili.com", "www.bilibili.com", "m.bilibili.com"];
+/// 抖音主站 / 移动站 / 分享页（`/video/<id>`、`modal_id=`）。
+pub const DOUYIN_HOSTS: [&str; 6] = [
+    "douyin.com",
+    "www.douyin.com",
+    "m.douyin.com",
+    "v.douyin.com",
+    "iesdouyin.com",
+    "www.iesdouyin.com",
+];
+
+/// 任意可播放 vid：11 位 YouTube 或带前缀的 B 站 / 抖音 ID。
+pub fn is_any_vid(s: &str) -> bool {
+    is_vid(s) || bili::is_bili_vid(s) || douyin::is_dy_vid(s)
+}
 
 /// `yt_parse_url` 出参：`{ kind, id, url }`。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +152,10 @@ pub fn parse_url(text: &str) -> ParsedUrl {
     } else {
         let head = t.split('/').next().unwrap_or("");
         let host = head.split(':').next().unwrap_or("").to_ascii_lowercase();
-        if ALLOWED_HOSTS.contains(&host.as_str()) {
+        if ALLOWED_HOSTS.contains(&host.as_str())
+            || BILI_HOSTS.contains(&host.as_str())
+            || DOUYIN_HOSTS.contains(&host.as_str())
+        {
             owned = format!("https://{t}");
             &owned
         } else {
@@ -156,14 +180,53 @@ pub fn parse_url(text: &str) -> ParsedUrl {
         return ParsedUrl::unknown();
     }
     let host = authority.to_ascii_lowercase();
-    if !ALLOWED_HOSTS.contains(&host.as_str()) {
-        return ParsedUrl::unknown();
-    }
     let (path, query) = match tail.find('?') {
         Some(i) => (&tail[..i], &tail[i + 1..]),
         None => (tail, ""),
     };
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+
+    // v1.7：B 站 / 抖音
+    if BILI_HOSTS.contains(&host.as_str()) {
+        if let Some(bv) = segs.get(1).copied().filter(|s| bili::is_bvid(s)) {
+            if segs.first().copied() == Some("video") {
+                return video_by_id(
+                    "video",
+                    &bili::prefixed(bv),
+                    format!("https://www.bilibili.com/video/{bv}"),
+                );
+            }
+        }
+        return ParsedUrl::unknown();
+    }
+    if DOUYIN_HOSTS.contains(&host.as_str()) {
+        let seg0 = segs.first().copied().unwrap_or("");
+        let vid = match seg0 {
+            "video" => segs.get(1).copied(),
+            "share" if segs.get(1).copied() == Some("video") => segs.get(2).copied(),
+            _ => None,
+        };
+        if let Some(id) = vid.filter(|s| douyin::is_aweme_id(s)) {
+            return video_by_id(
+                "video",
+                &douyin::prefixed(id),
+                format!("https://www.douyin.com/video/{id}"),
+            );
+        }
+        if host != "v.douyin.com" {
+            if let Some(mid) = query_get(query, "modal_id").filter(|s| douyin::is_aweme_id(s)) {
+                return video_by_id(
+                    "video",
+                    &douyin::prefixed(mid),
+                    format!("https://www.douyin.com/video/{mid}"),
+                );
+            }
+        }
+        return ParsedUrl::unknown();
+    }
+    if !ALLOWED_HOSTS.contains(&host.as_str()) {
+        return ParsedUrl::unknown();
+    }
 
     // youtu.be/<11位>
     if host == "youtu.be" {
@@ -230,14 +293,14 @@ pub fn parse_playable(text: &str) -> Result<String, AppError> {
     let p = parse_url(text);
     if p.is_playable() {
         if let Some(id) = p.id {
-            if is_vid(&id) {
+            if is_any_vid(&id) {
                 return Ok(id);
             }
         }
     }
     Err(AppError::with_detail(
         codes::URL_INVALID,
-        format!("not a playable YouTube link (parsed kind={})", p.kind),
+        format!("not a playable video link (parsed kind={})", p.kind),
     ))
 }
 
@@ -423,6 +486,50 @@ mod tests {
             parse_source("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap_err().code,
             codes::URL_INVALID
         );
+    }
+
+    #[test]
+    fn bili_and_douyin_links() {
+        let p = parse_url("https://www.bilibili.com/video/BV1VxU8zmEXE?p=2&t=1");
+        assert_eq!(p.kind, "video");
+        assert_eq!(p.id.as_deref(), Some("bili:BV1VxU8zmEXE"));
+        assert_eq!(p.url.as_deref(), Some("https://www.bilibili.com/video/BV1VxU8zmEXE"));
+        assert!(p.is_playable());
+        let p = parse_url("https://m.bilibili.com/video/BV1VxU8zmEXE");
+        assert_eq!(p.id.as_deref(), Some("bili:BV1VxU8zmEXE"));
+        let p = parse_url("bilibili.com/video/BV1VxU8zmEXE");
+        assert_eq!(p.kind, "video");
+        // av 号 / 短链不本地猜
+        assert_eq!(kind_of("https://www.bilibili.com/video/av80433022"), "unknown");
+        assert_eq!(kind_of("https://b23.tv/abcdefg"), "unknown");
+
+        let p = parse_url("https://www.douyin.com/video/7707257961332215091?previous_page=app_code_link");
+        assert_eq!(p.kind, "video");
+        assert_eq!(p.id.as_deref(), Some("dy:7707257961332215091"));
+        assert_eq!(p.url.as_deref(), Some("https://www.douyin.com/video/7707257961332215091"));
+        assert!(p.is_playable());
+        let p = parse_url("https://www.iesdouyin.com/share/video/7707257961332215091/?region=CN");
+        assert_eq!(p.id.as_deref(), Some("dy:7707257961332215091"));
+        let p = parse_url("https://www.douyin.com/discover?modal_id=7707257961332215091");
+        assert_eq!(p.id.as_deref(), Some("dy:7707257961332215091"));
+        let p = parse_url("https://www.douyin.com/user/abc?modal_id=7707257961332215091");
+        assert_eq!(p.id.as_deref(), Some("dy:7707257961332215091"));
+        // 短链 / 非法 id → unknown
+        assert_eq!(kind_of("https://v.douyin.com/iRNBho6u/"), "unknown");
+        assert_eq!(kind_of("https://www.douyin.com/video/123"), "unknown");
+
+        assert_eq!(
+            parse_playable("https://www.bilibili.com/video/BV1VxU8zmEXE").unwrap(),
+            "bili:BV1VxU8zmEXE"
+        );
+        assert_eq!(
+            parse_playable("https://www.douyin.com/video/7707257961332215091").unwrap(),
+            "dy:7707257961332215091"
+        );
+        assert!(is_any_vid("dQw4w9WgXcQ"));
+        assert!(is_any_vid("bili:BV1VxU8zmEXE"));
+        assert!(is_any_vid("dy:7707257961332215091"));
+        assert!(!is_any_vid("short"));
     }
 
     #[test]

@@ -12,6 +12,7 @@ import { subscribeEvents, type YtEventHandlers } from "../core/events";
 import { ACTION_PAYLOAD, describeError, errorToastText } from "../core/errors";
 import { clamp, nowSec } from "../core/format";
 import * as api from "../core/ipc";
+import { rememberFeed, rememberVid, lookupVid, isExternalVid } from "../core/vidmeta";
 import { IS_TAURI } from "../core/ipc";
 import type {
   Action,
@@ -27,6 +28,7 @@ import type {
   SkipSegment,
   Source,
   TubeSettings,
+  Video,
   ViewMode,
 } from "../core/types";
 import { selectRail, staleForManualRefresh, staleForSilentRefresh, toSource, type SourceView } from "./selectors";
@@ -45,8 +47,11 @@ import {
   THEMES,
   type AppState,
   type AutoplayPending,
+  type BiliTab,
   type DrawerId,
+  type DyTab,
   type Msg,
+  type Platform,
   type SettingsTab,
   type StageRow,
   type ToastItem,
@@ -82,6 +87,25 @@ export interface Actions {
 
   /* 内容页（MyDouyin 式：首页 / 搜索 / 频道 / 观看页数据） */
   openHome(refresh?: boolean): void;
+  /** 当前首页来源的刷新（R 键）：YouTube / B站 / 抖音 各自重载 */
+  refreshHome(): void;
+  /** 切换当前来源（首页 / 搜索共用）；搜索页里切换会按新来源重搜 */
+  setPlatform(platform: Platform): void;
+  /* 多平台（IPC v1.7 域 K）：B 站 推荐 / 热门 / 排行 · 抖音 推荐 / 热榜 / 相关推荐 */
+  openBili(tab?: BiliTab): void;
+  setBiliTab(tab: BiliTab): void;
+  /** B 站当前栏目的「换一批 / 下一页 / 重载」：feed → fresh_idx+1；popular → 下一页；ranking → 重拉 */
+  biliNext(): Promise<void>;
+  biliRid(rid: number): Promise<void>;
+  loadBili(mode: "replace" | "more" | "next", over?: { tab?: BiliTab; rid?: number }): Promise<void>;
+  openDouyin(tab?: DyTab): void;
+  setDyTab(tab: DyTab): void;
+  /** 抖音当前栏目的「换一批 / 刷新」：feed → refresh_index 递增；hot → 重拉热榜 */
+  dyNext(): Promise<void>;
+  loadDyFeed(next?: boolean): Promise<void>;
+  loadDyHot(): Promise<void>;
+  /** 抖音观看页「换一批相关推荐」（yt_dy_related 后并入 detail.related） */
+  loadDyRelated(vid: string): Promise<void>;
   openSubs(): void;
   openHistory(): void;
   openFavorites(): void;
@@ -98,7 +122,7 @@ export interface Actions {
   subsMore(): Promise<void>;
   /** 顶栏搜索框提交：11 位 ID / YouTube 链接 → 直接播；频道链接 → 频道页；其它 → 搜索页 */
   submitSearch(q: string): Promise<void>;
-  runSearch(q: string, opts?: { sort?: string; upload?: string; kind?: string }): Promise<void>;
+  runSearch(q: string, opts?: { sort?: string; upload?: string; kind?: string; platform?: Platform }): Promise<void>;
   searchMore(): Promise<void>;
   setSearchFilter(patch: { sort?: string; upload?: string; kind?: string }): Promise<void>;
   openChannel(cid: string, name?: string | null): void;
@@ -227,6 +251,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
   let searchSeq = 0;
   let chanSeq = 0;
   let watchSeq = 0;
+  let biliSeq = 0;
+  let dySeq = 0;
+  let hotSeq = 0;
   /** SponsorBlock：当前 vid 的跳段表 + 已跳过的段（undo 后不再自动跳回同一段） */
   let sbVid = "";
   let sbSegs: SkipSegment[] = [];
@@ -288,6 +315,20 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     if (r.ok) dispatch({ type: "hydrate", settings: r.value });
   };
 
+  /** 历史 / 收藏里 library 没有该 vid（B 站 / 抖音）→ 用本机元数据缓存还原标题 / 封面；没有缓存仍给占位。 */
+  const historyVideo = (vid: string, dur: number, libVideo?: Video): { video: Video; missing: boolean } => {
+    if (libVideo) return { video: libVideo, missing: false };
+    const meta = lookupVid(vid);
+    if (meta) {
+      const v = synthVideo(vid, dur || meta.dur);
+      v.title = meta.title || vid;
+      v.channel = meta.channel;
+      v.thumb = meta.thumb || null;
+      return { video: v, missing: false };
+    }
+    return { video: synthVideo(vid, dur), missing: true };
+  };
+
   /** override：dispatch 之后同步调用时传「新值」（get() 在同一 tick 仍返回旧 state，不能靠它）；
    *  不传则读 get()（启动 / 事件回调等异步场景）。 */
   const loadStage = async (override?: { view?: ViewKind; srcId?: string | null; unreadOnly?: boolean }): Promise<void> => {
@@ -307,9 +348,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         return;
       }
       const rows: StageRow[] = r.value.items.map((it) => {
-        const row: StageRow = { video: it.video ?? synthVideo(it.vid, it.dur), watched_s: it.watched_s, hist_dur: it.dur, at: it.at };
-        if (!it.video) row.missing = true;
-        return row;
+        const hv = historyVideo(it.vid, it.dur, it.video);
+        return { video: hv.video, missing: hv.missing || undefined, watched_s: it.watched_s, hist_dur: it.dur, at: it.at };
       });
       dispatch({ type: "stage", rows, total: r.value.total, loading: false });
       dispatch({ type: "history", items: r.value.items, total: r.value.total });
@@ -325,9 +365,8 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         return;
       }
       const rows: StageRow[] = r.value.items.map((it) => {
-        const row: StageRow = { video: it.video ?? synthVideo(it.vid, 0), at: it.added_at };
-        if (!it.video) row.missing = true;
-        return row;
+        const hv = historyVideo(it.vid, 0, it.video);
+        return { video: hv.video, missing: hv.missing || undefined, at: it.added_at };
       });
       dispatch({ type: "stage", rows, total: r.value.total, loading: false });
       dispatch({ type: "favorites", items: r.value.items, total: r.value.total });
@@ -448,6 +487,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       return;
     }
     if (intent === "ignore") return;
+    if (isExternalVid(t.vid) && t.title) {
+      rememberVid({ vid: t.vid, title: t.title ?? "", channel: t.channel ?? "", dur: t.dur ?? 0 });
+    }
     await startPlay({ vid: t.vid }, { title: t.title ?? null, channel: t.channel ?? null, dur: t.dur ?? 0 });
   };
 
@@ -558,6 +600,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     const r = await api.ytHomeFeed(append ? cur.home.cursor : undefined);
     if (seq !== homeSeq) return;
     if (r.ok) {
+      rememberFeed(r.value.items);
       dispatch({
         type: "home/ok",
         items: r.value.items,
@@ -595,8 +638,13 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     dispatch({ type: "watch/start", vid });
     const r = await api.ytWatchDetail(vid);
     if (seq !== watchSeq) return;
-    if (r.ok) dispatch({ type: "watch/ok", detail: r.value });
-    else dispatch({ type: "watch/err", error: r.error });
+    if (r.ok) {
+      if (isExternalVid(r.value.vid)) {
+        rememberVid({ vid: r.value.vid, title: r.value.title, channel: r.value.channel, dur: r.value.duration });
+        rememberFeed(r.value.related);
+      }
+      dispatch({ type: "watch/ok", detail: r.value });
+    } else dispatch({ type: "watch/err", error: r.error });
   };
 
   const loadChannel = async (cid: string, append: boolean): Promise<void> => {
@@ -617,6 +665,102 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     } else {
       dispatch({ type: "channel/err", error: r.error, append });
     }
+  };
+
+  /* ────────────── 多平台（B 站 / 抖音 · IPC v1.7 域 K） ────────────── */
+
+  /** B 站：feed = 换一批（freshIdx 已是下一次值）/ popular = 第 1 页或下一页 / ranking = 分区 */
+  const loadBili = async (mode: "replace" | "more" | "next", over?: { tab?: BiliTab; rid?: number }): Promise<void> => {
+    const b = get().bili;
+    const tab = over?.tab ?? b.tab;
+    const rid = over?.rid ?? b.rid;
+    if (mode === "more") {
+      if (tab !== "popular" || !b.hasMore || b.loading || b.loadingMore) return;
+      const seq = ++biliSeq;
+      dispatch({ type: "bili/start", append: true });
+      const r = await api.ytBiliPopular(b.page + 1);
+      if (seq !== biliSeq) return;
+      if (r.ok) {
+        rememberFeed(r.value.items);
+        dispatch({ type: "bili/ok", items: r.value.items, append: true, page: r.value.page || b.page + 1, hasMore: r.value.has_more });
+      } else dispatch({ type: "bili/err", error: r.error, append: true });
+      return;
+    }
+    const seq = ++biliSeq;
+    dispatch({ type: "bili/start", append: false });
+    if (tab === "feed") {
+      const r = await api.ytBiliFeed(b.freshIdx);
+      if (seq !== biliSeq) return;
+      if (r.ok) {
+        rememberFeed(r.value.items);
+        dispatch({ type: "bili/ok", items: r.value.items, append: false, freshIdx: r.value.next_fresh_idx });
+      } else dispatch({ type: "bili/err", error: r.error, append: false });
+      return;
+    }
+    if (tab === "popular") {
+      const r = await api.ytBiliPopular(1);
+      if (seq !== biliSeq) return;
+      if (r.ok) {
+        rememberFeed(r.value.items);
+        dispatch({ type: "bili/ok", items: r.value.items, append: false, page: r.value.page || 1, hasMore: r.value.has_more });
+      } else dispatch({ type: "bili/err", error: r.error, append: false });
+      return;
+    }
+    const r = await api.ytBiliRanking(rid);
+    if (seq !== biliSeq) return;
+    if (r.ok) {
+      rememberFeed(r.value.items);
+      dispatch({ type: "bili/ok", items: r.value.items, append: false });
+    } else dispatch({ type: "bili/err", error: r.error, append: false });
+  };
+
+  /** 抖音推荐流：refreshIdx 为下一次要带的 refresh_index（后端回填 next_refresh_index） */
+  const loadDyFeed = async (): Promise<void> => {
+    const d = get().dy;
+    if (d.loading) return;
+    const seq = ++dySeq;
+    dispatch({ type: "dy/start", append: false });
+    const r = await api.ytDyFeed(d.refreshIdx);
+    if (seq !== dySeq) return;
+    if (r.ok) {
+      rememberFeed(r.value.items);
+      dispatch({ type: "dy/ok", items: r.value.items, append: false, refreshIdx: r.value.next_refresh_index });
+    } else dispatch({ type: "dy/err", error: r.error, append: false });
+  };
+
+  const loadDyHot = async (): Promise<void> => {
+    const d = get().dy;
+    if (d.hotLoading) return;
+    const seq = ++hotSeq;
+    dispatch({ type: "dy/hot/start" });
+    const r = await api.ytDyHot();
+    if (seq !== hotSeq) return;
+    if (r.ok) dispatch({ type: "dy/hot/ok", items: r.value.items });
+    else dispatch({ type: "dy/hot/err", error: r.error });
+  };
+
+  const loadDyRelated = async (vid: string): Promise<void> => {
+    if (!vid.startsWith("dy:")) return;
+    const r = await api.ytDyRelated(vid);
+    if (!r.ok) {
+      toast(errorToastText(r.error), { kind: "error" });
+      return;
+    }
+    rememberFeed(r.value.items);
+    dispatch({ type: "watch/related", vid, items: r.value.items });
+  };
+
+  /** 抖音「搜索」：匿名接口不开放关键词搜索（search/item 2483）→ 只拉搜索建议，页面给提示 */
+  const loadDySuggest = async (q: string): Promise<void> => {
+    const clean = q.trim();
+    const seq = ++searchSeq;
+    dispatch({ type: "search/platform", platform: "douyin", q: clean, searched: !!clean });
+    if (!clean) return;
+    dispatch({ type: "search/suggest/start", q: clean });
+    const r = await api.ytDySuggest(clean);
+    if (seq !== searchSeq) return;
+    if (r.ok) dispatch({ type: "search/suggest/ok", q: clean, items: r.value.items });
+    else dispatch({ type: "search/suggest/err", q: clean, error: r.error });
   };
 
   /* ────────────── 账号媒体库（VLWL / VLLL / FEhistory） ────────────── */
@@ -734,8 +878,9 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         void refreshCounts();
       }
       if ((ev.phase === "playing" || ev.phase === "resolving") && ev.vid) {
+        if (ev.title && isExternalVid(ev.vid)) rememberVid({ vid: ev.vid, title: ev.title });
         void loadWatchDetail(ev.vid);
-        void loadEnhance(ev.vid);
+        if (!isExternalVid(ev.vid)) void loadEnhance(ev.vid);
       }
     },
 
@@ -888,8 +1033,102 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
     openHome: (refresh) => {
       actions.leaveWatch();
       dispatch({ type: "page", page: "home", back: null });
+      dispatch({ type: "platform", platform: "youtube" });
       if (refresh || !get().home.loaded) void loadHome();
     },
+
+    refreshHome: () => {
+      const cur = get();
+      if (cur.ui.platform === "bili") void loadBili("replace");
+      else if (cur.ui.platform === "douyin") {
+        if (cur.dy.tab === "hot") void loadDyHot();
+        else void loadDyFeed();
+      } else void loadHome();
+    },
+
+    setPlatform: (platform) => {
+      const cur = get();
+      if (cur.ui.platform === platform) return;
+      dispatch({ type: "platform", platform });
+      if (cur.ui.page === "home") {
+        if (platform === "bili") {
+          if (!cur.bili.loaded && !cur.bili.loading) void loadBili("replace");
+        } else if (platform === "douyin") {
+          if (cur.dy.tab === "hot") {
+            if (!cur.dy.hotLoaded && !cur.dy.hotLoading) void loadDyHot();
+          } else if (!cur.dy.loaded && !cur.dy.loading) void loadDyFeed();
+        }
+      } else if (cur.ui.page === "search") {
+        if (cur.search.q) void actions.runSearch(cur.search.q, { platform });
+        else dispatch({ type: "search/platform", platform, q: "", searched: false });
+      }
+    },
+
+    openBili: (tab) => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "home", back: null });
+      dispatch({ type: "platform", platform: "bili" });
+      const cur = get().bili;
+      const target = tab ?? cur.tab;
+      if (target !== cur.tab) {
+        dispatch({ type: "bili/tab", tab: target });
+        void loadBili("replace", { tab: target });
+      } else if (!cur.loaded && !cur.loading) {
+        void loadBili("replace");
+      }
+    },
+
+    setBiliTab: (tab) => {
+      const cur = get().bili;
+      if (cur.tab === tab) return;
+      dispatch({ type: "bili/tab", tab });
+      void loadBili("replace", { tab });
+    },
+
+    biliNext: () => loadBili("replace"),
+
+    biliRid: (rid) => {
+      const cur = get().bili;
+      if (cur.tab === "ranking" && cur.rid === rid && cur.loaded) return Promise.resolve();
+      dispatch({ type: "bili/tab", tab: "ranking", rid });
+      return loadBili("replace", { tab: "ranking", rid });
+    },
+
+    loadBili,
+
+    openDouyin: (tab) => {
+      actions.leaveWatch();
+      dispatch({ type: "page", page: "home", back: null });
+      dispatch({ type: "platform", platform: "douyin" });
+      const cur = get().dy;
+      const target = tab ?? cur.tab;
+      if (target !== cur.tab) dispatch({ type: "dy/tab", tab: target });
+      if (target === "hot") {
+        if (target !== cur.tab || (!cur.hotLoaded && !cur.hotLoading)) void loadDyHot();
+      } else if (!cur.loaded && !cur.loading) {
+        void loadDyFeed();
+      }
+    },
+
+    setDyTab: (tab) => {
+      const cur = get().dy;
+      if (cur.tab === tab) return;
+      dispatch({ type: "dy/tab", tab });
+      if (tab === "hot") {
+        if (!cur.hotLoaded && !cur.hotLoading) void loadDyHot();
+      } else if (!cur.loaded && !cur.loading) {
+        void loadDyFeed();
+      }
+    },
+
+    dyNext: () => {
+      const d = get().dy;
+      return d.tab === "hot" ? loadDyHot() : loadDyFeed();
+    },
+
+    loadDyFeed,
+    loadDyHot,
+    loadDyRelated,
 
     openSubs: () => {
       actions.leaveWatch();
@@ -925,6 +1164,10 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
       actions.leaveWatch();
       const cur = get();
       dispatch({ type: "page", page: "search", back: cur.ui.page === "search" ? cur.ui.backPage : cur.ui.page });
+      // 搜索页跟随当前来源：无结果时切到当前来源，避免停在旧来源的搜索上
+      if (!cur.search.q && cur.search.platform !== cur.ui.platform) {
+        dispatch({ type: "search/platform", platform: cur.ui.platform, q: "", searched: false });
+      }
       dispatch({ type: "ui", patch: { searchTick: cur.ui.searchTick + 1 } });
     },
 
@@ -983,19 +1226,57 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
           }
         }
       }
+      // B 站 / 抖音 链接与分享文案（b23.tv、bilibili.com/video/BV…、v.douyin.com、av 号…）→ yt_resolve_link 触网解析
+      if (/bilibili\.com|b23\.tv|bili2233\.cn|douyin\.com|iesdouyin\.com|(^|[^A-Za-z0-9])BV[0-9A-Za-z]{10}\b|(^|[^A-Za-z0-9])av\d+/i.test(text)) {
+        const r = await api.ytResolveLink(text);
+        if (r.ok && r.value.id) {
+          await playVideo({ vid: r.value.id });
+          return;
+        }
+        if (!r.ok) {
+          toast(errorToastText(r.error), { kind: "error", ttl: 5000 });
+          return;
+        }
+      }
       actions.leaveWatch();
-      await actions.runSearch(text);
+      const platform = cur.ui.platform;
+      if (platform === "bili") {
+        await actions.runSearch(text, { platform: "bili" });
+        return;
+      }
+      if (platform === "douyin") {
+        await loadDySuggest(text);
+        return;
+      }
+      await actions.runSearch(text, { platform: "youtube" });
     },
 
     runSearch: async (q, opts) => {
       const clean = q.trim();
-      if (!clean) return;
+      const platform: Platform = opts?.platform ?? get().ui.platform;
+      if (!clean) {
+        dispatch({ type: "search/platform", platform, q: "", searched: false });
+        return;
+      }
+      if (platform === "douyin") {
+        await loadDySuggest(clean);
+        return;
+      }
       const prev = get().search;
-      const sort = opts?.sort ?? prev.sort;
-      const upload = opts?.upload ?? prev.upload;
-      const kind = opts?.kind ?? prev.kind;
+      const sort = opts?.sort ?? (prev.platform === platform ? prev.sort : "");
+      const upload = opts?.upload ?? (platform === "youtube" ? prev.upload : "");
+      const kind = opts?.kind ?? (platform === "youtube" ? prev.kind : "");
       const seq = ++searchSeq;
-      dispatch({ type: "search/start", q: clean, sort, upload, kind });
+      dispatch({ type: "search/start", q: clean, sort, upload, kind, platform });
+      if (platform === "bili") {
+        const r = await api.ytBiliSearch(clean, 1, sort || undefined);
+        if (seq !== searchSeq) return;
+        if (r.ok) {
+          rememberFeed(r.value.items);
+          dispatch({ type: "search/ok", items: r.value.items, cursor: null, append: false, page: r.value.page || 1, hasMore: r.value.has_more });
+        } else dispatch({ type: "search/err", error: r.error, append: false });
+        return;
+      }
       const r = await api.ytSearchPage({
         q: clean,
         sort: sort || undefined,
@@ -1003,13 +1284,29 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         kind: kind || undefined,
       });
       if (seq !== searchSeq) return;
-      if (r.ok) dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: false });
-      else dispatch({ type: "search/err", error: r.error, append: false });
+      if (r.ok) {
+        rememberFeed(r.value.items);
+        dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: false });
+      } else dispatch({ type: "search/err", error: r.error, append: false });
     },
 
     searchMore: async () => {
       const s = get().search;
-      if (!s.q || !s.cursor || s.loading || s.loadingMore) return;
+      if (!s.q || s.loading || s.loadingMore) return;
+      if (s.platform === "douyin") return;
+      if (s.platform === "bili") {
+        if (!s.hasMore) return;
+        const seq = ++searchSeq;
+        dispatch({ type: "search/more" });
+        const r = await api.ytBiliSearch(s.q, s.page + 1, s.sort || undefined);
+        if (seq !== searchSeq) return;
+        if (r.ok) {
+          rememberFeed(r.value.items);
+          dispatch({ type: "search/ok", items: r.value.items, cursor: null, append: true, page: r.value.page || s.page + 1, hasMore: r.value.has_more });
+        } else dispatch({ type: "search/err", error: r.error, append: true });
+        return;
+      }
+      if (!s.cursor) return;
       const seq = ++searchSeq;
       dispatch({ type: "search/more" });
       const r = await api.ytSearchPage({
@@ -1020,14 +1317,17 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
         cursor: s.cursor,
       });
       if (seq !== searchSeq) return;
-      if (r.ok) dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: true });
-      else dispatch({ type: "search/err", error: r.error, append: true });
+      if (r.ok) {
+        rememberFeed(r.value.items);
+        dispatch({ type: "search/ok", items: r.value.items, cursor: r.value.cursor, append: true });
+      } else dispatch({ type: "search/err", error: r.error, append: true });
     },
 
     setSearchFilter: async (patch) => {
-      const next = { ...get().search, ...patch };
+      const cur = get().search;
+      const next = { ...cur, ...patch };
       dispatch({ type: "search/ui", patch });
-      if (next.q) await actions.runSearch(next.q, { sort: next.sort, upload: next.upload, kind: next.kind });
+      if (next.q) await actions.runSearch(next.q, { sort: next.sort, upload: next.upload, kind: next.kind, platform: next.platform });
     },
 
     openChannel: (cid, _name) => {

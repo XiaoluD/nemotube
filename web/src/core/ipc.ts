@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NemoTube · core/ipc.ts —— 51 条 yt_* 命令的唯一 TS 封装（IPC.md v1.6 §2）
+// NemoTube · core/ipc.ts —— 61 条 yt_* 命令的唯一 TS 封装（IPC.md v1.7 §2）
 //
 // 约定：
 //  • 命令名 / 入参键名一律照 IPC.md 原文（snake_case；后端 tauri command 用 rename_all="snake_case"）；
@@ -19,9 +19,15 @@ import type {
   AuthLoginStartResult,
   AuthPollResult,
   AuthStatus,
+  BiliFeedResult,
+  BiliPageResult,
+  BiliRankingResult,
   CommentSort,
   CommentsListResult,
   CommentsRepliesResult,
+  DyFeedResult,
+  DyHotResult,
+  DyRelatedResult,
   Empty,
   EnhanceResult,
   FavListResult,
@@ -42,6 +48,7 @@ import type {
   ProbeResult,
   QualityResult,
   RefreshSourceResult,
+  ResolveLinkResult,
   Result,
   SearchPageResult,
   SearchResult,
@@ -53,6 +60,7 @@ import type {
   SpeedResult,
   Source,
   SubtitleResult,
+  SuggestResult,
   SummarizeResult,
   WatchDetail,
 } from "./types";
@@ -383,6 +391,58 @@ export function ytHideVideo(vid: string, hide: boolean): Promise<Result<HideVide
 /** #51 yt_hide_channel { cid, name?, hide } → { channels }（本地屏蔽整个频道） */
 export function ytHideChannel(cid: string, hide: boolean, name?: string): Promise<Result<HideChannelResult>> {
   return call<HideChannelResult>("yt_hide_channel", { cid, name, hide });
+}
+
+// ───────────────────────── K · 哔哩哔哩 / 抖音（10 · v1.7） ─────────────────────────
+
+/** #52 yt_resolve_link { text } → { kind, id, url }（分享文案 / 短链 → 规范可播链接；B 站 av 号转 BV） */
+export function ytResolveLink(text: string): Promise<Result<ResolveLinkResult>> {
+  return call<ResolveLinkResult>("yt_resolve_link", { text });
+}
+
+/** #53 yt_bili_feed { fresh_idx? } → { items, next_fresh_idx }（B 站首页推荐；「换一批」递增 fresh_idx） */
+export function ytBiliFeed(fresh_idx?: number): Promise<Result<BiliFeedResult>> {
+  return call<BiliFeedResult>("yt_bili_feed", { fresh_idx });
+}
+
+/** #54 yt_bili_popular { page? } → { items, has_more, page }（B 站热门） */
+export function ytBiliPopular(page?: number): Promise<Result<BiliPageResult>> {
+  return call<BiliPageResult>("yt_bili_popular", { page });
+}
+
+/** #55 yt_bili_ranking { rid? } → { items }（B 站排行；rid=0 全站 / 1 动画 / 4 游戏 / 36 科技 …） */
+export function ytBiliRanking(rid?: number): Promise<Result<BiliRankingResult>> {
+  return call<BiliRankingResult>("yt_bili_ranking", { rid });
+}
+
+/** #56 yt_bili_search { keyword, page?, order? } → { items, has_more, page }（order ∈ ""/click/pubdate/dm/stow/totalrank/scores） */
+export function ytBiliSearch(keyword: string, page?: number, order?: string): Promise<Result<BiliPageResult>> {
+  return call<BiliPageResult>("yt_bili_search", { keyword, page, order });
+}
+
+/** #57 yt_bili_suggest { keyword } → { items }（B 站搜索建议） */
+export function ytBiliSuggest(keyword: string): Promise<Result<SuggestResult>> {
+  return call<SuggestResult>("yt_bili_suggest", { keyword });
+}
+
+/** #58 yt_dy_feed { refresh_index? } → { items, next_refresh_index }（抖音首页推荐流） */
+export function ytDyFeed(refresh_index?: number): Promise<Result<DyFeedResult>> {
+  return call<DyFeedResult>("yt_dy_feed", { refresh_index });
+}
+
+/** #59 yt_dy_related { aweme_id } → { items }（抖音相关推荐；aweme_id 可带 dy: 前缀） */
+export function ytDyRelated(aweme_id: string): Promise<Result<DyRelatedResult>> {
+  return call<DyRelatedResult>("yt_dy_related", { aweme_id });
+}
+
+/** #60 yt_dy_hot {} → { items }（抖音热榜） */
+export function ytDyHot(): Promise<Result<DyHotResult>> {
+  return call<DyHotResult>("yt_dy_hot");
+}
+
+/** #61 yt_dy_suggest { keyword } → { items }（抖音搜索建议；抖音搜索本身需登录，前端只展示建议） */
+export function ytDySuggest(keyword: string): Promise<Result<SuggestResult>> {
+  return call<SuggestResult>("yt_dy_suggest", { keyword });
 }
 
 /** 调试 / 测试用：把任意异常对象规整成 AppError。 */

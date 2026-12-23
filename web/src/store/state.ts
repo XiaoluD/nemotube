@@ -29,6 +29,7 @@ import type {
   AppIcon,
   SkipEvent,
   ChannelPageResult,
+  DyHotItem,
   FeedVideo,
   LibraryKind,
   SubsChannel,
@@ -130,6 +131,54 @@ export type ViewKind = "inbox" | "history" | "favorites" | "watchlater" | "chann
  *  观看页不在这里：它由 play.overlay 驱动（覆盖在内容页之上，返回即可回到原页面与滚动位置）。 */
 export type Page = "home" | "list" | "search" | "ytchannel";
 
+/** 内容来源（v1.7）：首页 / 搜索按来源分派；Dock「首页 / B站 / 抖音」三键各对一个来源。 */
+export type Platform = "youtube" | "bili" | "douyin";
+export const PLATFORMS: Platform[] = ["youtube", "bili", "douyin"];
+export const PLATFORM_LABEL: Record<Platform, string> = { youtube: "YouTube", bili: "B站", douyin: "抖音" };
+
+/** B 站首页栏目：推荐（换一批）/ 热门（分页）/ 排行（分区 rid）。 */
+export type BiliTab = "feed" | "popular" | "ranking";
+/** 抖音首页栏目：推荐流（换一批）/ 热榜。 */
+export type DyTab = "feed" | "hot";
+
+export interface BiliSlice {
+  tab: BiliTab;
+  items: FeedVideo[];
+  /** 下一次「换一批」要带的 fresh_idx（后端 next_fresh_idx 回填；初始 1） */
+  freshIdx: number;
+  /** 热门当前页（1 起） */
+  page: number;
+  hasMore: boolean;
+  /** 排行分区：0 全站 / 1 动画 / 4 游戏 / 36 知识 … */
+  rid: number;
+  loading: boolean;
+  loadingMore: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyBili(): BiliSlice {
+  return { tab: "feed", items: [], freshIdx: 1, page: 0, hasMore: false, rid: 0, loading: false, loadingMore: false, loaded: false, error: null };
+}
+
+export interface DySlice {
+  tab: DyTab;
+  items: FeedVideo[];
+  /** 下一次换一批要带的 refresh_index（后端 next_refresh_index 回填；初始 1） */
+  refreshIdx: number;
+  hot: DyHotItem[];
+  hotLoaded: boolean;
+  hotLoading: boolean;
+  hotError: AppError | null;
+  loading: boolean;
+  loaded: boolean;
+  error: AppError | null;
+}
+
+export function emptyDy(): DySlice {
+  return { tab: "feed", items: [], refreshIdx: 1, hot: [], hotLoaded: false, hotLoading: false, hotError: null, loading: false, loaded: false, error: null };
+}
+
 export interface HomeSlice {
   items: FeedVideo[];
   /** 下一页 token；空串 = 没有更多 */
@@ -180,16 +229,49 @@ export function emptyLib(kind: LibraryKind | "" = ""): LibSlice {
 }
 
 export interface SearchSlice {
+  /** 当前搜索来源（SearchPage 顶部分段切换；YouTube = 原逻辑） */
+  platform: Platform;
   q: string;
+  /** YouTube：relevance/views/date/rating；B 站：order（""/click/pubdate/dm/stow/totalrank/scores） */
   sort: string;
   upload: string;
   kind: string;
   items: FeedVideo[];
+  /** YouTube 下一页 token */
   cursor: string | null;
+  /** B 站当前页（1 起） */
+  page: number;
+  /** B 站是否还有下一页 */
+  hasMore: boolean;
+  /** 抖音：搜索建议词（匿名不开放关键词搜索） */
+  suggest: string[];
+  suggestLoading: boolean;
+  suggestErr: AppError | null;
   loading: boolean;
   loadingMore: boolean;
   error: AppError | null;
   searched: boolean;
+}
+
+export function emptySearch(platform: Platform = "youtube"): SearchSlice {
+  return {
+    platform,
+    q: "",
+    sort: "",
+    upload: "",
+    kind: "",
+    items: [],
+    cursor: null,
+    page: 0,
+    hasMore: false,
+    suggest: [],
+    suggestLoading: false,
+    suggestErr: null,
+    loading: false,
+    loadingMore: false,
+    error: null,
+    searched: false,
+  };
 }
 
 export interface ChannelSlice {
@@ -333,6 +415,8 @@ export interface UiState {
   railCollapsed: boolean;
   /** 当前内容页（首页 / 列表 / 搜索 / 频道） */
   page: Page;
+  /** 当前内容来源（首页 / 搜索共用）：Dock 首页 = youtube / B站 / 抖音 */
+  platform: Platform;
   /** 返回栈（一层）：从首页进搜索 / 频道页时记下来处 */
   backPage: Page | null;
   /** ⌘F / 打开搜索页：每次 +1 当信号用（顶栏搜索框 focus） */
@@ -410,6 +494,8 @@ export interface AppState {
   ytchannel: ChannelSlice;
   watch: WatchSlice;
   lib: LibSlice;
+  bili: BiliSlice;
+  dy: DySlice;
 }
 
 export function initialState(): AppState {
@@ -443,6 +529,7 @@ export function initialState(): AppState {
       railFocusTick: 0,
       railCollapsed: false,
       page: "home",
+      platform: "youtube",
       backPage: null,
       searchTick: 0,
     },
@@ -454,10 +541,12 @@ export function initialState(): AppState {
     nowTick: nowSec(),
     home: emptyHome(),
     subs: emptySubs(),
-    search: { q: "", sort: "", upload: "", kind: "", items: [], cursor: null, loading: false, loadingMore: false, error: null, searched: false },
+    search: emptySearch(),
     ytchannel: { cid: "", data: null, items: [], cursor: null, loading: false, loadingMore: false, error: null, subscribed: false },
     watch: { vid: null, detail: null, loading: false, error: null, descOpen: false, speed: 1, quality: 0, liked: false, subscribed: false, addedWL: false },
     lib: emptyLib(),
+    bili: emptyBili(),
+    dy: emptyDy(),
   };
 }
 
@@ -521,11 +610,28 @@ export type Msg =
   | { type: "subs/start"; params: string; channelId: string; append: boolean }
   | { type: "subs/ok"; items: FeedVideo[]; cursor: string; channels: SubsChannel[]; append: boolean }
   | { type: "subs/err"; error: AppError; append: boolean }
-  | { type: "search/start"; q: string; sort: string; upload: string; kind: string }
+  | { type: "platform"; platform: Platform }
+  | { type: "search/start"; q: string; sort: string; upload: string; kind: string; platform?: Platform }
+  | { type: "search/platform"; platform: Platform; q?: string; searched?: boolean }
   | { type: "search/more" }
-  | { type: "search/ok"; items: FeedVideo[]; cursor: string | null; append: boolean }
+  | { type: "search/ok"; items: FeedVideo[]; cursor: string | null; append: boolean; page?: number; hasMore?: boolean }
   | { type: "search/err"; error: AppError; append: boolean }
   | { type: "search/ui"; patch: Partial<Pick<SearchSlice, "sort" | "upload" | "kind">> }
+  | { type: "search/suggest/start"; q: string }
+  | { type: "search/suggest/ok"; q: string; items: string[] }
+  | { type: "search/suggest/err"; q: string; error: AppError }
+  | { type: "bili/tab"; tab: BiliTab; rid?: number }
+  | { type: "bili/start"; append: boolean }
+  | { type: "bili/ok"; items: FeedVideo[]; append: boolean; freshIdx?: number; page?: number; hasMore?: boolean }
+  | { type: "bili/err"; error: AppError; append: boolean }
+  | { type: "dy/tab"; tab: DyTab }
+  | { type: "dy/start"; append: boolean }
+  | { type: "dy/ok"; items: FeedVideo[]; append: boolean; refreshIdx?: number }
+  | { type: "dy/err"; error: AppError; append: boolean }
+  | { type: "dy/hot/start" }
+  | { type: "dy/hot/ok"; items: DyHotItem[] }
+  | { type: "dy/hot/err"; error: AppError }
+  | { type: "watch/related"; vid: string; items: FeedVideo[] }
   | { type: "channel/start"; cid: string; append: boolean }
   | { type: "channel/ok"; data: ChannelPageResult | null; items: FeedVideo[]; cursor: string | null; append: boolean }
   | { type: "channel/err"; error: AppError; append: boolean }
@@ -903,17 +1009,26 @@ export function reducer(state: AppState, msg: Msg): AppState {
         subs: { ...state.subs, loading: false, loadingMore: false, loaded: true, error: msg.error },
       };
 
+    case "platform":
+      return { ...state, ui: { ...state.ui, platform: msg.platform } };
+
     case "search/start":
       return {
         ...state,
         search: {
           ...state.search,
+          platform: msg.platform ?? state.search.platform,
           q: msg.q,
           sort: msg.sort,
           upload: msg.upload,
           kind: msg.kind,
           items: [],
           cursor: null,
+          page: 0,
+          hasMore: false,
+          suggest: [],
+          suggestLoading: false,
+          suggestErr: null,
           loading: true,
           loadingMore: false,
           error: null,
@@ -921,13 +1036,33 @@ export function reducer(state: AppState, msg: Msg): AppState {
         },
       };
 
+    case "search/platform": {
+      // 切来源：清空结果 / 建议，只保留（或显式传入的）关键词
+      const next = emptySearch(msg.platform);
+      next.q = msg.q ?? "";
+      next.searched = !!msg.searched;
+      return { ...state, search: next };
+    }
+
     case "search/more":
       return { ...state, search: { ...state.search, loadingMore: true, error: null } };
 
     case "search/ok": {
       const s = state.search;
       const items = msg.append ? mergeFeed(s.items, msg.items) : msg.items;
-      return { ...state, search: { ...s, items, cursor: msg.cursor, loading: false, loadingMore: false, error: null } };
+      return {
+        ...state,
+        search: {
+          ...s,
+          items,
+          cursor: msg.cursor,
+          page: msg.page ?? s.page,
+          hasMore: msg.hasMore ?? s.hasMore,
+          loading: false,
+          loadingMore: false,
+          error: null,
+        },
+      };
     }
 
     case "search/err":
@@ -935,6 +1070,96 @@ export function reducer(state: AppState, msg: Msg): AppState {
 
     case "search/ui":
       return { ...state, search: { ...state.search, ...msg.patch } };
+
+    case "search/suggest/start":
+      return { ...state, search: { ...state.search, suggestLoading: true, suggestErr: null } };
+
+    case "search/suggest/ok":
+      if (msg.q !== state.search.q) return state; // 旧关键词的迟到响应
+      return { ...state, search: { ...state.search, suggest: msg.items, suggestLoading: false, suggestErr: null } };
+
+    case "search/suggest/err":
+      if (msg.q !== state.search.q) return state;
+      return { ...state, search: { ...state.search, suggest: [], suggestLoading: false, suggestErr: msg.error } };
+
+    case "bili/tab": {
+      const b = state.bili;
+      return {
+        ...state,
+        bili: {
+          ...emptyBili(),
+          tab: msg.tab,
+          rid: msg.rid ?? b.rid,
+          freshIdx: b.freshIdx,
+        },
+      };
+    }
+
+    case "bili/start":
+      return {
+        ...state,
+        bili: { ...state.bili, loading: !msg.append, loadingMore: msg.append, error: null },
+      };
+
+    case "bili/ok": {
+      const b = state.bili;
+      return {
+        ...state,
+        bili: {
+          ...b,
+          items: msg.append ? mergeFeed(b.items, msg.items) : msg.items,
+          freshIdx: msg.freshIdx ?? b.freshIdx,
+          page: msg.page ?? b.page,
+          hasMore: msg.hasMore ?? b.hasMore,
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: null,
+        },
+      };
+    }
+
+    case "bili/err":
+      return {
+        ...state,
+        bili: { ...state.bili, loading: false, loadingMore: false, loaded: true, error: msg.error },
+      };
+
+    case "dy/tab":
+      return { ...state, dy: { ...state.dy, tab: msg.tab, error: null } };
+
+    case "dy/start":
+      return { ...state, dy: { ...state.dy, loading: !msg.append, error: null } };
+
+    case "dy/ok": {
+      const d = state.dy;
+      return {
+        ...state,
+        dy: {
+          ...d,
+          items: msg.append ? mergeFeed(d.items, msg.items) : msg.items,
+          refreshIdx: msg.refreshIdx ?? d.refreshIdx,
+          loading: false,
+          loaded: true,
+          error: null,
+        },
+      };
+    }
+
+    case "dy/err":
+      return { ...state, dy: { ...state.dy, loading: false, loaded: true, error: msg.error } };
+
+    case "dy/hot/start":
+      return { ...state, dy: { ...state.dy, hotLoading: true, hotError: null } };
+
+    case "dy/hot/ok":
+      return {
+        ...state,
+        dy: { ...state.dy, hot: msg.items, hotLoaded: true, hotLoading: false, hotError: null },
+      };
+
+    case "dy/hot/err":
+      return { ...state, dy: { ...state.dy, hotLoading: false, hotError: msg.error } };
 
     case "channel/start": {
       const c = state.ytchannel;
@@ -1004,6 +1229,16 @@ export function reducer(state: AppState, msg: Msg): AppState {
 
     case "watch/ui":
       return { ...state, watch: { ...state.watch, ...msg.patch } };
+
+    case "watch/related": {
+      const w = state.watch;
+      if (!w.detail || w.detail.vid !== msg.vid) return state;
+      const rel = msg.items.filter((x) => x.vid !== msg.vid);
+      return {
+        ...state,
+        watch: { ...w, detail: { ...w.detail, related: mergeFeed(w.detail.related, rel) } },
+      };
+    }
 
     case "channel/sub":
       if (state.ytchannel.subscribed === msg.subscribed) return state;
