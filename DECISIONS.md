@@ -767,3 +767,12 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - 二维码编码器为纯 Rust 自实现（版本 1–10、EC-M、单块/多块交错）；B站返回的 URL 长度落在该范围（实测待真网确认，超版本 10 会报错而非降级）；`qr.rs::to_svg / encode_svg` 未用（后端以 `cells` 出参），留待清理。
 - B站 历史 `findings`：`cursor {max, view_at}` 由后端直接透传；B站 收藏夹 `media_id` / UP 主 `mid` 在前端以字符串存 slice、调用时 `Number()` 转回；抖音 关注行不可点（无空间页）。
 - 后续期：P2 清单 → 内容（频道页 / 窗口式观看页联动）、P3 首页与操作（播放全部 / 自动连播 / 随机 / 拖动排序 / 换一批 / 视图切换 / 抖音竖封行）、登录后其余能力、P5 深色；旧壳 `HeadBar.tsx` / `SideDock.tsx` 仍留未引用。
+
+### §27.1 热修：B站 扫码二维码 2 秒后被收起（2026-12-23 16:2x，commit 511c7e2）
+
+- **现象**（Sean 实测）：设置 › 账号 › B站「扫码登录 B 站」后二维码面板出现，约 2 秒后缩回按钮。
+- **根因**：`domain/bili.rs::raw_get_i` 解析 `curl -i` 状态行时写成 `strip_prefix("HTTP/")` 后取**第一段**，`HTTP/2 200` 取到版本号 `2`（`HTTP/1.1 200` 取到 `1.1` 解析失败得 0）→ `status` 永远不在 200..300 → 每轮 `yt_bili_qr_poll` 返回 `NETWORK: bilibili passport HTTP 2`；前端首个 poll（2s 后）`!r.ok` 分支 `setQr(null)` 把面板收起。`raw_get_i` 只被 `qr_poll` 使用，故只影响扫码轮询（生成走 `ytapi::curl_json` 正常）。
+- **修复**：新增纯函数 `parse_status_line(head)`（从后往前找最后一个 `HTTP/` 状态行，取**第二段**为状态码）+ 单测 `status_line_handles_http11_http2_and_proxy_connect`（HTTP/1.1、代理 CONNECT + HTTP/2、412、垃圾输入）；前端 `SettingsAdvanced.tsx` 轮询 `!r.ok` 改为「保留二维码面板 + 显示错误 + 2 秒后自动重试」，成功即清错（网络抖动不再杀二维码）。
+- **真网验证**：新增 `#[ignore]` 冒烟 `live_bili_qr_generate_then_poll_waiting`（`YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_bili_qr -- --ignored --nocapture`）→ **通过**：真实生成 `size=45`（v7）矩阵，首轮 poll 返回 `state="waiting"`；另用 macOS Vision `VNDetectBarcodesRequest` 解码自编码器渲染的 PNG，payload 与 B站 返回的扫码 URL **逐字符一致**（二维码本身可扫）。
+- **验证**：`verify.sh` 全绿（Rust 159 passed / 5 ignored、web 28 pass、tsc 0、契约 81/81）；重打包 70M 冒烟 `OK: mpv kernel ready`；重启 PID 29495。
+- **仍待手测**：手机 B站 App 实扫 → 手机确认 → 账号卡；抖音内置窗真网登录。
