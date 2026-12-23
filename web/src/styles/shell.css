@@ -30,11 +30,16 @@
   background: transparent;
 }
 
-/* 观看覆盖态：左轨保留，第二栏清单与右栏小助手让位 → 观看页铺满轨右全部宽度（窗口式观看页保留现版式） */
-.app.shell4.w-on .lcol,
+/* 观看覆盖态：左轨与第二栏清单保留，右栏小助手让位 → 观看页只铺满中栏（不遮盖第二栏） */
 .app.shell4.w-on .rbar,
 .app.shell4.w-on .rstrip {
   display: none;
+}
+
+/* 原生壳透明洞（§28）：四栏壳根节点自带纸色底，透明洞打开（html.native + body.po-on）时必须让掉，
+   否则视频区域透出的仍是 .app.shell4 的 --color-bg（现象：有声音没画面） */
+html.native body.po-on .app.shell4 {
+  background: transparent;
 }
 
 /* 全屏（观看页 + 窗口全屏）：藏壳层（左轨 / 中栏头 / 清单 / 小助手） */

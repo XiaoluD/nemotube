@@ -232,6 +232,7 @@ fn play_external(
         logline!("[yt] err code={} detail=libmpv unavailable", codes::MPV_UNAVAILABLE);
         return Err(AppError::with_detail(codes::MPV_UNAVAILABLE, "libmpv unavailable"));
     };
+    let t_resolve = std::time::Instant::now();
     let (stream_url, referer, ua, title): (String, String, &'static str, Option<String>) =
         if bili::is_bili_vid(vid) {
             let bvid = bili::bvid_of(vid)
@@ -282,11 +283,12 @@ fn play_external(
         sess.max_height = max_height;
     }
     logline!(
-        "[mpv] loadfile stream://external vid={} engine=stream ytdlp=0 start_at={:?} proxy={} max_height={} epoch={}",
+        "[mpv] loadfile stream://external vid={} engine=stream ytdlp=0 start_at={:?} proxy={} max_height={} resolve_ms={} epoch={}",
         vid,
         start_at,
         proxy_set,
         max_height,
+        t_resolve.elapsed().as_millis(),
         epoch
     );
     let mut resolving = json!({ "phase": "resolving", "vid": vid });

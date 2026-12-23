@@ -610,6 +610,40 @@ test("reducer · plist：start 清旧列表 / append 合并去重；folderName �
   assert.equal(s.plist.error.code, "NETWORK");
 });
 
+test("reducer · plist 关注列表翻页：channels 按 id 追加去重（第二页不能顶掉第一页）+ total 保留", () => {
+  let s = initialState();
+  s = reducer(s, { type: "plist/start", key: "dy_following", append: false });
+  s = reducer(s, {
+    type: "plist/ok",
+    append: false,
+    channels: [{ id: "u1", name: "甲", sign: "" }, { id: "u2", name: "乙", sign: "" }],
+    cursor: 20,
+    total: 882,
+    hasMore: true,
+  });
+  assert.equal(s.plist.channels.length, 2);
+  assert.equal(s.plist.total, 882);
+  // 第二页（含一个与第一页重复的 id）→ 合并去重，不是替换
+  s = reducer(s, { type: "plist/start", key: "dy_following", append: true });
+  s = reducer(s, {
+    type: "plist/ok",
+    append: true,
+    channels: [{ id: "u2", name: "乙", sign: "" }, { id: "u3", name: "丙", sign: "" }],
+    cursor: 40,
+    total: 882,
+    hasMore: false,
+  });
+  assert.deepEqual(s.plist.channels.map((c) => c.id), ["u1", "u2", "u3"]);
+  assert.equal(s.plist.total, 882);
+  assert.equal(s.plist.cursor, 40);
+  assert.equal(s.plist.hasMore, false);
+  // 刷新（非 append）→ 清空重建
+  s = reducer(s, { type: "plist/start", key: "bili_followings", append: false });
+  s = reducer(s, { type: "plist/ok", append: false, channels: [{ id: "m1", name: "UP", sign: "" }], page: 1, total: 514, hasMore: true });
+  assert.deepEqual(s.plist.channels.map((c) => c.id), ["m1"]);
+  assert.equal(s.plist.total, 514);
+});
+
 test("mock · B 站账号：扫码三步（waiting → scanned → confirmed）→ 云列表 → 登出回 AUTH_REQUIRED", async () => {
   await call("yt_bili_logout");
   assert.equal((await call("yt_bili_auth_status")).value.logged_in, false);
@@ -636,8 +670,13 @@ test("mock · B 站账号：扫码三步（waiting → scanned → confirmed）�
   // 登录后云列表
   const fw = await call("yt_bili_followings", { pn: 1 });
   assert.equal(fw.ok, true);
-  assert.ok(fw.value.items.length > 0);
-  assert.equal(fw.value.has_more, false);
+  assert.equal(fw.value.items.length, 18);
+  assert.equal(fw.value.total, 30);
+  assert.equal(fw.value.has_more, true);
+  const fw2 = await call("yt_bili_followings", { pn: 2 });
+  assert.equal(fw2.value.items.length, 12);
+  assert.equal(fw2.value.has_more, false);
+  assert.notEqual(fw2.value.items[0].id, fw.value.items[0].id);
   const folders = await call("yt_bili_fav_folders");
   assert.ok(folders.value.items.length >= 3);
   const fid = Number(folders.value.items[0].id);
@@ -698,8 +737,14 @@ test("mock · 抖音账号：内置登录窗轮询 → confirmed → 云列表 �
   assert.equal((await call("yt_dy_auth_status")).value.logged_in, true);
   const fol = await call("yt_dy_following", { offset: 0 });
   assert.equal(fol.ok, true);
-  assert.ok(fol.value.items.length > 0);
-  assert.equal(fol.value.has_more, false);
+  assert.equal(fol.value.items.length, 8);
+  assert.equal(fol.value.total, 12);
+  assert.equal(fol.value.has_more, true);
+  assert.equal(fol.value.offset, 8);
+  const fol2 = await call("yt_dy_following", { offset: fol.value.offset });
+  assert.equal(fol2.value.items.length, 4);
+  assert.equal(fol2.value.has_more, false);
+  assert.notEqual(fol2.value.items[0].id, fol.value.items[0].id);
 
   const col1 = await call("yt_dy_collections", { cursor: 0 });
   assert.equal(col1.value.items.length, 10);

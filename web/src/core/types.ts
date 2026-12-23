@@ -738,6 +738,8 @@ export interface DyFollowingResult {
   items: DyFollowingItem[];
   has_more: boolean;
   offset: number;
+  /** 账号侧关注总数（接口 total；缺省 0 = 未知） */
+  total?: number;
 }
 
 /** yt_dy_collections / yt_dy_history 共用出参 */

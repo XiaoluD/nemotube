@@ -1048,13 +1048,20 @@ const BILI_FOLLOW_NAMES = [
 ];
 
 function biliFollowingsMock(page: number): BiliFollowingsResult {
-  const items = BILI_FOLLOW_NAMES.map((name, i) => ({
-    id: String(472100000 + i * 137),
-    name,
-    face: "",
-    sign: i % 3 === 0 ? "B 站 UP 主 · 每周更新" : "这个人很懒，什么都没写",
-  }));
-  return { items, total: items.length, has_more: false, page };
+  // 与真接口同形：每页 18 条、共 30 条（第 2 页 12 条）→ has_more 翻页
+  const all = Array.from({ length: 30 }, (_, i) => {
+    const base = BILI_FOLLOW_NAMES[i % BILI_FOLLOW_NAMES.length] ?? `UP 主 ${i + 1}`;
+    const name = i >= BILI_FOLLOW_NAMES.length ? `${base} ${i + 1}` : base;
+    return {
+      id: String(472100000 + i * 137),
+      name,
+      face: "",
+      sign: i % 3 === 0 ? "B 站 UP 主 · 每周更新" : "这个人很懒，什么都没写",
+    };
+  });
+  const p = Math.max(1, Math.floor(page));
+  const items = all.slice((p - 1) * 18, p * 18);
+  return { items, total: all.length, has_more: p * 18 < all.length, page: p };
 }
 
 function biliFavFoldersMock(): BiliFavFoldersResult {
@@ -1111,15 +1118,23 @@ function biliUserVideosMock(mid: number, page: number): BiliVideoPageResult {
 }
 
 function dyFollowingMock(offset: number): DyFollowingResult {
-  const items = DY_AUTHORS.map((name, i) => ({
-    id: `MS4wLjABAAAAmock${i}secuid`,
-    name,
-    face: "",
-    sign: i % 2 === 0 ? "分享日常生活" : "记录每一天",
-    handle: `dy_${(hash32(name) % 900000) + 100000}`,
-    fans: 1200 + (hash32(`f:${name}`) % 80000),
-  }));
-  return { items, has_more: false, offset: offset + items.length };
+  // 与真接口同形：offset 偏移分页、每页 8 条、共 12 条 → has_more 翻页、带 total
+  const all = Array.from({ length: 12 }, (_, i) => {
+    const base = DY_AUTHORS[i % DY_AUTHORS.length] ?? `抖音用户 ${i + 1}`;
+    const name = i >= DY_AUTHORS.length ? `${base} ${i + 1}` : base;
+    return {
+      id: `MS4wLjABAAAAmock${i}secuid`,
+      name,
+      face: "",
+      sign: i % 2 === 0 ? "分享日常生活" : "记录每一天",
+      handle: `dy_${(hash32(name) % 900000) + 100000}`,
+      fans: 1200 + (hash32(`f:${name}`) % 80000),
+    };
+  });
+  const off = Math.max(0, Math.floor(offset));
+  const items = all.slice(off, off + 8);
+  const next = off + items.length;
+  return { items, has_more: next < all.length, offset: next < all.length ? next : 0, total: all.length };
 }
 
 function dyCollectionsMock(cursor: number): DyFeedPageResult {

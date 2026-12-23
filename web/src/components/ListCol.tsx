@@ -475,14 +475,20 @@ export function ListCol({ width, onResizeStart, onReset, onResizeBy, min, max }:
         );
       } else {
         title = "订阅";
-        count = chans.length > 0 ? `${chans.length} 个关注` : "";
+        count =
+          plist.channels.length > 0
+            ? `${plist.channels.length}${plist.total > 0 ? ` / 共 ${plist.total}` : ""} 个关注`
+            : "";
         searchPh = "搜索关注";
         headBtns = (
           <button type="button" className="lh-btn" aria-label="刷新关注列表" title="刷新关注列表" onClick={() => void actions.platListEnsure("subs", true)}>
             <Icon name="refresh" size={16} />
           </button>
         );
-        foot = `${plist.channels.length} 个关注`;
+        foot =
+          plist.total > 0
+            ? `已加载 ${plist.channels.length} / 共 ${plist.total} 个关注`
+            : `${plist.channels.length} 个关注`;
         footRight = platform === "bili" ? "B 站账号同步 · 点 UP 主看投稿" : "抖音账号同步";
         body =
           plist.loading && plist.channels.length === 0 ? (

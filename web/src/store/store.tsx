@@ -859,6 +859,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
           append,
           channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign })),
           page: r.value.page,
+          total: r.value.total,
           hasMore: r.value.has_more,
         });
         return;
@@ -912,6 +913,7 @@ function createStore(dispatch: (msg: Msg) => void, stateRef: { current: AppState
           append,
           channels: r.value.items.map((x) => ({ id: x.id, name: x.name, sign: x.sign, handle: x.handle, fans: x.fans })),
           cursor: r.value.offset,
+          total: r.value.total ?? 0,
           hasMore: r.value.has_more,
         });
         return;

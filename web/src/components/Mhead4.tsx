@@ -16,7 +16,7 @@ const SUG_DEBOUNCE_MS = 220;
 
 export function Mhead4() {
   const { state, actions } = useStore();
-  const { ui, play, view, auth, ytchannel, searches, knownSources, catalog, playlistTotals } = state;
+  const { ui, play, view, auth, ytchannel, searches, knownSources, catalog, playlistTotals, platAuth } = state;
   // 搜索状态按平台各自独立（state.searches[youtube|bili|douyin]），中栏头只读当前平台那一份
   const search = searches[ui.platform];
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -138,13 +138,12 @@ export function Mhead4() {
     inputRef.current?.blur();
   };
 
+  // 账号胶囊：三平台各读各的登录态（YouTube = auth；B站 / 抖音 = platAuth，与 Rail4 / ListCol 同源）
   const ytOn = ui.platform === "youtube";
-  const logged = ytOn && auth.logged_in && !!auth.account;
-  const acctTip = ytOn
-    ? logged && auth.account
-      ? `YouTube 账号：${auth.account.name}`
-      : "登录 YouTube 账号"
-    : `${pLabel} · 匿名浏览（登录能力 P4 接入）`;
+  const platAuthCur = ui.platform === "bili" ? platAuth.bili : ui.platform === "douyin" ? platAuth.dy : null;
+  const logged = ytOn ? auth.logged_in && !!auth.account : !!platAuthCur?.logged_in && !!platAuthCur.account;
+  const acctName = ytOn ? (auth.account?.name ?? "") : (platAuthCur?.account?.name ?? "");
+  const acctTip = logged ? `${pLabel} 账号：${acctName}` : `登录 ${pLabel} 账号`;
 
   return (
     <header className="mhead4">
@@ -241,17 +240,17 @@ export function Mhead4() {
           title={acctTip}
           aria-label={acctTip}
         >
-          {logged && auth.account ? (
+          {logged && acctName ? (
             <>
-              <Avatar name={auth.account.name} size="xs" />
-              <span className="tb2-uname">{auth.account.name}</span>
+              <Avatar name={acctName} size="xs" />
+              <span className="tb2-uname">{acctName}</span>
             </>
           ) : (
             <>
               <span className="av av-xs a1" aria-hidden="true">
                 <Icon name="user" size={14} />
               </span>
-              <span className="tb2-uname">{ytOn ? "未登录" : `${pLabel} 匿名`}</span>
+              <span className="tb2-uname">未登录</span>
             </>
           )}
         </button>

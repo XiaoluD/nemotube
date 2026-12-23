@@ -289,6 +289,8 @@ export interface PlatListSlice {
   max: number;
   viewAt: number;
   cursor: number;
+  /** 账号侧总数（B 站 / 抖音 关注列表接口给的 total；0 = 未知） */
+  total: number;
   hasMore: boolean;
   loading: boolean;
   loadingMore: boolean;
@@ -310,6 +312,7 @@ export function emptyPlatList(): PlatListSlice {
     max: 0,
     viewAt: 0,
     cursor: 0,
+    total: 0,
     hasMore: false,
     loading: false,
     loadingMore: false,
@@ -817,6 +820,7 @@ export type Msg =
       max?: number;
       viewAt?: number;
       cursor?: number;
+      total?: number;
       hasMore: boolean;
     }
   | { type: "plist/err"; error: AppError; append: boolean }
@@ -1499,12 +1503,24 @@ export function reducer(state: AppState, msg: Msg): AppState {
         plist: {
           ...l,
           items: msg.append ? mergeFeed(l.items, msg.items ?? []) : (msg.items ?? l.items),
-          channels: msg.channels !== undefined ? msg.channels : msg.append ? l.channels : [],
+          // 关注列表翻页：追加频道时按 id 合并去重（不能替换 —— 否则第二页会把第一页顶掉，列表永远只有一页）
+          channels:
+            msg.channels !== undefined
+              ? msg.append
+                ? [
+                    ...l.channels,
+                    ...msg.channels.filter((c) => !l.channels.some((x) => x.id === c.id)),
+                  ]
+                : msg.channels
+              : msg.append
+                ? l.channels
+                : [],
           folders: msg.folders !== undefined ? msg.folders : l.folders,
           page: msg.page ?? l.page,
           max: msg.max ?? l.max,
           viewAt: msg.viewAt ?? l.viewAt,
           cursor: msg.cursor ?? l.cursor,
+          total: msg.total ?? (msg.append ? l.total : 0),
           hasMore: msg.hasMore,
           loading: false,
           loadingMore: false,

@@ -152,8 +152,16 @@ fn as_i64_any(v: Option<&Value>) -> i64 {
     match v {
         Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0),
         Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        // 抖音多个列表接口的 has_more 是 JSON Bool（following / watchlater / history 实测为 true/false），
+        // 不认 Bool 会把「还有下一页」判成 0 → 前端只拿到第一页（关注永远 20 条）
+        Some(Value::Bool(b)) => i64::from(*b),
         _ => 0,
     }
+}
+
+/// 列表响应的 `has_more`（Number 1/0、String "1"、Bool true/false 都认）。
+fn more_flag(v: &Value) -> bool {
+    as_i64_any(v.get("has_more")) != 0
 }
 
 fn str_or_num(v: Option<&Value>) -> String {
@@ -330,8 +338,9 @@ fn ttwid_cookie(core: &dyn NetEnv, proxy: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// 请求上下文：账户 cookie（`douyin-cookies.json`）优先；缺 ttwid 时补访客 ttwid；
-/// `verifyFp` 取 cookie `s_v_web_id`（没有则随机）；`msToken` 取 cookie（没有则随机）。
-fn dy_ctx(core: &dyn NetEnv, proxy: &str) -> (String, String, String) {
+/// `verifyFp` 取 cookie `s_v_web_id`（没有则随机）；`msToken` 取 cookie（没有则随机）；
+/// `uifid` 取 cookie `UIFID` / `UIFID_TEMP`（Argus 网关请求头用，空 = 匿名访客）。
+fn dy_ctx(core: &dyn NetEnv, proxy: &str) -> (String, String, String, String) {
     let mut pairs: Vec<(String, String)> = Vec::new();
     if let Some(v) = plat_auth::load(core, plat_auth::DY_FILE) {
         for (k, val) in plat_auth::cookies_of(&v) {
@@ -361,7 +370,11 @@ fn dy_ctx(core: &dyn NetEnv, proxy: &str) -> (String, String, String) {
         let m = pick(&pairs, "msToken");
         if m.is_empty() { gen_ms_token() } else { m }
     };
-    (plat_auth::join_pairs(&pairs), fp, ms)
+    let uifid = {
+        let u = pick(&pairs, "UIFID");
+        if u.is_empty() { pick(&pairs, "UIFID_TEMP") } else { u }
+    };
+    (plat_auth::join_pairs(&pairs), fp, ms, uifid)
 }
 
 /// 响应收尾：HTTP 200 / 非空 / JSON / `status_code == 0`（2483 → 需登录；8 → 未登录 → AUTH_REQUIRED）。
@@ -393,19 +406,35 @@ fn dy_finish(r: crate::domain::ytapi::HttpResp) -> Result<Value, AppError> {
     Ok(v)
 }
 
-fn dy_get(core: &dyn NetEnv, path: &str, extra: &str) -> Result<Value, AppError> {
-    let proxy = core.net_proxy();
-    let (cookie, fp, ms) = dy_ctx(core, &proxy);
-    let q = build_query(extra, &fp, &ms);
-    let url = build_signed_url(path, &q);
-    let mut headers: Vec<(&str, String)> = vec![
+/// 抖音 Argus 风控网关（2026 起）：`aweme/listcollection` 等接口要求请求头
+/// `x-tt-argus: 1` + `uifid`（cookie 里的 `UIFID` / `UIFID_TEMP`，实测登录后都下发）；
+/// 缺了就是 403「Blocked by ArgusSecurityPlugin Uifid Not Found」/「Signature Not Found」。
+/// 只有拿到 uifid 时才加（匿名访客没有，行为与之前一致）。
+fn argus_headers(has_body: bool) -> Vec<(&'static str, String)> {
+    let mut h: Vec<(&'static str, String)> = vec![
         ("User-Agent", UA.to_string()),
         ("Accept", "application/json, text/plain, */*".to_string()),
         ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
         ("Referer", REFER.to_string()),
     ];
+    if has_body {
+        h.push(("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8".to_string()));
+    }
+    h
+}
+
+fn dy_get(core: &dyn NetEnv, path: &str, extra: &str) -> Result<Value, AppError> {
+    let proxy = core.net_proxy();
+    let (cookie, fp, ms, uifid) = dy_ctx(core, &proxy);
+    let q = build_query(extra, &fp, &ms);
+    let url = build_signed_url(path, &q);
+    let mut headers = argus_headers(false);
     if !cookie.is_empty() {
         headers.push(("Cookie", cookie));
+    }
+    if !uifid.is_empty() {
+        headers.push(("x-tt-argus", "1".to_string()));
+        headers.push(("uifid", uifid));
     }
     let r = curl_json("GET", &url, &headers, None, &proxy, TIMEOUT)?;
     dy_finish(r)
@@ -414,19 +443,17 @@ fn dy_get(core: &dyn NetEnv, path: &str, extra: &str) -> Result<Value, AppError>
 /// 签名 POST（`a_bogus` 同时签 query 与 body；收藏列表 `aweme/listcollection` 用）。
 fn dy_post(core: &dyn NetEnv, path: &str, extra: &str, body: &str) -> Result<Value, AppError> {
     let proxy = core.net_proxy();
-    let (cookie, fp, ms) = dy_ctx(core, &proxy);
+    let (cookie, fp, ms, uifid) = dy_ctx(core, &proxy);
     let q = build_query(extra, &fp, &ms);
     let a_bogus = abogus::sign(&q, body, UA, abogus::DEFAULT_BROWSER_INFO);
     let url = format!("{BASE}{path}?{q}&a_bogus={}", wbi::escape(&a_bogus));
-    let mut headers: Vec<(&str, String)> = vec![
-        ("User-Agent", UA.to_string()),
-        ("Accept", "application/json, text/plain, */*".to_string()),
-        ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
-        ("Referer", REFER.to_string()),
-        ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8".to_string()),
-    ];
+    let mut headers = argus_headers(true);
     if !cookie.is_empty() {
         headers.push(("Cookie", cookie));
+    }
+    if !uifid.is_empty() {
+        headers.push(("x-tt-argus", "1".to_string()));
+        headers.push(("uifid", uifid));
     }
     let r = curl_json("POST", &url, &headers, Some(body), &proxy, TIMEOUT)?;
     dy_finish(r)
@@ -1241,7 +1268,8 @@ fn items_of(core: &dyn NetEnv, v: &Value, key: &str, with_progress: bool) -> Vec
         .collect()
 }
 
-/// `yt_dy_following{offset?}` → `{items:[{id,name,face,sign,handle,fans}], has_more, offset}`
+/// `yt_dy_following{offset?}` → `{items:[{id,name,face,sign,handle,fans}], has_more, offset, total}`
+/// 实测：`offset` 是偏移（0/20/40…有效），`has_more` 为 Bool，`total` = 关注总数。
 pub fn following(core: &dyn NetEnv, offset: i64) -> Result<Value, AppError> {
     let acc = require_account(core)?;
     let sec = acc.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -1255,6 +1283,7 @@ pub fn following(core: &dyn NetEnv, offset: i64) -> Result<Value, AppError> {
     );
     let v = dy_get(core, "/aweme/v1/web/user/following/list/", &extra)?;
     let mut items: Vec<Value> = Vec::new();
+    let raw_len = v.get("followings").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
     if let Some(list) = v.get("followings").and_then(Value::as_array) {
         for u in list {
             let a = account_from_user(u);
@@ -1267,29 +1296,36 @@ pub fn following(core: &dyn NetEnv, offset: i64) -> Result<Value, AppError> {
             }));
         }
     }
-    let has_more = v.get("has_more").map(|x| as_i64_any(Some(x)) != 0).unwrap_or(false) && !items.is_empty();
-    Ok(json!({ "items": items, "has_more": has_more, "offset": off + items.len() as i64 }))
+    let has_more = more_flag(&v) && raw_len > 0;
+    // 下一页偏移按接口实际返回的条数（原始数组长度）推进，不能按过滤后的 items.len()
+    let next = off + raw_len as i64;
+    let total = as_i64_any(v.get("total")).max(0);
+    Ok(json!({ "items": items, "has_more": has_more, "offset": if has_more { next } else { 0 }, "total": total }))
 }
 
 /// `yt_dy_collections{cursor?}` → `{items, has_more, cursor}`（收藏；POST `aweme/listcollection`）
+/// 实测：body `count=20&cursor=0`，响应 `cursor` 是时间游标（大数，不是偏移）→ 下一页必须原样回传。
 pub fn collections(core: &dyn NetEnv, cursor: i64) -> Result<Value, AppError> {
     let c = cursor.max(0);
-    let body = format!("count=10&cursor={c}");
+    let body = format!("count=20&cursor={c}");
     let v = dy_post(core, "/aweme/v1/web/aweme/listcollection/", "publish_video_strategy_type=2", &body)?;
     let items = items_of(core, &v, "aweme_list", false);
     let next = as_i64_any(v.get("cursor"));
-    let more = as_i64_any(v.get("has_more")) != 0 && !items.is_empty() && next != c;
+    let more = more_flag(&v) && !items.is_empty() && next != c;
     Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 } }))
 }
 
 /// `yt_dy_watchlater{offset?}` → `{items, has_more, offset}`（稍后看）
+/// 实测：列表键是 `items`（不是 `aweme_list`）；响应 `offset` 是时间游标 → 下一页原样回传。
 pub fn watch_later(core: &dyn NetEnv, offset: i64) -> Result<Value, AppError> {
     let off = offset.max(0);
     let extra = format!("offset={off}&list_type=0&operate_type=0");
     let v = dy_get(core, "/aweme/v1/web/watchlater/list/", &extra)?;
-    let items = items_of(core, &v, "aweme_list", false);
-    let more = as_i64_any(v.get("has_more")) != 0 && !items.is_empty();
-    Ok(json!({ "items": items, "has_more": more, "offset": off + items.len() as i64 }))
+    let items = items_of(core, &v, "items", false);
+    let next = as_i64_any(v.get("offset"));
+    let next = if next > 0 { next } else { off };
+    let more = more_flag(&v) && !items.is_empty() && next != off;
+    Ok(json!({ "items": items, "has_more": more, "offset": next }))
 }
 
 /// `yt_dy_history{cursor?}` → `{items, has_more, cursor}`（观看历史，最新在前）
@@ -1299,7 +1335,7 @@ pub fn history(core: &dyn NetEnv, cursor: i64) -> Result<Value, AppError> {
     let v = dy_get(core, "/aweme/v1/web/history/read/", &extra)?;
     let items = items_of(core, &v, "aweme_list", true);
     let next = as_i64_any(v.get("max_cursor"));
-    let more = as_i64_any(v.get("has_more")) != 0 && !items.is_empty() && next != c;
+    let more = more_flag(&v) && !items.is_empty() && next != c;
     Ok(json!({ "items": items, "has_more": more, "cursor": if more { next } else { 0 } }))
 }
 
@@ -1545,6 +1581,20 @@ mod tests {
         assert_eq!(h0["hot_text"], "");
     }
 
+    /// 抖音列表接口的 `has_more` 实测是 JSON Bool（following / watchlater）也可能是数字 —— 两种都要认。
+    #[test]
+    fn more_flag_accepts_bool_and_number() {
+        assert!(more_flag(&json!({ "has_more": true })));
+        assert!(!more_flag(&json!({ "has_more": false })));
+        assert!(more_flag(&json!({ "has_more": 1 })));
+        assert!(!more_flag(&json!({ "has_more": 0 })));
+        assert!(more_flag(&json!({ "has_more": "1" })));
+        assert!(!more_flag(&json!({})));
+        assert_eq!(as_i64_any(Some(&json!(true))), 1);
+        assert_eq!(as_i64_any(Some(&json!(false))), 0);
+        assert_eq!(as_i64_any(Some(&json!(1797972638459236i64))), 1797972638459236);
+    }
+
     /// 真网冒烟（手动跑：`cargo test --offline -p nemotube --lib domain::douyin::tests::live -- --ignored --nocapture`）。
     #[test]
     #[ignore]
@@ -1586,5 +1636,85 @@ mod tests {
         assert!(!r["items"].as_array().unwrap().is_empty());
         println!("live dy ok: {id} url={}", &st.url[..st.url.len().min(80)]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+    /// 真网冒烟（需已登录：`NEMO_DATA_ROOT=<含 douyin-cookies.json 的数据目录> YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_dy_logged_in -- --ignored --nocapture`）。
+    /// 覆盖：关注（has_more Bool + offset 翻页两页不重复 + total）、收藏（Argus 头 + cursor 游标翻页）、稍后看（items 键 + offset 游标）、历史。
+    #[test]
+    #[ignore]
+    fn live_dy_logged_in_lists() {
+        struct TestEnv {
+            root: std::path::PathBuf,
+        }
+        impl NetEnv for TestEnv {
+            fn data_root(&self) -> &std::path::Path {
+                &self.root
+            }
+            fn net_proxy(&self) -> String {
+                std::env::var("YT_PROBE_PROXY").unwrap_or_default()
+            }
+        }
+        let root = std::path::PathBuf::from(
+            std::env::var("NEMO_DATA_ROOT").expect("set NEMO_DATA_ROOT to an app data dir with douyin-cookies.json"),
+        );
+        let env = TestEnv { root };
+        let ids = |v: &Value| -> Vec<String> {
+            v["items"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|x| {
+                            x["vid"]
+                                .as_str()
+                                .or_else(|| x["id"].as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let acc = auth_status(&env);
+        assert_eq!(acc["logged_in"], true, "need a logged-in douyin account in NEMO_DATA_ROOT");
+        // 关注：两页、不重复、total > 一页
+        let f0 = following(&env, 0).expect("following page 1");
+        let p0 = ids(&f0);
+        assert!(!p0.is_empty(), "following page1 items");
+        assert_eq!(f0["has_more"], true, "following has_more (Bool true must parse)");
+        let total = as_i64_any(f0.get("total"));
+        assert!(total > p0.len() as i64, "following total {total} should exceed one page");
+        let off = as_i64_any(f0.get("offset"));
+        assert_eq!(off, p0.len() as i64, "following next offset = page size");
+        let f1 = following(&env, off).expect("following page 2");
+        let p1 = ids(&f1);
+        assert!(!p1.is_empty(), "following page2 items");
+        assert_ne!(p0[0], p1[0], "following page2 must differ from page1");
+        println!("following: p1={} p2={} total={total}", p0.len(), p1.len());
+        // 收藏：首页 + cursor 翻页（Argus 头已在 dy_post 内）
+        let c0 = collections(&env, 0).expect("collections page 1");
+        let col0 = ids(&c0);
+        println!("collections: p1={} has_more={} cursor={}", col0.len(), c0["has_more"], c0["cursor"]);
+        assert!(!col0.is_empty(), "collections page1 items (needs x-tt-argus + uifid)");
+        if c0["has_more"] == true {
+            let c1 = collections(&env, as_i64_any(c0.get("cursor"))).expect("collections page 2");
+            let col1 = ids(&c1);
+            assert!(!col1.is_empty(), "collections page2 items");
+            assert_ne!(col0[0], col1[0], "collections page2 must differ from page1");
+        }
+        // 稍后看：items 键 + 响应 offset 游标
+        let w0 = watch_later(&env, 0).expect("watch_later page 1");
+        let wl0 = ids(&w0);
+        println!("watch_later: p1={} has_more={} offset={}", wl0.len(), w0["has_more"], w0["offset"]);
+        assert!(!wl0.is_empty(), "watch_later page1 items (response key is `items`)");
+        if w0["has_more"] == true {
+            let w1 = watch_later(&env, as_i64_any(w0.get("offset"))).expect("watch_later page 2");
+            let wl1 = ids(&w1);
+            assert!(!wl1.is_empty(), "watch_later page2 items (offset cursor)");
+            assert_ne!(wl0[0], wl1[0], "watch_later page2 must differ from page1");
+        }
+        // 历史
+        let h0 = history(&env, 0).expect("history page 1");
+        let hi0 = ids(&h0);
+        println!("history: p1={} has_more={} cursor={}", hi0.len(), h0["has_more"], h0["cursor"]);
+        assert!(!hi0.is_empty(), "history page1 items");
     }
 }

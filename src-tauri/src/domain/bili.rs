@@ -2053,6 +2053,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 真网冒烟（需已登录：`NEMO_DATA_ROOT=<含 bili-cookies.json 的数据目录> YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_bili_logged_in -- --ignored --nocapture`）。
+    #[test]
+    #[ignore]
+    fn live_bili_logged_in_lists() {
+        struct TestEnv {
+            root: std::path::PathBuf,
+        }
+        impl NetEnv for TestEnv {
+            fn data_root(&self) -> &std::path::Path {
+                &self.root
+            }
+            fn net_proxy(&self) -> String {
+                std::env::var("YT_PROBE_PROXY").unwrap_or_default()
+            }
+        }
+        let root = std::path::PathBuf::from(std::env::var("NEMO_DATA_ROOT").expect("NEMO_DATA_ROOT"));
+        let core = TestEnv { root };
+        let brief = |tag: &str, r: Result<Value, AppError>| match r {
+            Ok(v) => {
+                let n = v["items"].as_array().map(|a| a.len()).unwrap_or(0);
+                let names: Vec<String> = v["items"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .take(3)
+                            .map(|x| {
+                                x["name"]
+                                    .as_str()
+                                    .or_else(|| x["title"].as_str())
+                                    .unwrap_or("")
+                                    .to_string()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                println!("[{tag}] ok items={n} total={} has_more={} page={} names3={names:?}", v["total"], v["has_more"], v["page"]);
+            }
+            Err(e) => println!("[{tag}] ERR code={} detail={}", e.code, e.detail.as_deref().unwrap_or("")),
+        };
+        println!("auth: {}", auth_status(&core)["logged_in"]);
+        brief("follow p1", followings(&core, 1));
+        brief("follow p2", followings(&core, 2));
+        let ff = fav_folders(&core);
+        brief("fav_folders", ff.clone());
+        if let Ok(v) = &ff {
+            if let Some(first) = v["items"].get(0) {
+                let id = first["id"].as_str().unwrap_or("").parse::<i64>().unwrap_or(0);
+                println!("folder0 id={id} count={}", first["count"]);
+                brief("fav_videos p1", fav_videos(&core, id, 1));
+                brief("fav_videos p2", fav_videos(&core, id, 2));
+            }
+        }
+        brief("watch_later", watch_later(&core));
+        brief("history p1", history(&core, 0, 0));
+        // 取流探测：某视频的 qn / durl 段数 / 首段大小
+        let bvid = std::env::var("NEMO_PROBE_BVID").unwrap_or_else(|_| "BV1F8E56RE6N".to_string());
+        if let Ok(d) = detail(&core, &format!("bili:{bvid}")) {
+            let cid = d["cid"].as_i64().unwrap_or(0);
+            println!("detail {bvid} cid={cid} dur={}", d["dur"]);
+            match stream_info(&core, &bvid, cid, 1080) {
+                Ok(si) => {
+                    println!("stream qn={} heights={:?} url_host={} url_len={} backup={}", si.quality, si.heights, si.url.split('/').nth(2).unwrap_or(""), si.url.len(), si.backup.len());
+                    if std::env::var("NEMO_PRINT_URL").is_ok() {
+                        println!("STREAM_URL {}", si.url);
+                    }
+                }
+                Err(e) => println!("stream ERR code={} detail={}", e.code, e.detail.as_deref().unwrap_or("")),
+            }
+        }
+    }
+
     /// 真网冒烟（手动跑：`cargo test --offline -p nemotube --lib domain::bili::tests::live -- --ignored --nocapture`）。
     /// 需要网络；不进 verify。
     #[test]
