@@ -631,11 +631,12 @@ export function PlatformAccountTab({ platform }: { platform: "bili" | "douyin" }
       const r = await api.ytBiliQrPoll(biliKey);
       if (cancelled) return;
       if (!r.ok) {
-        setQr(null);
-        setQrState("");
+        // 轮询偶发出错（网络抖动 / 代理瞬断）不收起二维码：保留面板 + 显示原因 + 2 秒后自动重试
         setErr(errorToastText(r.error));
+        timer = window.setTimeout(() => void tick(), BILI_POLL_MS);
         return;
       }
+      setErr("");
       setQrMsg(r.value.message);
       if (r.value.state === "confirmed") {
         await afterLogin(r.value.account?.name ?? "B站账号");

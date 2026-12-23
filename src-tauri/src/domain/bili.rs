@@ -1298,6 +1298,18 @@ fn require_mid(core: &dyn NetEnv) -> Result<String, AppError> {
     Ok(id)
 }
 
+/// 取响应头块里最后一个状态行（`HTTP/1.1 200 OK` / `HTTP/2 200`）的状态码。
+/// 走代理时 `curl -i` 前面还有 `HTTP/1.1 200 Connection established`，所以从后往前找；
+/// 版本号在 `HTTP/` 之后的第一段（`1.1` / `2`），状态码是**第二段**。
+fn parse_status_line(head: &str) -> u16 {
+    head.lines()
+        .rev()
+        .filter_map(|l| l.trim().strip_prefix("HTTP/"))
+        .find_map(|r| r.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0)
+}
+
 /// 带响应头的 GET（`curl -i`）：返回 `(状态码, 所有 set-cookie 行, body)`。
 /// 只在「需要拿 Set-Cookie」的登录流程用；普通接口仍走 [`raw_get`]（走 [`ytapi::curl_json`]）。
 fn raw_get_i(proxy: &str, url: &str, referer: &str, cookie: &str) -> Result<(u16, Vec<String>, String), AppError> {
@@ -1344,13 +1356,7 @@ fn raw_get_i(proxy: &str, url: &str, referer: &str, cookie: &str) -> Result<(u16
             None => (text.as_str(), ""),
         },
     };
-    let status = head
-        .lines()
-        .rev()
-        .find_map(|l| l.strip_prefix("HTTP/"))
-        .and_then(|r| r.trim().split_whitespace().next())
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
+    let status = parse_status_line(head);
     let mut set_cookie: Vec<String> = Vec::new();
     for l in head.lines() {
         let l = l.trim();
@@ -1846,6 +1852,19 @@ mod tests {
         assert_eq!(m2.get("SESSDATA").map(String::as_str), Some("SHOULD_NOT_WIN"));
     }
 
+    /// 回归：真机扫码二维码 2 秒后被「缩回去」——`raw_get_i` 把 `HTTP/2 200` 的版本号 `2`
+    /// 当成状态码（HTTP/1.1 则是 0），poll 永远 HTTP 报错。状态码必须是版本号后面的那段。
+    #[test]
+    fn status_line_handles_http11_http2_and_proxy_connect() {
+        assert_eq!(parse_status_line("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"), 200);
+        // curl -i 走代理：先 CONNECT 200，再真正的响应（HTTP/2 无 reason phrase）
+        let via_proxy = "HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 200 \r\ndate: Wed, 23 Dec 2026 08:17:25 GMT\r\ncontent-type: application/json\r\n";
+        assert_eq!(parse_status_line(via_proxy), 200);
+        assert_eq!(parse_status_line("HTTP/1.1 412 Precondition Failed\r\n\r\n"), 412);
+        assert_eq!(parse_status_line("garbage\r\n"), 0);
+        assert_eq!(parse_status_line(""), 0);
+    }
+
     #[test]
     fn bvid_validation() {
         assert!(is_bvid("BV1GJ411x7h7"));
@@ -1998,6 +2017,40 @@ mod tests {
         assert_eq!(s.heights, vec![360, 720]);
         assert!(parse_stream(&json!({"durl": []})).is_none());
         assert!(parse_stream(&json!({"durl": null})).is_none());
+    }
+
+    /// 真网冒烟（手动跑：`YT_PROBE_PROXY=http://127.0.0.1:7890 cargo test --offline -p nemotube --lib live_bili_qr -- --ignored --nocapture`）。
+    /// 验证 `qr_generate` → 首个 `qr_poll` 走 `curl -i` 解析真实状态码（HTTP/2 200），返回 waiting 而不是报错。
+    #[test]
+    #[ignore]
+    fn live_bili_qr_generate_then_poll_waiting() {
+        struct TestEnv {
+            root: std::path::PathBuf,
+        }
+        impl NetEnv for TestEnv {
+            fn data_root(&self) -> &std::path::Path {
+                &self.root
+            }
+            fn net_proxy(&self) -> String {
+                std::env::var("YT_PROBE_PROXY").unwrap_or_default()
+            }
+        }
+        let root = std::env::temp_dir().join(format!("nemotube-bili-qr-live-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let core = TestEnv { root: root.clone() };
+        let qr = qr_generate(&core).expect("qr_generate");
+        let key = qr["qrcode_key"].as_str().unwrap().to_string();
+        let size = qr["size"].as_u64().unwrap_or(0);
+        let cells = qr["cells"].as_array().unwrap();
+        assert!(!key.is_empty());
+        assert_eq!(cells.len() as u64, size);
+        assert!(size >= 21, "QR size {size}");
+        assert!(cells[0].as_str().unwrap().contains('1'));
+        let poll = qr_poll(&core, &key).expect("qr_poll");
+        assert_eq!(poll["state"], "waiting", "poll={poll}");
+        assert!(!poll["message"].as_str().unwrap_or("").is_empty());
+        println!("live bili qr ok: size={size} state={}", poll["state"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 真网冒烟（手动跑：`cargo test --offline -p nemotube --lib domain::bili::tests::live -- --ignored --nocapture`）。
