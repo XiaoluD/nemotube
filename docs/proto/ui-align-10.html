@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NemoTube × 小丑鱼 · 10 个界面方向原型</title>
+<style>
+/* ═══════════ 外壳（原型墙） ═══════════ */
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0b0d11}
+body{color:#e9ecf0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;font-size:13px;line-height:1.4}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.wall{display:flex;flex-direction:column;align-items:center;padding:0 24px 48px}
+.wall-head{width:100%;max-width:1440px;display:flex;align-items:flex-end;gap:16px;padding:26px 0 14px}
+.wall-h1{font-size:20px;font-weight:700;letter-spacing:-.01em}
+.wall-sub{margin-top:6px;font-size:12px;color:#8b93a1}
+.wall-head-r{margin-left:auto;display:flex;align-items:center;gap:10px}
+.wall-count{font-size:12px;color:#8b93a1;font-variant-numeric:tabular-nums}
+.ov-btn{height:32px;padding:0 14px;border-radius:999px;background:#151a22;border:1px solid #222a36;color:#aeb6c2;font-size:12px;display:inline-flex;align-items:center;gap:6px}
+.ov-btn:hover{border-color:#3a4658;color:#e9ecf0}
+.ov-btn.on{background:#f2f4f7;border-color:#f2f4f7;color:#12151b}
+.wall-tabs{width:100%;max-width:1440px;display:flex;gap:6px;overflow-x:auto;padding:2px 0 14px;scrollbar-width:none}
+.wall-tabs::-webkit-scrollbar{display:none}
+.wall-tab{flex:none;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:999px;background:#151a22;border:1px solid #222a36;color:#aeb6c2;font-size:12px;white-space:nowrap}
+.wall-tab b{font-size:11px;font-weight:700;color:#6f7a8c;font-variant-numeric:tabular-nums}
+.wall-tab:hover{border-color:#3a4658;color:#e9ecf0}
+.wall-tab.on{background:#f2f4f7;border-color:#f2f4f7;color:#12151b}
+.wall-tab.on b{color:#12151b}
+.wall-stage{width:100%;max-width:1440px}
+.proto{display:none}
+.proto.on{display:block}
+.frame{position:relative;width:100%;aspect-ratio:1440/900;border-radius:18px;overflow:hidden;background:#fff;box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px #1c2430}
+.app{position:absolute;left:0;top:0;transform-origin:top left}
+/* 总览 */
+.wall.overview .proto{display:block}
+.wall.overview .wall-stage{display:grid;grid-template-columns:repeat(auto-fill,minmax(430px,1fr));gap:22px}
+.wall.overview .frame{border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.45),0 0 0 1px #1c2430;cursor:pointer}
+.wall.overview .proto-ov{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px;color:#aeb6c2}
+.wall.overview .proto-ov b{color:#e9ecf0;font-weight:700}
+.proto-ov{display:none}
+.wall.overview .cap{display:none}
+/* 说明卡 */
+.cap{width:100%;max-width:1440px;margin-top:18px;display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:14px}
+.cap-box{padding:16px 18px;background:#12161d;border:1px solid #1e2733;border-radius:14px}
+.cap-k{display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#6f7a8c}
+.cap-t{margin-top:8px;font-size:17px;font-weight:700;letter-spacing:-.01em}
+.cap-c{margin-top:8px;font-size:13px;line-height:1.65;color:#b5bdc9}
+.cap-skel{margin-top:12px;padding-top:10px;border-top:1px solid #1e2733;font-size:12px;line-height:1.6;color:#8b93a1}
+.cap-skel b{color:#aeb6c2;font-weight:600}
+.cap-box ul{margin-top:10px;list-style:none;display:flex;flex-direction:column;gap:8px}
+.cap-box li{position:relative;padding-left:14px;font-size:12px;line-height:1.55;color:#b5bdc9}
+.cap-box li::before{content:"";position:absolute;left:0;top:7px;width:5px;height:5px;border-radius:99px;background:#5d8fd6}
+.cap-box.warn li::before{background:#d98a3d}
+.align{display:inline-flex;align-items:center;gap:1px;margin-left:auto;font-size:11px;letter-spacing:1px;color:#5d6a7e}
+.align i{font-style:normal}
+.align i.on{color:#ffb056}
+@media (max-width:980px){.cap{grid-template-columns:1fr}}
+</style>
+<style>
+/* ═══════════ 原型内：小丑鱼 Day Glass 令牌（照 KaiTai-Live theme.css v1.2） ═══════════ */
+.app{
+  --bg:#f5f5f7;--surface:#ffffff;--surface2:#f0f0f3;--line:#e3e5ea;--lineS:#d2d5dc;
+  --ink:#1d1d1f;--ink2:#52525a;--ink3:#6b6b70;
+  --brand:#b8400a;--brandS:rgba(232,89,12,.09);--brandF:#ff9f45;--brandT:#ff4e6b;
+  --sidebar:#eeeff2;--danger:#d93025;--ok:#137333;--onBrand:#ffffff;
+  --rbtn:10px;--rcard:14px;--r16:16px;--rpill:999px;
+  --sh-card:0 1px 2px rgba(0,0,0,.05),0 4px 14px rgba(0,0,0,.05);
+  --sh-hover:0 2px 6px rgba(0,0,0,.08),0 10px 26px rgba(0,0,0,.09);
+  --sh-ov:0 12px 34px rgba(0,0,0,.26),0 2px 8px rgba(0,0,0,.1);
+  --elig:0 1px 2px rgba(0,0,0,.08),0 1px 6px rgba(0,0,0,.06);
+  width:1440px;height:900px;background:var(--bg);color:var(--ink);position:absolute;left:0;top:0;
+  display:flex;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue","Microsoft YaHei",sans-serif;
+  font-size:13px;line-height:1.4;-webkit-font-smoothing:antialiased;text-align:left;
+}
+.app *{box-sizing:border-box}
+.app.dark{
+  --bg:#0e1014;--surface:#171b22;--surface2:#1f2530;--line:rgba(255,255,255,.09);--lineS:rgba(255,255,255,.18);
+  --ink:#e9ecf0;--ink2:#a2abbb;--ink3:#868f9f;
+  --brand:#ff7a54;--brandS:rgba(255,122,84,.15);--brandF:#ff9a6b;--brandT:#ff5c7a;
+  --sidebar:#12151b;--danger:#ff5c5c;--ok:#3dd68c;--onBrand:#0e1014;
+  --sh-card:inset 0 1px 0 rgba(255,255,255,.05),0 1px 3px rgba(0,0,0,.35);
+  --sh-hover:0 2px 6px rgba(0,0,0,.4),0 10px 26px rgba(0,0,0,.35);
+  --sh-ov:0 12px 34px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);
+  --elig:0 1px 2px rgba(0,0,0,.5),0 1px 6px rgba(0,0,0,.4);
+}
+.app button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
+.ic{display:block;flex:none}
+
+/* ── 列 / 顶栏 ── */
+.col{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.topbar{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:12px;padding:0 16px 0 18px;background:var(--surface);border-bottom:1px solid var(--line);position:relative;z-index:5}
+.tb-now{display:flex;align-items:center;gap:10px;min-width:0}
+.tb-logo{width:24px;height:24px;border-radius:999px;background:linear-gradient(135deg,var(--brandF),var(--brandT));display:grid;place-items:center;color:#fff;flex:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 26%,transparent)}
+.tb-chan{font-size:14px;font-weight:600;letter-spacing:-.01em;color:var(--ink);white-space:nowrap}
+.tb-sep{font-size:13px;color:var(--ink3)}
+.tb-prog{font-size:13px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:430px}
+.tb-pct{font-size:11px;font-weight:600;color:var(--ink3);border:1px solid var(--line);border-radius:999px;background:var(--surface2);padding:1px 8px;line-height:1.5;white-space:nowrap;flex:none}
+.tb-sp{flex:1;min-width:8px}
+.tb-brand{display:flex;align-items:center;gap:8px;min-width:0}
+.tb-brand .wm-t{font-size:14px;font-weight:700;letter-spacing:-.01em}
+.tb-right{display:flex;align-items:center;gap:2px}
+.tb-btn{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--ink2)}
+.tb-btn:hover{background:var(--surface2);color:var(--ink)}
+.tb-seg{display:flex;align-items:center;background:var(--surface2);border-radius:999px;padding:2px;height:32px;gap:2px}
+.tb-seg button{height:28px;padding:0 12px;border-radius:999px;font-size:13px;font-weight:500;color:var(--ink2);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.tb-seg button.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:var(--elig)}
+.tb-seg button.on .ic{color:var(--brand)}
+.acct{display:flex;align-items:center;gap:8px;height:32px;padding:0 11px 0 4px;border-radius:999px;border:1px solid var(--line);background:var(--surface);font-size:13px;font-weight:500;color:var(--ink2);white-space:nowrap}
+.ava{width:24px;height:24px;border-radius:999px;background:color-mix(in srgb,var(--brand) 16%,transparent);color:var(--brand);font-size:11px;font-weight:700;display:grid;place-items:center;flex:none}
+.ava.lg{width:44px;height:44px;font-size:15px}
+/* 顶栏内搜索（P05） */
+.tb-search{position:relative;flex:1;max-width:560px;height:36px;border-radius:999px;background:var(--surface);border:1px solid var(--brand);box-shadow:0 0 0 3px var(--brandS);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px;color:var(--ink);margin:0 auto}
+.tb-search .ic{color:var(--ink3)}
+.tb-search .q{white-space:nowrap}
+.tb-search .caret{width:1.5px;height:15px;background:var(--brand);margin-left:-4px}
+.tb-search .sp{flex:1}
+.kbd{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:6px;padding:0 5px;line-height:17px;background:var(--surface2)}
+
+/* ── 侧栏（小丑鱼 .rail） ── */
+.rail{width:300px;flex:0 0 300px;background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;padding:0 12px 12px;position:relative;z-index:2}
+.rail.tint{background:var(--sidebar)}
+.rail.w268{width:268px;flex-basis:268px}
+.rail.w340{width:340px;flex-basis:340px}
+.rail-head{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:2px;padding:0 0 0 6px}
+.wordmark{display:flex;align-items:center;gap:8px;margin-right:auto;min-width:0}
+.wm-dot{width:9px;height:9px;border-radius:99px;background:linear-gradient(135deg,var(--brandF),var(--brandT));flex:none}
+.wm-t{font-size:14px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+.wm-ver{font-size:11px;font-weight:600;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:0 7px;line-height:17px;background:var(--surface2);white-space:nowrap}
+.rbtn{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--ink2);flex:none}
+.rbtn:hover{background:var(--surface2);color:var(--ink)}
+.rail-search{height:36px;flex:none;border-radius:10px;background:var(--bg);border:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--ink3);font-size:13px}
+.rail-search.hi{border-color:var(--brand);box-shadow:0 0 0 3px var(--brandS);background:var(--surface);color:var(--ink)}
+.rail-search .sp{flex:1}
+.rail-search .rs-ph{color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rail-title{display:flex;align-items:center;padding:14px 10px 6px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);flex:none}
+.rail-title .rt-r{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:500;font-variant-numeric:tabular-nums}
+.nav{display:flex;flex-direction:column;gap:2px;flex:none}
+.nav-item{position:relative;height:34px;border-radius:10px;display:flex;align-items:center;gap:9px;padding:0 10px 0 12px;font-size:13px;color:var(--ink2);width:100%}
+.nav-item .ic{color:var(--ink3)}
+.nav-item:hover{background:var(--surface2);color:var(--ink)}
+.nav-item.on{background:var(--brandS);color:var(--brand);font-weight:600}
+.nav-item.on .ic{color:var(--brand)}
+.nav-item.on::before{content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);width:3px;height:16px;border-radius:999px;background:var(--brand)}
+.nav-item .n{margin-left:auto;font-size:11px;font-weight:500;color:var(--ink3);font-variant-numeric:tabular-nums}
+.nav-item.on .n{color:var(--brand)}
+.chlist{flex:1;min-height:0;display:flex;flex-direction:column;gap:2px;padding:0 0 4px;overflow:hidden}
+.chrow{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:14px;min-width:0}
+.chrow:hover{background:var(--surface2)}
+.ch-logo{display:grid;place-items:center;border-radius:10px;font-size:11px;font-weight:700;color:var(--c,#b8400a);background:color-mix(in srgb,var(--c,#b8400a) 13%,transparent);flex:none;letter-spacing:.02em;white-space:nowrap;overflow:hidden}
+.chrow .ch-logo{width:40px;height:34px}
+.ch-tx{min-width:0;flex:1}
+.ch-nm{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-sb{font-size:11px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.chlist.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:2px 2px 8px;align-content:start}
+.chcard{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 6px 8px;border-radius:14px;background:var(--surface);border:1px solid var(--line);text-align:center;min-width:0}
+.chcard.on{border-color:var(--brand);background:var(--brandS)}
+.chcard .ch-logo{width:52px;height:30px}
+.chcard .ch-nm{font-size:13px;font-weight:600;max-width:100%}
+.chcard .ch-sb{font-size:11px;max-width:100%;margin-top:0}
+.rail-foot{flex:none;display:flex;align-items:center;gap:8px;padding:10px 6px 0;border-top:1px solid var(--line);font-size:12px;color:var(--ink3)}
+.rail-foot .sp{flex:1}
+/* 平台分段（侧栏内） */
+.seg{display:flex;background:var(--surface2);border-radius:10px;padding:2px;gap:2px;flex:none}
+.seg button{flex:1;height:32px;border-radius:8px;font-size:12px;font-weight:500;color:var(--ink2);display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
+.seg button.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:var(--elig)}
+.seg button.on .ic{color:var(--brand)}
+
+/* ── 主区 ── */
+.main{flex:1;min-height:0;overflow:hidden;padding:20px 24px 0;position:relative}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:14px}
+.page-h1{font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.2}
+.page-sub{margin-top:4px;font-size:12px;color:var(--ink3)}
+.pills{display:flex;gap:6px;align-items:center}
+.pill{height:28px;border-radius:999px;border:1px solid var(--line);background:var(--surface);padding:0 12px;font-size:12px;font-weight:500;color:var(--ink2);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.pill.on{background:var(--brandS);border-color:var(--brand);color:var(--brand);font-weight:600}
+.pill.gh{border-color:transparent;background:transparent;color:var(--ink3)}
+.grid{display:grid;gap:16px}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g5{grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.vcard{background:var(--surface);border-radius:14px;border:1px solid var(--line);overflow:hidden;min-width:0}
+.vcover{position:relative;aspect-ratio:16/9;background:linear-gradient(135deg,var(--g1),var(--g2));overflow:hidden}
+.vcover::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 18% 8%,rgba(255,255,255,.38),rgba(255,255,255,0) 55%),linear-gradient(180deg,rgba(0,0,0,0) 55%,rgba(0,0,0,.28))}
+.vplay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:42px;height:42px;border-radius:999px;background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.38);display:grid;place-items:center;color:#fff;z-index:1}
+.vdur{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.66);color:#fff;font-size:11px;font-weight:600;border-radius:6px;padding:1px 6px;z-index:1;font-variant-numeric:tabular-nums}
+.vprog{position:absolute;left:0;bottom:0;height:3px;background:var(--brand);z-index:2;display:block}
+.vbody{padding:8px 10px 10px}
+.vtitle{font-size:13px;font-weight:600;line-height:17px;color:var(--ink);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px}
+.vmeta{margin-top:4px;font-size:11px;line-height:15px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec-head{display:flex;align-items:center;height:24px;margin:14px 0 8px}
+.sec-h{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.sec-more{margin-left:auto;font-size:12px;color:var(--ink3);display:inline-flex;align-items:center;gap:2px}
+
+/* ── 底 nowbar（小丑鱼 .nowbar 64） ── */
+.nowbar{height:64px;flex:0 0 64px;background:var(--surface);border-top:1px solid var(--line);display:flex;align-items:center;gap:14px;padding:0 18px 0 20px;position:relative;z-index:4}
+.nb-prog{position:absolute;left:0;top:-1px;height:2px;background:linear-gradient(90deg,var(--brandF),var(--brandT));z-index:2}
+.nb-thumb{width:80px;height:45px;border-radius:10px;background:linear-gradient(135deg,var(--g1),var(--g2));position:relative;overflow:hidden;flex:none}
+.nb-thumb::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 18% 8%,rgba(255,255,255,.35),transparent 55%)}
+.nb-main{min-width:0;flex:1}
+.nb-title{display:flex;align-items:center;gap:8px;min-width:0}
+.nb-dot{width:6px;height:6px;border-radius:999px;background:var(--brand);flex:none}
+.nb-t{font-size:15px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nb-sub{font-size:11px;color:var(--ink3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nb-tools{display:flex;align-items:center;gap:2px;flex:none}
+.nb-btn{height:32px;min-width:32px;padding:0 8px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:500;color:var(--ink2);white-space:nowrap}
+.nb-btn:hover{background:var(--surface2);color:var(--ink)}
+.nb-btn.on{color:var(--brand)}
+.nb-sep{width:1px;height:20px;background:var(--line);margin:0 6px}
+.nb-play{width:36px;height:36px;border-radius:999px;background:var(--ink);color:var(--surface);display:grid;place-items:center;flex:none}
+
+/* ── 观看页（P03） ── */
+.stage{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.screen{position:relative;flex:0 0 auto;width:100%;aspect-ratio:16/9;background:#07080b;overflow:hidden}
+.screen-art{position:absolute;inset:0;background:radial-gradient(70% 120% at 22% 10%,rgba(255,168,92,.42),transparent 55%),radial-gradient(90% 120% at 86% 96%,rgba(74,116,178,.42),transparent 60%),linear-gradient(140deg,#1a212c,#080a0e 72%)}
+.screen-art::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 50% 42%,rgba(255,255,255,.05),rgba(0,0,0,.55) 78%)}
+.scr-chip{position:absolute;top:14px;left:14px;z-index:3;display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;font-weight:600}
+.scr-chip .dim{color:rgba(255,255,255,.55);font-weight:500}
+.playbar{position:absolute;left:0;right:0;bottom:0;z-index:3;padding:34px 14px 10px;display:flex;align-items:center;gap:6px;color:#fff;background:linear-gradient(to top,rgba(0,0,0,.86),rgba(0,0,0,.4) 55%,transparent)}
+.pb-track{position:absolute;left:14px;right:14px;top:0;height:3px;border-radius:99px;background:rgba(255,255,255,.24)}
+.pb-fill{height:100%;width:38%;border-radius:99px;background:linear-gradient(90deg,var(--brandF),var(--brandT));display:block}
+.pb-btn{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:rgba(255,255,255,.88)}
+.pb-btn:hover{background:rgba(255,255,255,.15);color:#fff}
+.pb-big{width:36px;height:36px;border-radius:999px;background:rgba(255,255,255,.16);display:grid;place-items:center;color:#fff}
+.pb-time{font-size:12px;color:rgba(255,255,255,.84);font-variant-numeric:tabular-nums;margin-left:2px;white-space:nowrap}
+.pb-vol{width:88px;height:3px;border-radius:99px;background:rgba(255,255,255,.26);position:relative;margin:0 8px 0 4px;flex:none}
+.pb-vol i{position:absolute;left:0;top:-1px;width:68%;height:5px;border-radius:99px;background:#fff;display:block}
+.pb-sp{flex:1}
+.pb-txt{height:32px;padding:0 10px;border-radius:10px;display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:rgba(255,255,255,.88);white-space:nowrap}
+.pb-txt:hover{background:rgba(255,255,255,.15);color:#fff}
+.upnext{flex:1;min-height:0;padding:10px 24px 0;overflow:hidden}
+.un-head{display:flex;align-items:center;height:24px;margin-bottom:8px}
+.un-h{font-size:13px;font-weight:600}
+.un-row{display:flex;gap:14px}
+.un-item{display:flex;gap:10px;width:212px;flex:none}
+.un-thumb{width:112px;height:63px;border-radius:10px;position:relative;overflow:hidden;flex:none;background:linear-gradient(135deg,var(--g1),var(--g2))}
+.un-t{font-size:11px;line-height:15px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.un-m{font-size:11px;color:var(--ink3);margin-top:3px}
+
+/* ── 图标轨（P04） ── */
+.vrail{width:64px;flex:0 0 64px;background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:10px 0 10px;gap:4px;position:relative;z-index:3}
+.vrail .vlogo{width:32px;height:32px;border-radius:999px;background:linear-gradient(135deg,var(--brandF),var(--brandT));display:grid;place-items:center;color:#fff;margin-bottom:8px;flex:none}
+.vbtn{position:relative;width:50px;height:46px;border-radius:10px;display:grid;place-items:center;color:var(--ink2);flex:none}
+.vbtn:hover{background:var(--surface2);color:var(--ink)}
+.vbtn.on{background:var(--brandS);color:var(--brand)}
+.vbtn.on::before{content:"";position:absolute;left:-7px;top:50%;transform:translateY(-50%);width:3px;height:22px;border-radius:999px;background:linear-gradient(180deg,var(--brandF),var(--brandT))}
+.vsep{width:28px;height:1px;background:var(--line);margin:6px 0;flex:none}
+.vrail .vsp{flex:1}
+.vdot{position:absolute;top:9px;right:11px;width:6px;height:6px;border-radius:99px;background:var(--brand);border:2px solid var(--surface);box-sizing:content-box}
+
+/* ── 订阅列表流（P07） ── */
+.lrows{display:flex;flex-direction:column;gap:8px}
+.lrow{display:flex;align-items:center;gap:14px;height:100px;padding:0 16px 0 10px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.lrow .vcover{width:142px;flex:none;border-radius:10px;aspect-ratio:16/9}
+.lrow .vplay{width:30px;height:30px}
+.lrow-tx{min-width:0;flex:1}
+.lrow-t{font-size:14px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow-m{font-size:12px;color:var(--ink2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow-d{font-size:12px;color:var(--ink3);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow-r{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px;font-size:11px;color:var(--ink3)}
+.udot{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--brand)}
+.udot i{width:6px;height:6px;border-radius:99px;background:var(--brand);display:inline-block}
+
+/* ── 首页大屏（P08） ── */
+.hero{position:relative;height:284px;border-radius:16px;overflow:hidden;border:1px solid var(--line);background:linear-gradient(120deg,var(--h1),var(--h2))}
+.hero::before{content:"";position:absolute;inset:0;background:radial-gradient(90% 120% at 18% 0%,rgba(255,255,255,.34),transparent 55%)}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.66),rgba(0,0,0,.12) 58%,rgba(0,0,0,0))}
+.hero-in{position:absolute;left:28px;bottom:24px;right:300px;z-index:2;color:#fff}
+.hero-tag{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.32);font-size:11px;font-weight:600}
+.hero-h{font-size:22px;font-weight:700;letter-spacing:-.01em;line-height:1.25;margin-top:10px;text-wrap:balance;text-shadow:0 2px 16px rgba(0,0,0,.35)}
+.hero-meta{margin-top:8px;font-size:12px;color:rgba(255,255,255,.8)}
+.hero-acts{position:absolute;right:28px;bottom:24px;z-index:2;display:flex;gap:8px}
+.btn-w{height:36px;padding:0 14px;border-radius:10px;background:#fff;color:#1d1d1f;font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn-w.gh{background:rgba(255,255,255,.16);color:#fff;border:1px solid rgba(255,255,255,.32)}
+.hero-dots{position:absolute;right:28px;top:24px;z-index:2;display:flex;gap:5px;align-items:center}
+.hero-dots i{width:6px;height:6px;border-radius:99px;background:rgba(255,255,255,.45);display:block}
+.hero-dots i.on{width:18px;background:#fff}
+.hrow{display:flex;gap:14px}
+.hcard{width:214px;flex:none}
+
+/* ── 搜索中枢（P05） ── */
+.sdrop{position:absolute;top:46px;left:50%;transform:translateX(-50%);width:600px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh-ov);padding:6px;z-index:30}
+.sd-cap{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);padding:6px 10px 4px}
+.sd-item{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:10px;font-size:13px;color:var(--ink);white-space:nowrap;overflow:hidden}
+.sd-item .ic{color:var(--ink3)}
+.sd-item.on{background:var(--surface2)}
+.sd-item b{color:var(--brand);font-weight:600}
+.sd-item .k{margin-left:auto;font-size:11px;color:var(--ink3)}
+.filter-bar{display:flex;align-items:center;gap:6px;margin-bottom:14px}
+.filter-bar .lbl{font-size:11px;color:var(--ink3);margin-right:2px}
+.filter-bar .gap{width:8px}
+
+/* ── 账号中心（P10） ── */
+.acct-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.pcard{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.pcard-top{display:flex;align-items:center;gap:10px}
+.plogo{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;flex:none;background:color-mix(in srgb,var(--c) 13%,transparent);color:var(--c)}
+.pname{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.psub{font-size:11px;color:var(--ink3);margin-top:1px}
+.stat-pill{margin-left:auto;font-size:11px;font-weight:600;border-radius:999px;padding:2px 9px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+.stat-pill.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.stat-pill.wait{color:var(--brand);background:var(--brandS)}
+.stat-pill.off{color:var(--ink3);background:var(--surface2)}
+.pcard-body{margin-top:14px;display:flex;gap:14px;align-items:center}
+.pcard-body.col{flex-direction:column;align-items:stretch;gap:10px}
+.qrbox{width:124px;height:124px;border-radius:12px;border:1px solid var(--line);background:#fff;color:#1d1d1f;padding:8px;flex:none;display:grid;place-items:center}
+.qrbox svg{display:block;width:100%;height:100%}
+.qr-tx{min-width:0;flex:1}
+.qr-t{font-size:13px;font-weight:600;line-height:18px}
+.qr-steps{margin-top:6px;font-size:11px;line-height:19px;color:var(--ink3)}
+.pcard-acts{margin-top:14px;display:flex;gap:6px;flex-wrap:wrap}
+.pbtn{height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-size:12px;font-weight:500;color:var(--ink2);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.pbtn.pri{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+.pbtn.gh{border-color:transparent;padding:0 6px;color:var(--ink3)}
+.ul-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:16px}
+.ul-col{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+.ul-h{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
+.ul-col ul{margin-top:8px;list-style:none;display:flex;flex-direction:column;gap:6px}
+.ul-col li{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink2)}
+.ul-col li .ic{color:var(--ok)}
+.foot-note{margin-top:14px;font-size:11px;color:var(--ink3);display:flex;align-items:center;gap:6px}
+</style>
+</head>
+<body>
+<div class="wall" id="wall">
+  <header class="wall-head">
+    <div>
+      <div class="wall-h1">NemoTube × 小丑鱼 · 10 个界面方向原型</div>
+      <div class="wall-sub">同一套内容与数据，10 种「回到原生小丑鱼」的壳。点编号或按 ← → 切换；按 G 或点右侧按钮看总览。</div>
+    </div>
+    <div class="wall-head-r">
+      <span class="wall-count" id="wcount">01 / 10</span>
+      <button class="ov-btn" id="ovBtn" type="button">总览 10 个</button>
+    </div>
+  </header>
+  <nav class="wall-tabs" id="tabs" aria-label="原型切换"></nav>
+  <div class="wall-stage" id="stage"></div>
+  <section class="cap" id="cap"></section>
+</div>
+
+<script>
+/* ═══════════════ 图标（内联 SVG，不引外链） ═══════════════ */
+const P = {
+  search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/>',
+  play:'<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  pause:'<rect x="7" y="5" width="3.4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="13.6" y="5" width="3.4" height="14" rx="1" fill="currentColor" stroke="none"/>',
+  home:'<path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M9.5 21v-6h5v6"/>',
+  inbox:'<path d="M4 13.5 6 5h12l2 8.5"/><path d="M4 13.5h5l1 2.5h4l1-2.5h5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>',
+  history:'<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4.5V8H7"/><path d="M12 7.5V12l3 2"/>',
+  star:'<path d="M12 3.6 14.17 9.21 20.18 9.54 15.52 13.34 17.06 19.15 12 15.9 6.94 19.15 8.48 13.34 3.82 9.54 9.83 9.21z"/>',
+  starFill:'<path d="M12 3.6 14.17 9.21 20.18 9.54 15.52 13.34 17.06 19.15 12 15.9 6.94 19.15 8.48 13.34 3.82 9.54 9.83 9.21z" fill="currentColor"/>',
+  clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.2l3.4 2"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>',
+  pin:'<path d="M9 3h6l-1 6 3.5 3.5H6.5L10 9z"/><path d="M12 12.5V21"/>',
+  moon:'<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+  bell:'<path d="M6 16.5V11a6 6 0 1 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  tube:'<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="M10 9.2v5.6l5-2.8z" fill="currentColor" stroke="none"/>',
+  tv:'<rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M8.5 20.5h7M12 17v3.5"/>',
+  note:'<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  share:'<path d="M12 15V4"/><path d="M8 7.5 12 4l4 3.5"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>',
+  comment:'<path d="M20.5 11.5a7.5 7.5 0 0 1-7.5 7.5H7l-3.5 3V11.5a8 8 0 0 1 8-8h1a7.5 7.5 0 0 1 8 8z"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  ref:'<path d="M20 11a8 8 0 1 0-2 6"/><path d="M20 5v6h-6"/>',
+  full:'<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  vol:'<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/>',
+  chevR:'<path d="M9 5l7 7-7 7"/>',
+  chevD:'<path d="M5 9l7 7 7-7"/>',
+  list:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  grid:'<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+  dots:'<circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  qr:'<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2.5v2.5H14zM19 19h1M14 19h2M19 14v2"/>',
+  lock:'<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+};
+const I = (n, s = 18) => '<svg class="ic" width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (P[n] || '') + '</svg>';
+const MARK = '<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 5.4v13.2L18 12z" fill="currentColor"/></svg>';
+
+/* ═══════════════ 数据 ═══════════════ */
+const G = [
+  ['#ecd9c3','#c39a6b'],['#dbe3ec','#8ea4bb'],['#dde7d6','#9db18d'],['#f0d8c8','#c98e6b'],
+  ['#e8dccd','#a9886a'],['#d8e1ee','#8c9fc0'],['#e6e3d2','#a9a883'],['#f1dede','#c58f8f'],
+  ['#d9e6e3','#86a8a0'],['#efe4cf','#c2a56f'],['#dfe2ea','#9aa2b8'],['#ecdccd','#b98f78'],
+  ['#dde5da','#97ab95'],['#e9dfd2','#b39b7f'],['#dbe4ea','#8fa2b4'],['#f0e2d4','#c99f7f'],
+];
+const YT = [
+  {t:'为什么光纤能装下整个互联网',c:'Veritasium',m:'127 万次观看 · 2 天前',d:'18:42',g:0},
+  {t:'我拆了一台 1998 年的服务器机房',c:'林亦LYi',m:'86 万次观看 · 5 天前',d:'24:10',g:1},
+  {t:'一个动画讲清傅里叶变换到底在做什么',c:'3Blue1Brown',m:'312 万次观看 · 1 个月前',d:'21:46',g:2},
+  {t:'被下架的老视频（gone 演示）',c:'NemoTube 测试',m:'1.2 万次观看 · 3 天前',d:'03:21',g:3},
+  {t:'央行降息之后，钱到底流去了哪里',c:'小Lin说',m:'98 万次观看 · 1 天前',d:'14:05',g:4},
+  {t:'从零写一个 Git：48 小时挑战',c:'Theo - t3.gg',m:'45 万次观看 · 4 天前',d:'31:20',g:5},
+  {t:'这台 2003 年的相机，拍出了今年最好看的照片',c:'影视飓风',m:'233 万次观看 · 6 天前',d:'16:58',g:6},
+  {t:'为什么飞机不直接飞直线？',c:'MinuteEarth',m:'64 万次观看 · 2 周前',d:'07:12',g:7},
+  {t:'用 Rust 重写一个视频播放器',c:'Jon Gjengset',m:'22 万次观看 · 1 周前',d:'1:02:44',g:8},
+  {t:'深夜食堂：一个人的关东煮',c:'美食作家王刚',m:'156 万次观看 · 3 周前',d:'09:30',g:9},
+  {t:'从太空看地球的 24 小时',c:'NASA',m:'410 万次观看 · 1 个月前',d:'12:04',g:10},
+  {t:'我用 AI 给老照片上色，结果被惊艳到了',c:'何同学',m:'287 万次观看 · 4 天前',d:'11:18',g:11},
+  {t:'为什么显卡越来越贵？聊聊摩尔定律的尽头',c:'硬件茶谈',m:'52 万次观看 · 1 周前',d:'14:55',g:12},
+  {t:'在出租屋里做出米其林级别的红烧肉',c:'老饭骨',m:'88 万次观看 · 3 天前',d:'10:12',g:13},
+  {t:'铁路迷必看：高铁站名背后的故事',c:'铁道旅行家',m:'14 万次观看 · 5 天前',d:'17:22',g:14},
+  {t:'三天两夜，我把 20 年前的红白机修好了',c:'游戏机修复师',m:'33 万次观看 · 2 周前',d:'13:48',g:15},
+];
+const BILI = [
+  {t:'从零搭建家庭 NAS：硬件选型、系统安装到远程访问',c:'硬核的HeyLou',m:'32.1 万播放 · 1243 弹幕',d:'22:14',g:0},
+  {t:'全网最细的 Git 原理图解：从对象模型到 rebase',c:'技术听我说',m:'18.7 万播放 · 862 弹幕',d:'35:08',g:1},
+  {t:'我花了 200 小时做的独立游戏，终于上线了',c:'阿阿树',m:'96.4 万播放 · 5210 弹幕',d:'12:46',g:2},
+  {t:'用 1000 块旧木板改造了一个书房',c:'木工老爹',m:'45.2 万播放 · 2033 弹幕',d:'19:02',g:3},
+  {t:'【4K】川西自驾 7 天，我把无人机飞丢了',c:'旅行的意义',m:'67.8 万播放 · 1102 弹幕',d:'15:37',g:4},
+  {t:'一口气看完《三体》三部曲',c:'文曰小强',m:'210 万播放 · 3.4 万弹幕',d:'48:21',g:5},
+  {t:'为什么显卡越来越贵？聊聊摩尔定律的尽头',c:'硬件茶谈',m:'52.6 万播放 · 1890 弹幕',d:'14:55',g:6},
+  {t:'在出租屋里做出米其林级别的红烧肉',c:'老饭骨',m:'88.1 万播放 · 3044 弹幕',d:'10:12',g:7},
+  {t:'聊聊为什么我不再做前端了',c:'代码之外',m:'21.3 万播放 · 1670 弹幕',d:'27:40',g:8},
+  {t:'全网首发：本地跑 70B 大模型的最省钱方案',c:'AI 炼金术',m:'39.9 万播放 · 921 弹幕',d:'11:05',g:9},
+];
+const DY = [
+  {t:'这道家常豆腐的做法，我能吃三碗饭',c:'家常菜日记',m:'126.4 万赞 · 3.2 万评论',d:'01:12',g:3},
+  {t:'用 1000 块旧木板改造了一个书房',c:'木工老爹',m:'88.1 万赞 · 1.1 万评论',d:'02:40',g:0},
+  {t:'农村自建房封顶的一天',c:'大山生活',m:'45.6 万赞 · 8600 评论',d:'01:35',g:2},
+  {t:'凌晨四点的早餐摊，热气腾腾',c:'城市夜行',m:'72.3 万赞 · 1.4 万评论',d:'00:58',g:4},
+  {t:'货车司机的 3000 公里',c:'在路上',m:'39.8 万赞 · 7200 评论',d:'02:05',g:1},
+  {t:'手工打造的银镯子，太解压了',c:'银匠阿杰',m:'156.2 万赞 · 2.9 万评论',d:'01:20',g:5},
+  {t:'把旧面包车改成房车，第一集',c:'改造日记',m:'61.5 万赞 · 9800 评论',d:'03:12',g:6},
+  {t:'云南的云，真的像棉花糖',c:'航拍中国',m:'93.4 万赞 · 1.7 万评论',d:'00:45',g:7},
+  {t:'一口气吃遍成都夜市',c:'吃遍中国',m:'110.8 万赞 · 2.3 万评论',d:'02:18',g:9},
+  {t:'爷爷的竹编手艺，不能丢',c:'山里人家',m:'48.9 万赞 · 1.2 万评论',d:'01:47',g:8},
+];
+const YTSRC = ['Veritasium','3Blue1Brown','Kurzgesagt','林亦LYi','影视飓风','小Lin说','Jon Gjengset','何同学','MinuteEarth','Tom Scott','Fireship','王刚'];
+const BSRC = ['硬核的HeyLou','技术听我说','阿阿树','木工老爹','硬件茶谈','AI 炼金术','旅行的意义','老饭骨','文曰小强','铁道旅行家'];
+const LOGO = ['#b8690a','#3f6b9e','#2f7d62','#8a6a1f','#a4502a','#5b6b86','#0f766e','#7a4a21'];
+
+/* ═══════════════ 通用块 ═══════════════ */
+function initials(name){
+  const en = name.match(/^[A-Za-z0-9]+/);
+  if (en) return en[0].slice(0, 2).toUpperCase();
+  return name.replace(/[^\u4e00-\u9fa5]/g, '').slice(0, 2) || 'NT';
+}
+const covStyle = (v) => '--g1:' + G[v.g][0] + ';--g2:' + G[v.g][1];
+function coverHTML(v){
+  return '<div class="vcover" style="' + covStyle(v) + '"><span class="vplay">' + I('play', 16) + '</span><span class="vdur">' + v.d + '</span>' + (v.p ? '<i class="vprog" style="width:' + v.p + '%"></i>' : '') + '</div>';
+}
+function vcard(v, cls){
+  return '<article class="vcard ' + (cls || '') + '">' + coverHTML(v) + '<div class="vbody"><h3 class="vtitle">' + v.t + '</h3><div class="vmeta">' + v.c + ' · ' + v.m + '</div></div></article>';
+}
+function topNow(v){
+  return '<div class="tb-now"><span class="tb-logo">' + MARK + '</span><span class="tb-chan">' + v.c + '</span><span class="tb-sep">›</span><span class="tb-prog">' + v.t + '</span><span class="tb-pct">已看 38%</span></div>';
+}
+function tbBrand(){
+  return '<div class="tb-brand"><span class="tb-logo">' + MARK + '</span><span class="wm-t">NemoTube</span></div>';
+}
+function acctChip(){
+  return '<div class="acct"><span class="ava">S</span><span>Sean</span></div>';
+}
+function railHead(darkTheme){
+  return '<div class="rail-head"><div class="wordmark"><span class="wm-dot"></span><span class="wm-t">NemoTube</span><span class="wm-ver">v1.7</span></div>' +
+    '<button class="rbtn" title="钉住侧栏">' + I('pin', 17) + '</button>' +
+    '<button class="rbtn" title="浅色 / 深色">' + I(darkTheme ? 'moon' : 'moon', 17) + '</button>' +
+    '<button class="rbtn" title="通知">' + I('bell', 17) + '</button></div>';
+}
+function railSearch(ph, hi){
+  return '<div class="rail-search' + (hi ? ' hi' : '') + '"><span>' + I('search', 15) + '</span><span class="rs-ph">' + (ph || '搜索视频、UP 主或粘贴链接') + '</span><span class="sp"></span>' + (hi ? '<span class="caret" style="display:inline-block;width:2px;height:15px;background:var(--brand);border-radius:1px"></span>' : '<span class="kbd">⌘F</span>') + '</div>';
+}
+function platList(active){
+  const rows = [['yt','tube','YouTube','已登录'],['bili','tv','B站','未登录'],['dy','note','抖音','未登录']];
+  return '<div class="rail-title">平台</div><nav class="nav">' + rows.map(function(r){
+    return '<button class="nav-item' + (r[0] === active ? ' on' : '') + '">' + I(r[1], 16) + '<span>' + r[2] + '</span><span class="n">' + r[3] + '</span></button>';
+  }).join('') + '</nav>';
+}
+function platSeg(kind){
+  const rows = [['yt','tube','YouTube'],['bili','tv','B站'],['dy','note','抖音']];
+  return '<div class="seg">' + rows.map(function(r){
+    return '<button class="' + (r[0] === kind ? 'on' : '') + '">' + I(r[1], 14) + '<span>' + r[2] + '</span></button>';
+  }).join('') + '</div>';
+}
+function navList(active){
+  const rows = [['home','home','首页',''],['subs','inbox','订阅','193'],['hist','history','历史','13'],['fav','star','收藏','5'],['later','clock','稍后看','3']];
+  return '<nav class="nav">' + rows.map(function(r){
+    return '<button class="nav-item' + (r[0] === active ? ' on' : '') + '">' + I(r[1], 16) + '<span>' + r[2] + '</span>' + (r[3] ? '<span class="n">' + r[3] + '</span>' : '') + '</button>';
+  }).join('') + '</nav>';
+}
+function chRow(name, i, sub){
+  return '<div class="chrow"><span class="ch-logo" style="--c:' + LOGO[i % LOGO.length] + '">' + initials(name) + '</span><div class="ch-tx"><div class="ch-nm">' + name + '</div><div class="ch-sb">' + (sub || ('更新 ' + (6 + (i * 3) % 14) + ' · 未看 ' + ((i * 2) % 5))) + '</div></div></div>';
+}
+function chCard(name, i, on){
+  return '<div class="chcard' + (on ? ' on' : '') + '"><span class="ch-logo" style="--c:' + LOGO[i % LOGO.length] + '">' + initials(name) + '</span><span class="ch-nm">' + name + '</span><span class="ch-sb">更新 ' + (6 + (i * 3) % 14) + ' · 未看 ' + ((i * 2) % 5) + '</span></div>';
+}
+function nowbar(v){
+  return '<footer class="nowbar"><span class="nb-prog" style="width:38%"></span>' +
+    '<div class="nb-thumb" style="' + covStyle(v) + '"></div>' +
+    '<div class="nb-main"><div class="nb-title"><span class="nb-dot"></span><span class="nb-t">' + v.t + '</span></div><div class="nb-sub">' + v.c + ' · ' + v.m + ' · 已播 38%</div></div>' +
+    '<div class="nb-tools">' +
+      '<button class="nb-btn on">' + I('starFill', 15) + '<span>已收藏</span></button>' +
+      '<button class="nb-btn">' + I('clock', 15) + '<span>稍后看</span></button>' +
+      '<button class="nb-btn">' + I('comment', 15) + '<span>评论 28</span></button>' +
+      '<button class="nb-btn" title="分享">' + I('share', 15) + '</button>' +
+      '<span class="nb-sep"></span>' +
+      '<button class="nb-play" title="暂停">' + I('pause', 15) + '</button>' +
+      '<button class="nb-btn" title="全屏">' + I('full', 15) + '</button>' +
+    '</div></footer>';
+}
+const playing = Object.assign({}, YT[1], {p: 38});
+
+/* ═══════════════ 10 个原型 ═══════════════ */
+const PROTOS = [];
+
+/* 01 · 原味复刻 */
+PROTOS.push({
+  id: '01', name: '原味复刻', sub: '侧栏原生', dark: false, stars: 5,
+  concept: '把外壳整个换回原生小丑鱼的「白侧栏 + 在播顶栏 + 底信息条」：平台、分类、订阅源全部住进 300px 侧栏，搜索回到侧栏里做就地过滤。',
+  skel: '侧栏 300（字标+版本胶囊 / 搜索 / 平台列表 / 分类 / 订阅源行）· 顶栏 52 在播面包屑 · 主区 4 列白卡网格 ×3 行 · 底 nowbar 64',
+  align: ['侧栏 300px、surface 白底、1px 右描边，与原生 .rail 一致', '搜索在侧栏内（.rail-search 36px / 圆角 10 / ⌘F 提示）', '顶栏左「渐变圆徽 + 频道 › 视频名 + 进度胶囊」，右端只留账号', '分类项 3×16 品牌指示条 + 11px 计数；底 nowbar 64 标题 15/600 + 图标工具'],
+  trade: ['4 列卡片只有 261px 宽，比现版小一圈', '侧栏三块（平台 / 分类 / 订阅源）信息密度偏高，<1280 要折叠', '平台切换的可见性弱于顶部切换卡；B站 / 抖音 的登录态直接写在平台行右侧'],
+  html: function(){
+    var v = playing;
+    return '<aside class="rail">' + railHead() + railSearch() + platList('yt') +
+      '<div class="rail-title">分类</div>' + navList('home') +
+      '<div class="rail-title">订阅源<span class="rt-r">12</span></div>' +
+      '<div class="chlist">' + YTSRC.slice(0, 5).map(function(s, i){ return chRow(s, i); }).join('') + '</div>' +
+      '<div class="rail-foot">' + I('settings', 16) + '<span>设置</span><span class="sp"></span><span>v1.7 · 61 命令</span></div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right">' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="page-head"><div><div class="page-h1">推荐</div><div class="page-sub">YouTube · 为你推荐 · 12 条</div></div>' +
+      '<div class="pills"><button class="pill">全部</button><button class="pill on">推荐</button><button class="pill">订阅</button><button class="pill gh">' + I('ref', 13) + '换一批</button></div></div>' +
+      '<div class="grid g4">' + YT.slice(0, 12).map(function(x){ return vcard(x); }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 02 · 平台置顶 */
+PROTOS.push({
+  id: '02', name: '平台置顶', sub: '顶栏三段胶囊', dark: false, stars: 4,
+  concept: '平台是三平台内容的「主开关」——放顶栏中间做三段胶囊；侧栏瘦身成纯导航 + 订阅源；主区首屏先给「继续观看」再给推荐。',
+  skel: '侧栏 268（字标 / 搜索 / 分类 / 订阅源行）· 顶栏 52（平台三段胶囊 + 搜索图标 + 账号）· 主区：继续观看 4 卡 + 推荐 4 卡 · nowbar 64',
+  align: ['顶栏 52 白底 1px 下边框；三段胶囊 = 小丑鱼 seg 语言（surface-2 底、白底选中带投影）', '「继续观看」卡：16:9 封面 + 3px 品牌进度线 + 已看百分比胶囊', '段落标题 15/600，页面主标题 22/700，元信息 11 ink-3，全部落在八档字号里'],
+  trade: ['顶栏右端不再空白（离小丑鱼「空顶栏」略远）', '平台切换一眼可见、一次点击，是 10 个方向里最显眼的', '首页没有订阅源卡片墙，订阅入口只剩侧栏一行'],
+  html: function(){
+    var v = playing;
+    var cont = [
+      Object.assign({}, YT[1], {p: 38}),
+      Object.assign({}, YT[4], {p: 12}),
+      Object.assign({}, YT[8], {p: 71}),
+      Object.assign({}, YT[11], {p: 5}),
+    ];
+    return '<aside class="rail w268">' + railHead() + railSearch() +
+      '<div class="rail-title">分类</div>' + navList('home') +
+      '<div class="rail-title">订阅源<span class="rt-r">12</span></div>' +
+      '<div class="chlist">' + YTSRC.slice(0, 6).map(function(s, i){ return chRow(s, i); }).join('') + '</div>' +
+      '<div class="rail-foot">' + I('settings', 16) + '<span>设置</span></div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' +
+      '<div class="tb-seg"><button class="on">' + I('tube', 15) + '<span>YouTube</span></button><button>' + I('tv', 15) + '<span>B站</span></button><button>' + I('note', 15) + '<span>抖音</span></button></div>' +
+      '<span class="tb-sp"></span><div class="tb-right"><button class="tb-btn" title="搜索">' + I('search', 17) + '</button>' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="page-head"><div><div class="page-h1">首页</div><div class="page-sub">YouTube · 三平台各自独立，切换平台整页换数据</div></div>' +
+      '<div class="pills"><button class="pill gh">' + I('ref', 13) + '换一批</button></div></div>' +
+      '<div class="sec-head" style="margin-top:0"><span class="sec-h">继续观看</span><span class="sec-more">全部记录 ' + I('chevR', 12) + '</span></div>' +
+      '<div class="grid g4">' + cont.map(function(x){ return vcard(x); }).join('') + '</div>' +
+      '<div class="sec-head"><span class="sec-h">为你推荐</span><span class="sec-more">更多 ' + I('chevR', 12) + '</span></div>' +
+      '<div class="grid g4">' + YT.slice(0, 4).map(function(x){ return vcard(x); }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 03 · 影院观看页 */
+PROTOS.push({
+  id: '03', name: '影院观看页', sub: '画面贴边 + 底信息条', dark: false, stars: 5,
+  concept: '观看页按小丑鱼原生「画面贴边 + 底部渐变控制条 + 64px 信息条」重排；相关推荐退到信息条下方横排，画面永远是第一主角。',
+  skel: '侧栏 268 · 顶栏 52 在播面包屑 · 画面 1172×659（16:9 贴边）+ 小丑鱼式控制条 · 底 nowbar 64（标题 + 操作）· 「接下来」横排 5 条',
+  align: ['控制条 = 顶部 3px 进度线（brand 渐变）+ 自下而上渐变 scrim + 纯白控件 32px / 10px 圆角', '左上角半透明胶囊「B站 · UP 主名」；底 nowbar：15/600 标题 + 红点 + 11px 元信息 + 右工具', '侧栏与顶栏沿用 01 的原生语法（搜索在侧栏、顶栏在播面包屑）'],
+  trade: ['相关推荐从 380px 右栏改成下方横排，同屏可见条目变少（5 条）', '64px 信息条里标题只能一行，长标题需要 tooltip / 展开', '播放态下侧栏仍占 268px：小丑鱼在播时靠折叠侧栏腾画面，NemoTube 需要一个「影院」折叠键'],
+  html: function(){
+    var v = BILI[0];
+    var rel = [BILI[1], BILI[2], BILI[5], BILI[3], BILI[9]];
+    return '<aside class="rail w268">' + railHead() + railSearch() +
+      '<div class="rail-title">分类</div>' + navList('home') +
+      '<div class="rail-title">订阅源<span class="rt-r">10</span></div>' +
+      '<div class="chlist">' + BSRC.slice(0, 5).map(function(s, i){ return chRow(s, i); }).join('') + '</div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right"><button class="tb-btn" title="分享">' + I('share', 16) + '</button><button class="tb-btn" title="全屏">' + I('full', 16) + '</button></div></header>' +
+      '<div class="stage">' +
+        '<div class="screen"><div class="screen-art"></div>' +
+          '<div class="scr-chip">' + I('play', 10) + '<span>B站</span><span class="dim">·</span><span class="dim" style="color:rgba(255,255,255,.78)">' + v.c + '</span></div>' +
+          '<div class="playbar"><div class="pb-track"><i class="pb-fill"></i></div>' +
+            '<button class="pb-big">' + I('pause', 16) + '</button>' +
+            '<button class="pb-btn">' + I('vol', 17) + '</button><div class="pb-vol"><i></i></div>' +
+            '<span class="pb-time">08:24 / 22:14</span><span class="pb-sp"></span>' +
+            '<button class="pb-txt">1.0×</button><button class="pb-txt">字幕</button><button class="pb-txt">1080P</button>' +
+            '<button class="pb-btn" title="稍后看">' + I('clock', 17) + '</button><button class="pb-btn" title="全屏">' + I('full', 17) + '</button>' +
+          '</div>' +
+        '</div>' +
+        nowbar(v) +
+        '<div class="upnext"><div class="un-head"><span class="un-h">接下来 · 相关推荐</span><span class="un-auto" style="margin-left:auto;font-size:11px;color:var(--ink3);display:inline-flex;align-items:center;gap:6px">自动连播 <span style="width:28px;height:16px;border-radius:99px;background:var(--brand);position:relative;display:inline-block"><i style="position:absolute;right:1px;top:1px;width:14px;height:14px;border-radius:99px;background:#fff;display:block"></i></span></span></div>' +
+        '<div class="un-row">' + rel.map(function(x){ return '<div class="un-item"><div class="un-thumb" style="' + covStyle(x) + '"></div><div><div class="un-t">' + x.t + '</div><div class="un-m">' + x.c + ' · ' + x.d + '</div></div></div>'; }).join('') + '</div></div>' +
+      '</div></div>';
+  }
+});
+
+/* 04 · 双轨 */
+PROTOS.push({
+  id: '04', name: '双轨', sub: '64 图标轨 + 300 频道墙', dark: false, stars: 5,
+  concept: '小丑鱼 classic 的「64px 图标轨 + 300px 频道墙」双轨：平台放最左轨顶部三枚图标，订阅源用 2 列台标卡片墙，主区留 3 列大卡。',
+  skel: 'vrail 64（品牌 / 平台×3 / 导航 / 头像·设置）· rail 300 灰底（订阅源搜索 + 2 列频道卡墙）· 顶栏 52 · 主区 3 列 ×2 行 · nowbar 64',
+  align: ['64px 轨：50×46 纯图标按钮 + 选中 3×22 品牌渐变光条（与原生 .vbtn 同几何）', '300px 频道墙：2 列卡片（52×30 台标首字块 + 13/600 名称 + 11 分组），选中 border-brand + brand-soft', '顶栏保持小丑鱼样式的在播面包屑，右端只留账号'],
+  trade: ['主区宽度被吃成 1076 → 只能 3 列（大卡 332px，观感更接近小丑鱼）', '平台切换退化成纯图标，需要 hover 提示与首次引导；登录态要用小圆点表达', '双轨对 1280 以下的窗口不友好，需要自动收成单轨'],
+  html: function(){
+    var v = playing;
+    var vnav = [['yt','tube','YouTube'],['bili','tv','B站'],['dy','note','抖音']];
+    return '<aside class="vrail"><span class="vlogo">' + MARK + '</span>' +
+      vnav.map(function(r){ return '<button class="vbtn' + (r[0] === 'yt' ? ' on' : '') + '" title="' + r[2] + '">' + I(r[1], 20) + '</button>'; }).join('') +
+      '<span class="vsep"></span>' +
+      '<button class="vbtn" title="首页"><span style="position:relative;display:grid;place-items:center">' + I('home', 20) + '</span></button>' +
+      '<button class="vbtn" title="订阅"><span style="position:relative;display:grid;place-items:center">' + I('inbox', 20) + '<i class="vdot"></i></span></button>' +
+      '<button class="vbtn" title="历史">' + I('history', 20) + '</button>' +
+      '<button class="vbtn" title="收藏">' + I('star', 20) + '</button>' +
+      '<button class="vbtn" title="稍后看">' + I('clock', 20) + '</button>' +
+      '<span class="vsp"></span>' +
+      '<button class="vbtn" title="设置">' + I('settings', 20) + '</button>' +
+      '<button class="vbtn" title="账号 · Sean"><span class="ava" style="width:28px;height:28px;font-size:12px">S</span></button>' +
+      '</aside>' +
+      '<aside class="rail tint">' + railHead() + railSearch('搜索订阅源') +
+      '<div class="rail-title">频道<span class="rt-r">12 个源 · 1580 条</span></div>' +
+      '<div class="chlist grid2">' + YTSRC.slice(0, 10).map(function(s, i){ return chCard(s, i, i === 1); }).join('') + '</div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right">' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="page-head"><div><div class="page-h1">全部订阅</div><div class="page-sub">12 个源 · 1580 条 · 193 新 · 按最新更新排序</div></div>' +
+      '<div class="pills"><button class="pill on">全部</button><button class="pill">仅看未读 193</button><button class="pill gh">' + I('ref', 13) + '刷新</button></div></div>' +
+      '<div class="grid g3">' + YT.slice(0, 6).map(function(x){ return vcard(x); }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 05 · 搜索中枢 */
+PROTOS.push({
+  id: '05', name: '搜索中枢', sub: '无侧栏 · 顶栏大搜索', dark: false, stars: 2,
+  concept: '去掉侧栏：顶栏中央 560px 搜索框常驻聚焦 + 下拉联想；搜索结果页占满整屏——搜索是 NemoTube 的第一动作，这一版把它放到唯一的主位。',
+  skel: '顶栏 52 通栏（品牌 / 搜索框 560 聚焦 / 平台三段胶囊 / 账号）· 下拉面板 600px · 主区：搜索标题 + 三组筛选 pill + 4 列 ×2 行结果 · nowbar 64',
+  align: ['胶囊搜索框 h-36 + 1px brand 描边 + 3px brand-soft 聚焦环；下拉白卡 14px 圆角 + overlay 阴影', '筛选 pill 28px 胶囊：选中 brand-soft 底 + brand 描边 + brand 字（与原生 .qbtn.on 同配方）', '下拉里的历史记录行与联想行 36px 高、13px 字，层级只用 ink / ink-3 两档'],
+  trade: ['小丑鱼对齐度最低：没有 300px 侧栏、没有频道墙，更像一个搜索工具', '平台切换放在搜索框右侧的胶囊里；切平台后搜索切片各自保留（与现版语义一致）', '缺少订阅源入口，需要把「订阅」收进顶栏头像菜单或账户页'],
+  html: function(){
+    var v = playing;
+    var res = YT.slice(0, 8);
+    return '<header class="topbar" style="flex:0 0 52px">' + tbBrand() +
+      '<div class="tb-search">' + I('search', 16) + '<span class="q">光纤</span><span class="caret"></span><span class="sp"></span><span class="kbd">Esc</span></div>' +
+      '<div class="tb-seg"><button class="on">' + I('tube', 15) + '<span>YouTube</span></button><button>' + I('tv', 15) + '<span>B站</span></button><button>' + I('note', 15) + '<span>抖音</span></button></div>' +
+      acctChip() +
+      '<div class="sdrop"><div class="sd-cap">最近搜索</div>' +
+        '<div class="sd-item">' + I('history', 15) + '<span>光纤 入户 改造</span><span class="k">⌘1</span></div>' +
+        '<div class="sd-item">' + I('history', 15) + '<span>傅里叶变换</span><span class="k">⌘2</span></div>' +
+        '<div class="sd-cap">搜索建议</div>' +
+        '<div class="sd-item on">' + I('search', 15) + '<span>光纤 为什么能装下整个互联网</span><span class="k">↵</span></div>' +
+        '<div class="sd-item">' + I('search', 15) + '<span><b>光纤</b> 熔接 教程 家用</span></div>' +
+        '<div class="sd-item">' + I('search', 15) + '<span><b>光纤</b> vs 网线：家庭布线怎么选</span></div>' +
+        '<div class="sd-item">' + I('search', 15) + '<span><b>光纤</b> 宽带 2000M 实测</span></div>' +
+      '</div></header>' +
+      '<div style="flex:1;min-width:0;display:flex;flex-direction:column;min-height:0">' +
+      '<main class="main" style="padding:20px 40px 0"><div class="page-head" style="margin-bottom:10px"><div><div class="page-h1">搜索「光纤」</div><div class="page-sub">YouTube · 找到 48 条结果 · 0.3s</div></div></div>' +
+      '<div class="filter-bar"><span class="lbl">排序</span><button class="pill on">相关</button><button class="pill">最新</button><button class="pill">播放量</button><span class="gap"></span><span class="lbl">时间</span><button class="pill on">全部</button><button class="pill">今年</button><span class="gap"></span><span class="lbl">类型</span><button class="pill on">全部</button><button class="pill">视频</button><button class="pill">频道</button></div>' +
+      '<div class="grid g4">' + res.map(function(x){ return vcard(x); }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 06 · 深色皮肤 */
+PROTOS.push({
+  id: '06', name: '深色皮肤', sub: '夜间小丑鱼', dark: true, stars: 5,
+  concept: '与 01 同一套骨架，只换成小丑鱼深色 token（#0e1014 底 / #171b22 卡 / #ff7a54 品牌）——验证「对齐小丑鱼」在暗色下的完成度。',
+  skel: '同 01：侧栏 300 · 顶栏 52 在播面包屑 · 主区 4 列 ×3 行 · nowbar 64；只换主题令牌',
+  align: ['深色 token 全量照搬小丑鱼：bg #0e1014 · surface #171b22 · surface-2 #1f2530 · brand #ff7a54', '卡片阴影在深色下改成「1px 内高光 + 微投影」（照抄小丑鱼深色 shadow-card 配方）', '文字三档：ink #e9ecf0 / ink-2 #a2abbb / ink-3 #868f9f，对比度与原生一致'],
+  trade: ['渐变占位封面在深色里更抢眼，实装必须换真实封面 + 暗色遮罩', '深色是小丑鱼里的「可选皮肤」：建议先定浅色主方向，再把深色作为第二阶段', '深色下选中态 brand-soft 透明度 15%，比浅色 9% 更高，需沿用同一份 token，不要手调'],
+  html: function(){
+    var v = playing;
+    return '<aside class="rail">' + railHead(true) + railSearch() + platList('yt') +
+      '<div class="rail-title">分类</div>' + navList('home') +
+      '<div class="rail-title">订阅源<span class="rt-r">12</span></div>' +
+      '<div class="chlist">' + YTSRC.slice(0, 5).map(function(s, i){ return chRow(s, i); }).join('') + '</div>' +
+      '<div class="rail-foot">' + I('settings', 16) + '<span>设置</span><span class="sp"></span><span>深色主题</span></div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right">' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="page-head"><div><div class="page-h1">推荐</div><div class="page-sub">YouTube · 为你推荐 · 12 条</div></div>' +
+      '<div class="pills"><button class="pill">全部</button><button class="pill on">推荐</button><button class="pill">订阅</button><button class="pill gh">' + I('ref', 13) + '换一批</button></div></div>' +
+      '<div class="grid g4">' + YT.slice(0, 12).map(function(x){ return vcard(x); }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 07 · 订阅源墙 */
+PROTOS.push({
+  id: '07', name: '订阅源墙', sub: '340 侧栏 + 列表流', dark: false, stars: 3,
+  concept: '以「订阅」为中心：340px 侧栏 = 平台分段 + 2 列订阅源迷你卡；主区换成 6 行大号列表流（缩略图 + 标题 + 频道 + 简介），扫读效率最高。',
+  skel: '侧栏 340（字标 / 搜索 / 平台分段 / 2 列订阅源迷你卡）· 顶栏 52 在播面包屑 · 主区列表流 6 行（142×80 缩略图）· nowbar 64',
+  align: ['平台切换用三段 seg（小丑鱼 seg 配方）；侧栏灰底 sidebar token + 白卡订阅源', '列表行 = 小丑鱼频道列表的宽松放大版：14/600 标题 + 12 ink-2 频道 + 12 ink-3 简介 + 未读 dot', '顶栏 / nowbar 与 01 完全一致，仅主区版式变化'],
+  trade: ['列表流扫读强、封面视觉弱；更偏资讯客户端而非小丑鱼的卡片墙', '侧栏 340 比原生 300 宽，需要确认是否接受', '平台分段放在窄侧栏里三段文字较挤，B站 可缩写为「B站」抖音「抖音」'],
+  html: function(){
+    var v = playing;
+    return '<aside class="rail w340">' + railHead() + railSearch() +
+      '<div class="rail-title" style="padding-bottom:8px">平台</div>' + platSeg('yt') +
+      '<div class="rail-title">订阅源<span class="rt-r">12 个 · 193 新</span></div>' +
+      '<div class="chlist grid2">' + YTSRC.slice(0, 8).map(function(s, i){ return chCard(s, i, i === 1); }).join('') + '</div>' +
+      '<div class="rail-foot">' + I('settings', 16) + '<span>设置</span></div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right">' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="page-head"><div><div class="page-h1">订阅 · 全部更新</div><div class="page-sub">12 个源 · 1580 条 · 193 新</div></div>' +
+      '<div class="pills"><button class="pill on">全部</button><button class="pill">仅看未读</button><button class="pill gh">' + I('ref', 13) + '刷新全部</button></div></div>' +
+      '<div class="lrows">' + YT.slice(0, 6).map(function(x, i){
+        return '<article class="lrow">' + coverHTML(x) +
+          '<div class="lrow-tx"><div class="lrow-t">' + x.t + '</div><div class="lrow-m">' + x.c + ' · ' + x.m + '</div>' +
+          '<div class="lrow-d">' + (i < 2 ? '刚看完开头，先码住：这期的信息密度比想象高，从原理一路讲到实操。' : '订阅更新 · 时长 ' + x.d + ' · 点击即播') + '</div></div>' +
+          '<div class="lrow-r">' + (i < 2 ? '<span class="udot"><i></i>未看</span>' : '<span>已看</span>') + '<span>' + x.d + '</span></div></article>';
+      }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 08 · 首页大屏 */
+PROTOS.push({
+  id: '08', name: '首页大屏', sub: 'Hero + 两排横滑', dark: false, stars: 4,
+  concept: '首页 = 16:9 大 banner「今日精选」+ 两排横滑（继续观看 / 为你推荐）；其余壳层照 01。首屏只有一个主角，最像「小丑鱼的画面层语法」。',
+  skel: '侧栏 268（平台列表 / 分类 / 少量订阅源）· 顶栏 52 在播面包屑 · Hero 284px + 两排 214px 横滑卡 · nowbar 64',
+  align: ['Hero = 小丑鱼画面层的语法：渐变暗角 + 左下白字标题（22/700）+ 右下白底胶囊按钮（36px / 10px 圆角）', '「继续观看」横滑卡带 3px 品牌进度条 + 已看百分比；卡宽 214px 与侧栏卡片墙同档', '顶栏 / nowbar / 侧栏与 01 完全一致'],
+  trade: ['首屏只有一个主角，信息量是 10 个方向里最少的', '「继续观看」依赖真实观看进度（本机历史已有 watched_s，不用新数据）', '横滑需要触控板 / 滚轮适配，键盘可达性要单独补'],
+  html: function(){
+    var v = playing;
+    var hero = Object.assign({}, YT[0], {p: 38});
+    var cont = [Object.assign({}, YT[1], {p: 38}), Object.assign({}, YT[4], {p: 12}), Object.assign({}, YT[8], {p: 71}), Object.assign({}, YT[11], {p: 5}), Object.assign({}, YT[2], {p: 22})];
+    var rec = YT.slice(5, 10);
+    return '<aside class="rail w268">' + railHead() + railSearch() + platList('yt') +
+      '<div class="rail-title">分类</div>' + navList('home') +
+      '<div class="rail-title">订阅源<span class="rt-r">12</span></div>' +
+      '<div class="chlist">' + YTSRC.slice(0, 3).map(function(s, i){ return chRow(s, i); }).join('') + '</div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right">' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="hero" style="--h1:#5e7284;--h2:#1c232c">' +
+        '<div class="hero-dots"><i class="on"></i><i></i><i></i><i></i></div>' +
+        '<div class="hero-in"><span class="hero-tag">' + I('play', 10) + '今日精选 · YouTube</span><div class="hero-h">' + hero.t + '</div><div class="hero-meta">' + hero.c + ' · ' + hero.m + ' · ' + hero.d + '</div></div>' +
+        '<div class="hero-acts"><button class="btn-w">' + I('play', 14) + '继续播放 · 38%</button><button class="btn-w gh">' + I('clock', 14) + '稍后看</button></div>' +
+      '</div>' +
+      '<div class="sec-head"><span class="sec-h">继续观看</span><span class="sec-more">全部记录 ' + I('chevR', 12) + '</span></div>' +
+      '<div class="hrow">' + cont.map(function(x){ return vcard(x, 'hcard'); }).join('') + '</div>' +
+      '<div class="sec-head"><span class="sec-h">为你推荐</span><span class="sec-more">全部推荐 ' + I('chevR', 12) + '</span></div>' +
+      '<div class="hrow">' + rec.map(function(x){ return vcard(x, 'hcard'); }).join('') + '</div>' +
+      '</main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 09 · 紧凑顶栏 */
+PROTOS.push({
+  id: '09', name: '紧凑顶栏', sub: '无侧栏 · 横向导航', dark: false, stars: 2,
+  concept: '没有侧栏：品牌 + 5 个导航 tab + 平台三段 + 搜索 + 头像全部收进 52px 顶栏，主区 5 列满宽 15 卡——信息最多、壳最薄。',
+  skel: '顶栏 52 通栏（品牌 / 导航 tab / 平台三段 / 搜索 / 账号）· 主区 5 列 ×3 行 = 15 卡 · nowbar 64',
+  align: ['顶栏 52px 高度、surface 底、1px 下边框、32px 图标按钮 / 10px 圆角，与小丑鱼一致', '导航 tab 选中态 = brand-soft 底 + brand 字 + 3px 底部圆角条（指示条改横放）', '卡片 / 分页 / nowbar 全部沿用同一套 14px 圆角与八档字号'],
+  trade: ['离小丑鱼「大侧栏 + 频道墙」最远，只是穿了同一套皮肤', '订阅源入口要收进「订阅」tab 里（页内二级切换）', '顶栏承载 6 组控件，1280 宽度下需要把导航 tab 收成图标或折叠'],
+  html: function(){
+    var v = playing;
+    var tabs = [['首页','home',true],['订阅','subs',false],['历史','hist',false],['收藏','fav',false],['稍后看','later',false]];
+    return '<div class="col"><header class="topbar" style="flex:0 0 52px">' + tbBrand() +
+      '<nav style="display:flex;align-items:center;gap:2px;margin-left:14px">' + tabs.map(function(t){
+        return '<button class="nb-btn' + (t[2] ? ' on' : '') + '" style="' + (t[2] ? 'background:var(--brandS);color:var(--brand);font-weight:600' : '') + ';height:34px;padding:0 12px">' + t[0] + (t[0] === '订阅' ? ' <span style="font-size:11px;opacity:.75">193</span>' : '') + '</button>';
+      }).join('') + '</nav>' +
+      '<span class="tb-sp"></span>' +
+      '<div class="tb-seg"><button class="on">' + I('tube', 15) + '<span>YouTube</span></button><button>' + I('tv', 15) + '<span>B站</span></button><button>' + I('note', 15) + '<span>抖音</span></button></div>' +
+      '<button class="tb-btn" title="搜索 ⌘F">' + I('search', 17) + '</button>' + acctChip() + '</header>' +
+      '<main class="main" style="padding:20px 32px 0"><div class="page-head"><div><div class="page-h1">推荐</div><div class="page-sub">YouTube · 为你推荐 · 15 条</div></div>' +
+      '<div class="pills"><button class="pill on">全部</button><button class="pill">推荐</button><button class="pill">订阅</button><button class="pill gh">' + I('ref', 13) + '换一批</button></div></div>' +
+      '<div class="grid g5">' + YT.slice(0, 15).map(function(x){ return vcard(x); }).join('') + '</div></main>' + nowbar(v) + '</div>';
+  }
+});
+
+/* 10 · 账号中心 */
+function qrSVG(size){
+  size = size || 108;
+  var n = 21, cell = size / n, rects = '', i, r, c;
+  var rnd = function(k){ var x = Math.sin(k * 12.9898 + 4.1414) * 43758.5453; return x - Math.floor(x); };
+  var finder = function(rr, cc){ return (rr < 7 && cc < 7) || (rr < 7 && cc >= n - 7) || (rr >= n - 7 && cc < 7); };
+  for (r = 0; r < n; r++) for (c = 0; c < n; c++) {
+    if (finder(r, c)) continue;
+    if (rnd(r * n + c) > 0.5) rects += '<rect x="' + (c * cell) + '" y="' + (r * cell) + '" width="' + cell + '" height="' + cell + '"/>';
+  }
+  var f = function(x, y){
+    return '<rect x="' + (x * cell + cell / 2) + '" y="' + (y * cell + cell / 2) + '" width="' + (6 * cell) + '" height="' + (6 * cell) + '" fill="none" stroke="currentColor" stroke-width="' + cell + '"/>' +
+      '<rect x="' + ((x + 2) * cell) + '" y="' + ((y + 2) * cell) + '" width="' + (3 * cell) + '" height="' + (3 * cell) + '"/>';
+  };
+  return '<svg viewBox="0 0 ' + size + ' ' + size + '" fill="currentColor" aria-hidden="true">' + rects + f(0, 0) + f(n - 7, 0) + f(0, n - 7) + '</svg>';
+}
+PROTOS.push({
+  id: '10', name: '账号中心', sub: '三平台独立登录', dark: false, stars: 4,
+  concept: '小丑鱼式整页视图（不是弹窗）：三张平台账号卡并排——YouTube 已登录态 / B站·抖音 扫码登录（二维码 + 状态 + 登录后解锁清单）。对应需求 1「B站 和抖音 要能登录」。',
+  skel: '侧栏 268 导航 · 顶栏 52 在播面包屑 · 主区：标题「账号与登录」+ 3 列账号卡（QR 124px）+ 3 列「登录后解锁」清单 + 底部安全说明',
+  align: ['白卡 14px 圆角 + 1px 描边 + brand 主按钮；标题 22/700、正文 13、说明 11/ink-3（全部八档字号）', '二维码白底 12px 圆角框（模拟小丑鱼设置页的卡内嵌框）；状态胶囊 = brand-soft 底 + brand 字', '整页视图与 01 同壳：侧栏仍是导航，账号是「页面」而不是盖住内容的遮罩'],
+  trade: ['需要后端新增：B站 扫码登录（passport qrcode generate / poll + Cookie 落盘 0600）', '抖音 扫码风控高，需备用「内置网页登录」；Cookie 只会存本机、不写日志', '登录后能力（关注 / 收藏 / 稍后再看 / 完整评论 / 抖音搜索）要按平台逐项接，见配套需求清单'],
+  html: function(){
+    var v = playing;
+    return '<aside class="rail w268">' + railHead() + railSearch() +
+      '<div class="rail-title">分类</div>' + navList('home') +
+      '<div class="rail-title">账号</div><nav class="nav">' +
+        '<button class="nav-item on">' + I('user', 16) + '<span>账号与登录</span><span class="n">2 个未登录</span></button>' +
+        '<button class="nav-item">' + I('settings', 16) + '<span>设置</span></button>' +
+      '</nav><div class="chlist"></div>' +
+      '</aside>' +
+      '<div class="col"><header class="topbar">' + topNow(v) + '<span class="tb-sp"></span><div class="tb-right">' + acctChip() + '</div></header>' +
+      '<main class="main"><div class="page-head"><div><div class="page-h1">账号与登录</div><div class="page-sub">三个平台的用户体系相互独立 · Cookie 仅存本机（0600）· 退出即删</div></div>' +
+      '<div class="pills"><button class="pill gh">' + I('lock', 13) + '登录说明</button></div></div>' +
+      '<div class="acct-grid">' +
+
+      '<section class="pcard"><div class="pcard-top"><span class="plogo" style="--c:#c62828">' + I('tube', 22) + '</span><div><div class="pname">YouTube</div><div class="psub">账号体系 · TV OAuth</div></div><span class="stat-pill ok">' + I('check', 11) + '已登录</span></div>' +
+        '<div class="pcard-body"><span class="ava lg">S</span><div style="min-width:0"><div style="font-size:15px;font-weight:600">Sean</div><div style="font-size:12px;color:var(--ink3);margin-top:2px">seanwu1988@gmail.com</div><div style="font-size:11px;color:var(--ink3);margin-top:6px">订阅 193 · 稍后看 12 · 历史 13</div></div></div>' +
+        '<div class="pcard-acts"><button class="pbtn">' + I('user', 14) + '切换账号</button><button class="pbtn">退出登录</button></div></section>' +
+
+      '<section class="pcard"><div class="pcard-top"><span class="plogo" style="--c:#3f6b9e">' + I('tv', 22) + '</span><div><div class="pname">B站</div><div class="psub">App 扫码 · 网页 Cookie</div></div><span class="stat-pill wait">等待扫码…</span></div>' +
+        '<div class="pcard-body"><div class="qrbox">' + qrSVG(108) + '</div><div class="qr-tx"><div class="qr-t">打开 B站 App 扫一扫</div><div class="qr-steps">① 扫描左侧二维码<br>② 手机上点「确认登录」<br>③ 自动写回 Cookie 并刷新</div></div></div>' +
+        '<div class="pcard-acts"><button class="pbtn pri">刷新二维码</button><button class="pbtn">使用 Cookie 登录</button></div></section>' +
+
+      '<section class="pcard"><div class="pcard-top"><span class="plogo" style="--c:#1d1d1f">' + I('note', 22) + '</span><div><div class="pname">抖音</div><div class="psub">App 扫码 · 内置网页登录</div></div><span class="stat-pill off">未登录</span></div>' +
+        '<div class="pcard-body"><div class="qrbox">' + qrSVG(108) + '</div><div class="qr-tx"><div class="qr-t">打开抖音 App 扫一扫</div><div class="qr-steps">① 扫描二维码并确认授权<br>② 扫码受限时改用<br>「内置网页登录」取 Cookie</div></div></div>' +
+        '<div class="pcard-acts"><button class="pbtn pri">扫码登录</button><button class="pbtn">内置网页登录</button></div></section>' +
+      '</div>' +
+
+      '<div class="ul-grid">' +
+        '<div class="ul-col"><div class="ul-h">B站 登录后解锁</div><ul>' +
+          ['关注列表与动态流', '收藏夹同步（多文件夹）', '稍后再看 · 历史云端同步', '完整评论与回复（不再 limited 3 条）', '点赞 · 投币 · 发评论'].map(function(s){ return '<li>' + I('check', 14) + s + '</li>'; }).join('') + '</ul></div>' +
+        '<div class="ul-col"><div class="ul-h">抖音 登录后解锁</div><ul>' +
+          ['关键词搜索（匿名接口 2483）', '视频详情直取，不依赖缓存', '关注 · 推荐流个性化', '点赞 · 收藏 · 评论', '下载 / 分享无水印直链'].map(function(s){ return '<li>' + I('check', 14) + s + '</li>'; }).join('') + '</ul></div>' +
+        '<div class="ul-col"><div class="ul-h">安全与隐私（共同）</div><ul>' +
+          ['Cookie 存 &lt;data_root&gt;/bili-cookies.json、douyin-cookies.json，权限 0600', '不写日志、不出现在错误 detail 中', '退出登录即删除本机 Cookie 并回到匿名态', '登录失效时只提示重新登录，不静默失败'].map(function(s){ return '<li>' + I('check', 14) + s + '</li>'; }).join('') + '</ul></div>' +
+      '</div>' +
+      '<div class="foot-note">' + I('lock', 13) + '<span>扫码轮询由后端完成（约 2s 一次，180s 过期），前端只做倒计时与状态展示；Cookie 不出本机。</span></div>' +
+      '</main></div>';
+  }
+});
+
+/* ═══════════════ 原型墙逻辑 ═══════════════ */
+(function(){
+  var wall = document.getElementById('wall');
+  var tabsEl = document.getElementById('tabs');
+  var stage = document.getElementById('stage');
+  var capEl = document.getElementById('cap');
+  var countEl = document.getElementById('wcount');
+  var ovBtn = document.getElementById('ovBtn');
+  var cur = 0, overview = false;
+
+  tabsEl.innerHTML = PROTOS.map(function(p, i){
+    return '<button class="wall-tab' + (i === 0 ? ' on' : '') + '" data-i="' + i + '" type="button"><b>' + p.id + '</b>' + p.name + '</button>';
+  }).join('');
+
+  stage.innerHTML = PROTOS.map(function(p, i){
+    return '<section class="proto' + (i === 0 ? ' on' : '') + '" data-i="' + i + '">' +
+      '<div class="proto-ov"><b>' + p.id + '</b> ' + p.name + ' · ' + p.sub + '</div>' +
+      '<div class="frame"><div class="app' + (p.dark ? ' dark' : '') + '">' + p.html() + '</div></div>' +
+      '</section>';
+  }).join('');
+
+  var protos = Array.prototype.slice.call(stage.querySelectorAll('.proto'));
+
+  function stars(n){
+    var s = '';
+    for (var i = 0; i < 5; i++) s += '<i class="' + (i < n ? 'on' : '') + '">★</i>';
+    return '<span class="align" title="小丑鱼对齐度 ' + n + ' / 5">' + s + '</span>';
+  }
+  function renderCap(){
+    var p = PROTOS[cur];
+    capEl.innerHTML =
+      '<div class="cap-box"><div class="cap-k">方向 ' + p.id + ' · ' + p.sub + stars(p.stars) + '</div>' +
+        '<div class="cap-t">' + p.name + '</div><div class="cap-c">' + p.concept + '</div>' +
+        '<div class="cap-skel"><b>骨架：</b>' + p.skel + '</div></div>' +
+      '<div class="cap-box"><div class="cap-k">小丑鱼对齐点</div><ul>' + p.align.map(function(s){ return '<li>' + s + '</li>'; }).join('') + '</ul></div>' +
+      '<div class="cap-box warn"><div class="cap-k">取舍 / 代价</div><ul>' + p.trade.map(function(s){ return '<li>' + s + '</li>'; }).join('') + '</ul></div>';
+  }
+
+  function fit(){
+    for (var i = 0; i < protos.length; i++) {
+      var pr = protos[i];
+      var fr = pr.querySelector('.frame');
+      var app = fr.querySelector('.app');
+      var w = fr.clientWidth;
+      if (!w) continue;
+      app.style.transform = 'scale(' + (w / 1440) + ')';
+    }
+  }
+
+  function show(i, fromOverview){
+    cur = Math.max(0, Math.min(PROTOS.length - 1, i));
+    if (overview) setOverview(false);
+    protos.forEach(function(pr, k){ pr.classList.toggle('on', k === cur); });
+    var tabs = tabsEl.querySelectorAll('.wall-tab');
+    for (var k = 0; k < tabs.length; k++) tabs[k].classList.toggle('on', k === cur);
+    countEl.textContent = PROTOS[cur].id + ' / ' + PROTOS.length;
+    renderCap();
+    requestAnimationFrame(fit);
+    if (!fromOverview && history.replaceState) {
+      try { history.replaceState(null, '', '#p' + PROTOS[cur].id); } catch (e) {}
+    }
+  }
+
+  function setOverview(on){
+    overview = on;
+    wall.classList.toggle('overview', on);
+    ovBtn.classList.toggle('on', on);
+    ovBtn.textContent = on ? '返回单个' : '总览 10 个';
+    if (on) {
+      protos.forEach(function(pr){ pr.classList.add('on'); });
+      countEl.textContent = '总览 · ' + PROTOS.length + ' 个';
+      requestAnimationFrame(fit);
+    } else {
+      protos.forEach(function(pr, k){ pr.classList.toggle('on', k === cur); });
+      countEl.textContent = PROTOS[cur].id + ' / ' + PROTOS.length;
+      requestAnimationFrame(fit);
+    }
+  }
+
+  tabsEl.addEventListener('click', function(e){
+    var b = e.target.closest('.wall-tab');
+    if (b) show(+b.dataset.i);
+  });
+  stage.addEventListener('click', function(e){
+    if (!overview) return;
+    var pr = e.target.closest('.proto');
+    if (pr) show(+pr.dataset.i);
+  });
+  ovBtn.addEventListener('click', function(){ setOverview(!overview); });
+  window.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowRight') { show(cur + 1); }
+    else if (e.key === 'ArrowLeft') { show(cur - 1); }
+    else if (e.key === 'g' || e.key === 'G') { setOverview(!overview); }
+    else if (e.key === 'Escape' && overview) { setOverview(false); }
+  });
+  window.addEventListener('resize', fit);
+
+  var m = /^#p(\d+)$/.exec(location.hash || '');
+  if (m) cur = Math.max(0, Math.min(PROTOS.length - 1, parseInt(m[1], 10) - 1));
+  show(cur);
+  fit();
+})();
+</script>
+</body>
+</html>

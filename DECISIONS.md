@@ -612,3 +612,30 @@ cp "$B/nemotube-dev-contract.md" "/Users/sean/WorkBuddy/spaces/2026_12_18_11-00-
 - B站 / 抖音 匿名接口无关注列表 → 订阅只能提示；无登录态功能；收藏 / 历史 / 稍后看存本机（清 localStorage 或换机丢失）。
 - 搜索切平台是「各留各的切片」（不共享输入框内容）；切平台不清空切片，只切换显示。
 - 抖音观看页「换一批」仍沿用既有 `watch/related` 合并去重口径（追加式，非整页替换）。
+
+---
+
+## §23 B站观看页 URL_INVALID 修复 · 对齐小丑鱼的 10 个界面原型 · B站/抖音登录能力方案（2026-12-23 12:0x–12:4x）
+
+**起因**：用户报障三件事——(1) B站 观看页报「链接无效：只支持 YouTube 视频、频道或播放列表链接（URL_INVALID）」；(2) B站/抖音 只有匿名，需要登录能力；(3) 界面和原生小丑鱼差距变大，先出 10 个原型、核对需求后再改。
+
+**A. B站 观看页 URL_INVALID（已修）**
+- **根因**：`commands.rs::yt_watch_detail` 按前缀分派时把带前缀 vid `bili:BVxxxxxxxxxx` 原样传给 `domain::bili::detail`，而 `detail` 只认裸 12 位 `BV…`（`is_bvid`）→ 返回 `invalid("bvid must be 12 chars starting with BV")` = `URL_INVALID`；前端 `errors.ts` 的通用文案又只提 YouTube，误导成「不支持 B站」。
+- **修复**：`domain/bili.rs` 新增 `bvid_any(vid)`（`bvid_of` 去前缀 **或** 裸 `is_bvid` 直通），`detail` 改用它；新增单测 `bvid_any_accepts_prefixed_and_bare`（带前缀 / 裸 / 带空白 / 短 id / 空串）。其它路径已核对均兼容前缀：`history::add` / `favorites::add` / `player::resolve_vid` 走 `url::is_any_vid`，`comments::list/replies` 走 `is_bili_vid`，`douyin::detail` 走 `aweme_id_of`。
+- **文案**：`web/src/core/errors.ts` `URL_INVALID` 改为「链接无效：支持 YouTube 视频 / 频道 / 播放列表，以及 B站、抖音的视频链接」（唯一文案源，IPC.md 不重复写文案）。
+
+**B. 对齐小丑鱼的 10 个界面原型（`docs/proto/ui-align-10.html`，单文件、零外链、`file://` 直接打开）**
+- 令牌与几何照抄小丑鱼 `theme.css` Day Glass（浅色）+ 深色变体：顶栏 52 / 侧栏 300(surface 底、1px 右描边、padding `0 12px 12px`) / nowbar 64 / 选中态 brand-soft+3px 左侧竖条 / 圆角 10·14·16·999 / 实时 `⌘F` 搜索、在播面包屑 `.tb-now`；壁纸容器按 `1440×900` 画布 JS `fit()` 等比缩放；tab / `←→` / `G` 总览 / `#pNN` hash。
+- 10 个方向：01 原味复刻（★5）、02 平台置顶（顶栏三段胶囊，★4）、03 影院观看页（画面贴边 + 小丑鱼控制条，★5）、04 双轨（64 图标轨 + 300 频道墙，★5）、05 搜索中枢（无侧栏 · 顶栏大搜索，★2）、06 深色皮肤（★5）、07 订阅源墙（340 侧栏 + 列表流，★3）、08 首页大屏（Hero 284 + 两排横滑，★4）、09 紧凑顶栏（无侧栏 · 横向导航，★2）、10 账号中心（三平台独立登录取向，★4）。
+- 无头校验（chrome headless，逐个 tab 切换后量测）：10 个 `.proto` 全部 `1440×900`、**scroll 裁切 0 / 越界 0 / 控制台错误 0**；交互（tab、`→`、总览 10 可见、回到单个、hash）通过。修掉两处真实溢出：08 Hero 300→284（主区省出 13px），09 缺 `.col` 包裹导致 nowbar 横向溢出 238px；05 搜索下拉是设计内浮层（topbar `overflow:visible`），不予裁剪。
+
+**C. B站 / 抖音登录能力（方案，待用户核对后实施）**
+- **B站**：App 扫码登录（passport `qrcode/generate` + `qrcode/poll`，后端约 2s 轮询、180s 过期，前端只做倒计时与状态）；Cookie 落盘 `<data_root>/bili-cookies.json` 权限 0600；可选 Cookie 粘贴登录；退出 = 删 Cookie 回匿名；Cookie 不进日志、不进 error detail。登录后解锁：关注 / 动态流 / 收藏夹同步 / 稍后再看 + 历史云同步 / 完整评论回复 / 点赞投币发评。
+- **抖音**：扫码风控高 → 扫码 + 备用「内置网页登录」取 Cookie（`douyin-cookies.json`）；登录后解锁：关键词搜索（2483）/ 详情直取（不依赖缓存）/ 关注 / 点赞收藏评论 / 无水印直链。
+- **契约**：沿用 §22 平台顶层口径，登录态属各平台独立用户体系；新增命令仍是 `yt_` 前缀 + 四处同改（IPC.md / ipc.ts / commands.rs / mock.ts），不动既有 61 条入参（除新增可选字段）；错误码 `AUTH_REQUIRED` / `AUTH_FAILED` 文案需去掉「YouTube」限定。原型 10（账号中心）即为此方案的可视化。
+
+**验证**：`scripts/verify.sh` 全绿（2026-12-23 12:2x）：kernel 6+9、ipc-contract 61/61、nemotube `--lib` **149 passed / 0 failed / 4 ignored**（+1 `bvid_any_accepts_prefixed_and_bare`）、tsc + web test 23/23、vite build、tokens.lint、skin-palette 24/24、icons.lint、contract.lint。
+
+**未做（等用户拍板）**：原型选型与需求核对清单（侧栏 vs 顶栏平台切换、搜索位置、观看页版式、是否做深色、登录方式与能力优先级）；登录后端命令与前端账号面板实现；B站 真机重打包复验（本轮只测 `--lib` + verify，尚未 bundle）。
+
+

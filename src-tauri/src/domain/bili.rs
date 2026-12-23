@@ -69,6 +69,13 @@ pub fn bvid_of(vid: &str) -> Option<&str> {
     vid.strip_prefix(VID_PREFIX).filter(|b| is_bvid(b))
 }
 
+/// 接受 `bili:BV…` 或裸 `BV…`：命令层按前缀分派后传进来的是带前缀 vid，
+/// 而 `detail` 等纯函数历史上只认裸 bvid（2026-12-23 真机报障：watch 页 URL_INVALID 的根因）。
+pub fn bvid_any(vid: &str) -> Option<&str> {
+    let v = vid.trim();
+    bvid_of(v).or_else(|| is_bvid(v).then_some(v))
+}
+
 pub fn prefixed(bvid: &str) -> String {
     format!("{VID_PREFIX}{bvid}")
 }
@@ -1006,10 +1013,7 @@ pub fn bvid_by_aid(core: &dyn NetEnv, aid: i64) -> Result<String, AppError> {
 }
 
 pub fn detail(core: &dyn NetEnv, bvid: &str) -> Result<Value, AppError> {
-    let bvid = bvid.trim();
-    if !is_bvid(bvid) {
-        return Err(invalid("bvid must be 12 chars starting with BV"));
-    }
+    let bvid = bvid_any(bvid).ok_or_else(|| invalid("bvid must be 12 chars starting with BV (bare or bili: prefixed)"))?;
     let view = view_data(core, bvid)?;
     let proxy = core.net_proxy();
     let cookie = device_cookie(core, &proxy);
@@ -1250,6 +1254,16 @@ mod tests {
         assert!(!is_bili_vid("BV1GJ411x7h7"));
         assert_eq!(bvid_of("bili:BV1GJ411x7h7"), Some("BV1GJ411x7h7"));
         assert_eq!(prefixed("BV1GJ411x7h7"), "bili:BV1GJ411x7h7");
+    }
+
+    #[test]
+    fn bvid_any_accepts_prefixed_and_bare() {
+        // 真机 watch 页报 URL_INVALID 的回归：命令层传 "bili:BV…"，detail 必须认
+        assert_eq!(bvid_any("bili:BV1GJ411x7h7"), Some("BV1GJ411x7h7"));
+        assert_eq!(bvid_any("BV1GJ411x7h7"), Some("BV1GJ411x7h7"));
+        assert_eq!(bvid_any("  bili:BV1GJ411x7h7  "), Some("BV1GJ411x7h7"));
+        assert_eq!(bvid_any("bili:BVshort"), None);
+        assert_eq!(bvid_any(""), None);
     }
 
     #[test]

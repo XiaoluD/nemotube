@@ -18,7 +18,7 @@ export interface ErrorSpec {
 
 export const ERROR_TABLE: Record<ErrorCode, ErrorSpec> = {
   URL_INVALID: {
-    text: "链接无效：只支持 YouTube 视频、频道或播放列表链接",
+    text: "链接无效：支持 YouTube 视频 / 频道 / 播放列表，以及 B站、抖音的视频链接",
     actions: [],
     unrecoverable: true,
   },
