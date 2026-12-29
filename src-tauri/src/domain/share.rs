@@ -110,7 +110,7 @@ fn follow_redirects(proxy: &str, url: &str, host: &str) -> Result<String, AppErr
         args.push(p.to_string());
     }
     args.push(url.to_string());
-    let out = Command::new("/usr/bin/curl")
+    let out = Command::new(crate::platform::CURL)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

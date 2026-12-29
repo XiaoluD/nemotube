@@ -1,0 +1,127 @@
+name: windows-release
+
+# 构建 Windows 版（NSIS 安装包 + 便携 zip）并上传到 GitHub Release。
+#
+# 触发：
+#   - 手动：Actions → windows-release → Run workflow，填 release tag（如 v1.9.1）
+#   - 推 tag：push v* 自动跑
+# 依赖在 CI 里现取（不进仓库）：libmpv-2.dll（shinchiro/mpv-winbuild-cmake 的 mpv-dev-x86_64）与 yt-dlp.exe。
+# 产物：NemoTube-<ver>-win-x64-setup.exe（NSIS 安装包）/ NemoTube-<ver>-win-x64-portable.zip（解压即用）
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload assets to (e.g. v1.9.1)"
+        required: true
+        type: string
+      publish:
+        description: "Upload artifacts to the GitHub Release"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install npm dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          npm --prefix web ci
+
+      - name: Fetch runtime deps (libmpv-2.dll + yt-dlp.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path win-deps | Out-Null
+
+          # libmpv：shinchiro/mpv-winbuild-cmake 最新 release 的 mpv-dev-x86_64-*.7z（排除 v3 / aarch64 / i686）
+          $headers = @{ 'User-Agent' = 'nemotube-ci' }
+          $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest' -Headers $headers
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d+-git-.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "no mpv-dev-x86_64 asset in release $($rel.tag_name)" }
+          Write-Host "mpv-dev asset: $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          & 'C:\Program Files\7-Zip\7z.exe' x mpv-dev.7z '-o.mpv-dev' -y | Out-Null
+          $dll = Get-ChildItem -Recurse -Filter 'libmpv-2.dll' .mpv-dev | Select-Object -First 1
+          if (-not $dll) { throw 'libmpv-2.dll not found in mpv-dev.7z' }
+          Copy-Item $dll.FullName win-deps\libmpv-2.dll
+
+          # yt-dlp
+          Invoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile win-deps\yt-dlp.exe
+
+          Get-ChildItem win-deps | Format-Table Name, Length
+
+      - name: Build (tauri build, NSIS)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run tauri build -- --bundles nsis
+
+      - name: Pack portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $exe = Get-ChildItem target/release/*.exe | Where-Object { $_.Name -in @('nemotube.exe', 'NemoTube.exe') } | Select-Object -First 1
+          if (-not $exe) { throw 'built exe not found in target/release' }
+          New-Item -ItemType Directory -Force -Path dist-win/NemoTube | Out-Null
+          Copy-Item $exe.FullName dist-win/NemoTube/NemoTube.exe
+          Copy-Item win-deps/libmpv-2.dll dist-win/NemoTube/
+          Copy-Item win-deps/yt-dlp.exe dist-win/NemoTube/
+          Compress-Archive -Path dist-win/NemoTube -DestinationPath "dist-win/NemoTube-$v-win-x64-portable.zip" -Force
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw 'NSIS setup exe not found' }
+          Copy-Item $setup.FullName "dist-win/NemoTube-$v-win-x64-setup.exe"
+          Get-ChildItem dist-win | Format-Table Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nemotube-windows
+          path: |
+            dist-win/NemoTube-*-win-x64-setup.exe
+            dist-win/NemoTube-*-win-x64-portable.zip
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:TAG.StartsWith('v')) { throw "tag '$env:TAG' must start with v" }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --title "NemoTube $env:TAG" --notes "Windows build ($env:TAG). See the release notes for details."
+          }
+          gh release upload $env:TAG dist-win/NemoTube-*-win-x64-setup.exe dist-win/NemoTube-*-win-x64-portable.zip --clobber

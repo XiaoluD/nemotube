@@ -118,7 +118,7 @@ pub fn preflight(proxy: &str) -> (bool, u64) {
 }
 
 /// 找 yt-dlp：`tube.ytdlp_path` 非空 → 只用它（不存在 / 不像 yt-dlp 即缺失）；
-/// 否则 PATH → `/opt/homebrew/bin` → `/usr/local/bin` → `~/.local/bin`。
+/// 否则 安装目录（Windows 随包分发）→ PATH → `/opt/homebrew/bin` → `/usr/local/bin` → `~/.local/bin`。
 pub fn find_ytdlp(configured: &str) -> Option<PathBuf> {
     let c = configured.trim();
     if !c.is_empty() {
@@ -132,12 +132,25 @@ pub fn find_ytdlp(configured: &str) -> Option<PathBuf> {
         }
         return None;
     }
+    // 随应用分发的 yt-dlp（Windows 安装包放在 exe 同目录 / resources 下；macOS 该位置没有则跳过）
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for cand in [
+                dir.join(crate::platform::YTDLP_NAME),
+                dir.join("resources").join(crate::platform::YTDLP_NAME),
+            ] {
+                if store::is_executable(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+    }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             if dir.as_os_str().is_empty() {
                 continue;
             }
-            let cand = dir.join("yt-dlp");
+            let cand = dir.join(crate::platform::YTDLP_NAME);
             if store::is_executable(&cand) {
                 return Some(cand);
             }

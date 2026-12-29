@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use crate::domain::{b64, bili, douyin, engine, settings, sysproxy};
 use crate::state::Core;
 
-const CURL: &str = "/usr/bin/curl";
+use crate::platform::CURL;
 const TIMEOUT_SECS: &str = "12";
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 const MIN_BYTES: usize = 512;

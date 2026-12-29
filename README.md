@@ -1,7 +1,19 @@
 # NemoTube
 
-macOS 上的 YouTube 订阅客户端：Tauri 2 + React + Rust + libmpv（app 内嵌）+ yt-dlp。
-D-19 的全套能力（账号域 TV OAuth / InnerTube、直连取流 SABR、评论只读）由**进程内 Rust 引擎模块 `crates/nemo-yt`** 提供（D-21：Rust 重写，**无 sidecar、无 Go**）。
+macOS / Windows 上的多平台视频客户端（YouTube · 哔哩哔哩 · 抖音）：Tauri 2 + React + Rust + libmpv + yt-dlp。
+D-19 的全套能力（账号域 TV OAuth / InnerTube、直连取流 SABR、评论只读）由**进程内 Rust 引擎模块**提供（D-21：Rust 重写，**无 sidecar、无 Go**）。
+
+## 下载（GitHub Releases）
+
+到 [Releases](https://github.com/XiaoluD/nemotube/releases) 取对应平台的包：
+
+| 平台 | 文件 | 说明 |
+|---|---|---|
+| macOS（Apple Silicon） | `NemoTube-<版本>-macos-arm64.zip` | 解压得 `NemoTube.app`，拖进「应用程序」。ad-hoc 签名，首次打开需右键 → 打开（或 `xattr -dr com.apple.quarantine NemoTube.app`） |
+| Windows（x64） | `NemoTube-<版本>-win-x64-setup.exe` | NSIS 安装包（自带 libmpv-2.dll + yt-dlp.exe；WebView2 缺失时联网装） |
+| Windows（x64）便携版 | `NemoTube-<版本>-win-x64-portable.zip` | 解压即用（`NemoTube.exe` 与两个依赖同目录） |
+
+**Windows 版现状（第一版，能用但未在真机全量手检）**：界面与三平台内容 / 搜索 / 订阅 / 账号等走同一套前后端；视频画面由 libmpv 在**独立窗口**播放（Windows 尚未做嵌入渲染，macOS 才是内嵌）；YouTube 登录凭据用 DPAPI（当前用户）加密存在 `%APPDATA%\top.wusi321.nemotube\`；系统代理读注册表 Internet Settings（设置里手填的 `tube.proxy` 优先）。数据目录：`%APPDATA%\top.wusi321.nemotube\`。构建由 `.github/workflows/windows-release.yml` 在 `windows-latest` 上完成（`win-deps/` 里的 libmpv / yt-dlp 由 CI 现取，不进仓库）。
 
 > **状态（2026-12-22 15:0x）**：**M1 完成 + 专家团评审—修复闭环（`DECISIONS.md` §13）**。内部 M1 质量门 **GO（P0=0 / P1=0）**，对外发布仍 No-Go（剩余为范围项：账号/评论占位、mpv 独立窗口、无缩略图）。
 > 代码：`src-tauri/`（Tauri 2 壳 + 61 命令 + 内核事件桥 + `log.rs` 文件日志）· `crates/nemo-kernel`（契约层 + 真实 libmpv 实例 `mpv.rs`，事件带 load epoch）· `web/`（P01 五区壳，React 19 + TS + Vite，无 UI 库；`tokens-local.css` 覆盖上游 tokens）。

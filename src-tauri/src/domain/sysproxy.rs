@@ -43,12 +43,95 @@ pub fn parse_scutil(text: &str) -> Option<String> {
 }
 
 /// 读 macOS 系统代理（`scutil --proxy`）。失败 / 未开 → `None`。
+#[cfg(target_os = "macos")]
 pub fn system_proxy() -> Option<String> {
     let out = Command::new("/usr/sbin/scutil").arg("--proxy").output().ok()?;
     if !out.status.success() {
         return None;
     }
     parse_scutil(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Windows 注册表里 Internet Settings 的键（`reg query` 读系统代理）。
+#[cfg(target_os = "windows")]
+const WIN_INET_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+/// 解析 `reg query ...Internet Settings` 的文本输出（纯函数，可单测）。
+///
+/// 行形如 `    ProxyEnable    REG_DWORD    0x1` / `    ProxyServer    REG_SZ    127.0.0.1:7890`
+/// （Windows 10/11 中文版同样输出 `REG_DWORD` / `REG_SZ` 与十六进制值，字段名不本地化）。
+/// `ProxyServer` 可能是 `host:port`，也可能是分协议串 `http=...;https=...;socks=...`——
+/// 优先 https，其次 http，再次第一个可用项；返回 `http://host:port`。
+pub fn parse_reg_proxy(text: &str) -> Option<String> {
+    let mut enabled = false;
+    let mut server = String::new();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(name), Some(kind)) = (it.next(), it.next()) else {
+            continue;
+        };
+        if !kind.starts_with("REG_") {
+            continue;
+        }
+        let value = it.collect::<Vec<_>>().join(" ");
+        match name {
+            "ProxyEnable" => {
+                let v = value.trim().to_ascii_lowercase();
+                enabled = v == "0x1" || v == "1";
+            }
+            "ProxyServer" => server = value.trim().to_string(),
+            _ => {}
+        }
+    }
+    if !enabled || server.is_empty() {
+        return None;
+    }
+    let mut by_scheme = BTreeMap::new();
+    for part in server.split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((scheme, addr)) = part.split_once('=') {
+            by_scheme.insert(scheme.trim().to_ascii_lowercase(), addr.trim().to_string());
+        } else if !part.contains("://") {
+            by_scheme.entry("plain".to_string()).or_insert(part.to_string());
+        } else {
+            by_scheme.entry("plain".to_string()).or_insert(part.to_string());
+        }
+    }
+    let addr = by_scheme
+        .get("https")
+        .or_else(|| by_scheme.get("http"))
+        .or_else(|| by_scheme.get("plain"))
+        .or_else(|| by_scheme.values().next())?;
+    if addr.is_empty() {
+        return None;
+    }
+    if addr.contains("://") {
+        Some(addr.clone())
+    } else {
+        Some(format!("http://{addr}"))
+    }
+}
+
+/// 读 Windows 系统代理（`reg query` Internet Settings）。失败 / 未开 → `None`。
+#[cfg(target_os = "windows")]
+pub fn system_proxy() -> Option<String> {
+    let out = Command::new("reg")
+        .args(["query", WIN_INET_KEY])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_reg_proxy(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// 其余平台没有系统代理回落（用户在设置里手填 `tube.proxy`）。
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn system_proxy() -> Option<String> {
+    None
 }
 
 #[cfg(test)]
@@ -70,5 +153,16 @@ mod tests {
     fn configured_proxy_wins() {
         assert_eq!(effective_proxy("socks5://127.0.0.1:1080"), "socks5://127.0.0.1:1080");
         assert_eq!(effective_proxy("  http://1.2.3.4:9  "), "http://1.2.3.4:9");
+    }
+
+    #[test]
+    fn parse_reg_proxy_reads_enable_and_server() {
+        let sample = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:7890\r\n    ProxyOverride    REG_SZ    <local>\r\n";
+        assert_eq!(parse_reg_proxy(sample).as_deref(), Some("http://127.0.0.1:7890"));
+        let off = "    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    127.0.0.1:7890\r\n";
+        assert_eq!(parse_reg_proxy(off), None);
+        let per_scheme = "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080\r\n";
+        assert_eq!(parse_reg_proxy(per_scheme).as_deref(), Some("http://127.0.0.1:8443"));
+        assert_eq!(parse_reg_proxy(""), None);
     }
 }

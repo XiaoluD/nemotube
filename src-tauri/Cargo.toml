@@ -1,6 +1,6 @@
 [package]
 name = "nemotube"
-version = "0.1.0"
+version = "1.9.1"
 description = "NemoTube — macOS YouTube client (Tauri 2 + Rust + libmpv)"
 authors = ["Sean"]
 edition = "2021"

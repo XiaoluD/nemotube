@@ -20,6 +20,7 @@ use crate::events::KernelError;
 pub const EXPECTED_CLIENT_API: (u16, u16) = (2, 6);
 
 /// 候选路径（纯函数，便于单测顺序）。
+#[cfg(not(target_os = "windows"))]
 pub fn candidate_paths(exe_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let mut v = vec![
         exe_dir.join("lib").join("libmpv.dylib"),
@@ -38,6 +39,31 @@ pub fn candidate_paths(exe_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     }
     v.push(PathBuf::from("/opt/homebrew/lib/libmpv.dylib"));
     v.push(PathBuf::from("/usr/local/lib/libmpv.dylib"));
+    v
+}
+
+/// 候选路径（Windows）：libmpv 以 `libmpv-2.dll`（shinchiro / sourceforge mpv-dev 构建）形式
+/// 随安装包放在 exe 同目录（Tauri `bundle.resources` 平铺到可执行文件旁），或 `lib/`、`resources/` 子目录。
+#[cfg(target_os = "windows")]
+pub fn candidate_paths(exe_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut v = vec![
+        exe_dir.join("libmpv-2.dll"),
+        exe_dir.join("libmpv.dll"),
+        exe_dir.join("lib").join("libmpv-2.dll"),
+        exe_dir.join("resources").join("libmpv-2.dll"),
+    ];
+    if let Some(parent) = exe_dir.parent() {
+        v.push(parent.join("libmpv-2.dll"));
+    }
+    if let Some(h) = home {
+        v.push(
+            h.join("scoop")
+                .join("apps")
+                .join("mpv")
+                .join("current")
+                .join("libmpv-2.dll"),
+        );
+    }
     v
 }
 
@@ -107,7 +133,9 @@ pub fn probe() -> Result<MpvLib, KernelError> {
             }
         }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     probe_in(&candidate_paths(&exe_dir, home.as_deref()))
 }
 

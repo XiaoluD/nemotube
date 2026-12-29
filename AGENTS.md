@@ -5,7 +5,7 @@
 
 ## 这个仓库是什么
 
-NemoTube — macOS 多平台视频客户端（Tauri 2 + React 19 + Rust + libmpv + yt-dlp）：
+NemoTube — macOS / Windows 多平台视频客户端（Tauri 2 + React 19 + Rust + libmpv + yt-dlp）：
 
 | 目录 | 内容 |
 |---|---|
@@ -61,3 +61,4 @@ bash scripts/verify.sh 2>&1 | grep '^goal \|^VERDICT'
 - 台账与现状：`DECISIONS.md`（D-01… + 逐日决策） · `README.md`（状态 / 运行 / 打包）
 - 脚本：`scripts/verify.sh` 验收 · `scripts/bundle-app.sh` 出 .app · `scripts/dev-mpv.sh` 同步 libmpv 到 `target/Frameworks`
 - 测试：`tools/test/`（G3 与 IPC 闸门） · `tools/design/design-gates/`（tokens/skin/icons/contract lint） · `web/test/`（node --test，经 `web/test/run.mjs` 打包）
+- 跨平台：`src-tauri/src/platform.rs`（curl / yt-dlp 文件名等平台常量）· `src-tauri/tauri.windows.conf.json`（Windows 窗口与 NSIS/资源覆盖：`win-deps/` 下 libmpv-2.dll + yt-dlp.exe，CI 现取不进库）· `.github/workflows/windows-release.yml`（windows-latest 构建并上传 Release）。改平台差异只改 `platform.rs` 与各模块的 `#[cfg(target_os = "windows")]` 分支，**不许动 macOS 分支的既有行为**（单测断言保持不变）；Windows 上 `cargo check --target x86_64-pc-windows-msvc -p nemotube --lib` 可在 macOS 本地验证（`RC=<伪造 llvm-rc>` 绕开 tauri-winres）；Windows 单测不跑（部分测试含 unix-only 代码）。

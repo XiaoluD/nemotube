@@ -1,6 +1,6 @@
 //! 落盘层：`data_root` / `safe_join` / 原子写（tmp → fsync → rename）/ 四个 JSON 的 ensure + load + save。
 //!
-//! - 数据根：`~/Library/Application Support/top.wusi321.nemotube`，可用环境变量 `NEMOTUBE_DATA_ROOT` 覆盖（测试用）。
+//! - 数据根：`~/Library/Application Support/top.wusi321.nemotube`（macOS）/`%APPDATA%\top.wusi321.nemotube`（Windows），可用环境变量 `NEMOTUBE_DATA_ROOT` 覆盖（测试用）。
 //! - 单写者（Rust）；所有写盘走 [`atomic_write`]；缺文件按默认值创建；损坏文件挪到 `<name>.corrupt` 后重建，不 panic。
 //! - 未知字段原样保留（见 `model.rs` 的 `extra`）。
 
@@ -46,11 +46,33 @@ pub fn data_root_from(override_val: Option<&str>, home: Option<&str>) -> PathBuf
         .join(APP_IDENTIFIER)
 }
 
-/// 数据根（`NEMOTUBE_DATA_ROOT` 优先）。
+/// 数据根（`NEMOTUBE_DATA_ROOT` 优先；macOS = `~/Library/Application Support/<id>`）。
+#[cfg(not(target_os = "windows"))]
 pub fn data_root() -> PathBuf {
     let ov = std::env::var(ENV_DATA_ROOT).ok();
     let home = std::env::var("HOME").ok();
     data_root_from(ov.as_deref(), home.as_deref())
+}
+
+/// Windows 数据根：`%APPDATA%\<id>`（`NEMOTUBE_DATA_ROOT` 优先）。
+#[cfg(target_os = "windows")]
+pub fn data_root_from_win(override_val: Option<&str>, appdata: Option<&str>) -> PathBuf {
+    if let Some(v) = override_val {
+        let v = v.trim();
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let base = appdata.filter(|h| !h.is_empty()).unwrap_or(".");
+    PathBuf::from(base).join(APP_IDENTIFIER)
+}
+
+/// 数据根（Windows 版；macOS 见另一 cfg 分支的 `data_root`）。
+#[cfg(target_os = "windows")]
+pub fn data_root() -> PathBuf {
+    let ov = std::env::var(ENV_DATA_ROOT).ok();
+    let appdata = std::env::var("APPDATA").ok();
+    data_root_from_win(ov.as_deref(), appdata.as_deref())
 }
 
 /// `safe_join(root, rel)`：只允许相对路径、不允许 `..` / 根 / 前缀 / NUL（IPC.md §1）。
@@ -359,6 +381,19 @@ mod tests {
         assert_eq!(
             data_root_from(None, Some("/Users/a")),
             PathBuf::from("/Users/a/Library/Application Support/top.wusi321.nemotube")
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn data_root_win_env_override() {
+        assert_eq!(
+            data_root_from_win(Some("C:\\tmp\\x"), Some("C:\\Users\\a\\AppData\\Roaming")),
+            PathBuf::from("C:\\tmp\\x")
+        );
+        assert_eq!(
+            data_root_from_win(None, Some("C:\\Users\\a\\AppData\\Roaming")),
+            PathBuf::from("C:\\Users\\a\\AppData\\Roaming").join(APP_IDENTIFIER)
         );
     }
 

@@ -1,7 +1,7 @@
 {
   "name": "nemotube-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.9.1",
   "type": "module",
   "description": "NemoTube web 壳层（P01 五区壳 · Vite + React 19 + TS）",
   "scripts": {

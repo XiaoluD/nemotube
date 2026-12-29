@@ -379,7 +379,7 @@ fn run_curl_download(id: String, url: &str, headers: &[(String, String)], dir: &
 
     // 先 HEAD 拿总大小（拿不到就按未知处理）
     let total: u64 = {
-        let mut cmd = Command::new("/usr/bin/curl");
+        let mut cmd = Command::new(crate::platform::CURL);
         cmd.arg("-sSI").arg("-L").arg("--max-time").arg("15");
         let p = proxy.trim();
         if !p.is_empty() {
@@ -408,7 +408,7 @@ fn run_curl_download(id: String, url: &str, headers: &[(String, String)], dir: &
             .unwrap_or(0)
     };
 
-    let mut cmd = Command::new("/usr/bin/curl");
+    let mut cmd = Command::new(crate::platform::CURL);
     cmd.arg("-sS").arg("-L").arg("--max-time").arg("1800").arg("-o").arg("-");
     let p = proxy.trim();
     if !p.is_empty() {

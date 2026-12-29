@@ -251,7 +251,7 @@ fn curl_text(
         args.push("@-".into());
     }
     args.push(url.to_string());
-    let mut child = Command::new("/usr/bin/curl")
+    let mut child = Command::new(crate::platform::CURL)
         .args(&args)
         .stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -1031,7 +1031,7 @@ pub fn resolve_play_url(proxy: &str, url: &str) -> String {
         args.push(p.to_string());
     }
     args.push(url.to_string());
-    match Command::new("/usr/bin/curl")
+    match Command::new(crate::platform::CURL)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

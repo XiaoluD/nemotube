@@ -13,3 +13,6 @@ web/node_modules/
 
 # dev 期从 小丑鱼.app 拷贝的 libmpv（64MB，不进库；见 scripts/dev-mpv.sh）
 src-tauri/target/Frameworks/
+
+# Windows 打包依赖（CI 下载，不进库：libmpv-2.dll / yt-dlp.exe）
+/win-deps

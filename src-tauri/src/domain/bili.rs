@@ -1314,7 +1314,7 @@ fn parse_status_line(head: &str) -> u16 {
 /// 只在「需要拿 Set-Cookie」的登录流程用；普通接口仍走 [`raw_get`]（走 [`ytapi::curl_json`]）。
 fn raw_get_i(proxy: &str, url: &str, referer: &str, cookie: &str) -> Result<(u16, Vec<String>, String), AppError> {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("/usr/bin/curl");
+    let mut cmd = Command::new(crate::platform::CURL);
     cmd.arg("-sS")
         .arg("-i")
         .arg("-X")

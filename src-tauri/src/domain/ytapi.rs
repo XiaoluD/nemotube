@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::domain::b64;
 use crate::error::{codes, AppError};
 
-const CURL: &str = "/usr/bin/curl";
+use crate::platform::CURL;
 const BASE: &str = "https://www.youtube.com";
 pub const TV_CLIENT_ID: &str = "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com";
 pub const TV_CLIENT_SECRET: &str = "SboVhoG9s0rNafixCSGGKXAT";

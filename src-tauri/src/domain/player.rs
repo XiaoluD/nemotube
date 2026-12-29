@@ -683,6 +683,7 @@ pub fn play_from_clipboard(core: &Core) -> Result<Value, AppError> {
     ))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn read_clipboard() -> Result<String, String> {
     let bin = if std::path::Path::new("/usr/bin/pbpaste").exists() {
         "/usr/bin/pbpaste"
@@ -695,6 +696,23 @@ fn read_clipboard() -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!("pbpaste exited {}", out.status.code().unwrap_or(-1)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Windows：`powershell Get-Clipboard -Raw`（Windows PowerShell 5.1 自带）。
+#[cfg(target_os = "windows")]
+fn read_clipboard() -> Result<String, String> {
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "powershell Get-Clipboard exited {}",
+            out.status.code().unwrap_or(-1)
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }

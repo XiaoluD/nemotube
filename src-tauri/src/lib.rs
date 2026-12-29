@@ -13,6 +13,7 @@ mod commands;
 mod domain;
 mod error;
 mod model;
+mod platform;
 mod state;
 mod store;
 
@@ -24,23 +25,38 @@ use tauri::Manager;
 /// - mpv 的 `ytdl_hook.lua` 靠 PATH 找 `yt-dlp`，找不到就报 `youtube-dl failed: not found`（播放全挂）；
 /// - 这里把包管理器常见路径补到本进程 PATH 头部，libmpv 与所有子进程都继承这份环境。
 fn ensure_tool_path() {
-    let cur = std::env::var("PATH").unwrap_or_default();
-    let mut extra: Vec<String> = vec!["/opt/homebrew/bin".into(), "/usr/local/bin".into()];
-    if let Some(home) = std::env::var_os("HOME") {
-        extra.push(format!("{}/.local/bin", std::path::Path::new(&home).display()));
+    let cur = std::env::var_os("PATH").unwrap_or_default();
+    let mut extra: Vec<std::path::PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        // Windows 安装包把 yt-dlp.exe 放在 exe 同目录：补进 PATH，mpv 的 ytdl_hook
+        // 与 `probe::find_ytdlp` 才找得到它（安装目录默认不在 PATH 上）。
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                extra.push(dir.to_path_buf());
+            }
+        }
     }
-    let existing: Vec<&str> = cur.split(':').collect();
-    let mut head: Vec<String> = extra
+    #[cfg(not(target_os = "windows"))]
+    {
+        extra.push(std::path::PathBuf::from("/opt/homebrew/bin"));
+        extra.push(std::path::PathBuf::from("/usr/local/bin"));
+        if let Some(home) = std::env::var_os("HOME") {
+            extra.push(std::path::PathBuf::from(&home).join(".local").join("bin"));
+        }
+    }
+    let existing: Vec<std::path::PathBuf> = std::env::split_paths(&cur).collect();
+    let mut head: Vec<std::path::PathBuf> = extra
         .into_iter()
-        .filter(|d| !existing.contains(&d.as_str()) && std::path::Path::new(d).is_dir())
+        .filter(|d| !existing.iter().any(|e| e == d) && d.is_dir())
         .collect();
     if head.is_empty() {
         return;
     }
-    if !cur.is_empty() {
-        head.push(cur);
+    head.extend(existing);
+    if let Ok(joined) = std::env::join_paths(&head) {
+        std::env::set_var("PATH", joined);
     }
-    std::env::set_var("PATH", head.join(":"));
 }
 
 /// `ntimg://localhost/...` 缩略图 / 头像缓存协议（`domain::imgcache`）：200 + 图片字节 / 404。
